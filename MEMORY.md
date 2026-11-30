@@ -146,6 +146,16 @@ AGENTS.md and relevant source before relying on these notes.
   conclusions. Reporting guidance only — no new phase, gate, schema or runtime; the existing
   proof/consent/coverage gates and the `verified-handoff` v1 schema are unchanged. Adapted in
   our own words from REA's reporting practices, not its runtime.
+- Optional REA 7.0.0 static evidence (separate, later change; the provenance above is
+  unchanged): `deep-read/references/rea.md` plus `deep-read/scripts/rea_compat.py`, the single
+  executable source of the pin (npm `rea-agents@7.0.0`, SHA-512 SRI, tag `rea-agents-7.0.0`,
+  commit `fc6867c5…`) and Node range `^22.23.4 || ^24.22.1 || >=26.12.1`. Exported inside the
+  existing bundle (skill count unchanged; two bundled resources added); Claude investigate links `../deep-read/`, the Codex
+  override `../sdlc-deep-read/` (adapt() rewrites only `.claude/skills/` paths). The helper
+  stream-hashes a caller-chosen regular file (symlink/FIFO/device refused, never extracted),
+  classifies a caller-observed Node string, never runs Node or reads config; exit 0/1/2
+  PASS/FAIL/INCOMPLETE-or-usage, and always lists what it does not establish. Routine work skips
+  REA; owners install/disable/roll back with native clients. `tests/codex/test_rea_integration.py`.
 
 ## Safety and verification
 

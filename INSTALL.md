@@ -79,6 +79,12 @@ has you restart sessions. A one-edition upgrade skips the other edition's steps.
   need them ([MCP](#mcp-servers-are-not-auto-installed),
   [Codex hooks](codex/README.md)).
 
+**Optional REA plugin.** Not part of readiness, and neither installer touches it. If you
+want static release/package evidence from `deep-read`/`investigate`, follow the
+[REA reference](.claude/skills/deep-read/references/rea.md): verify the pinned archive and
+your Node version with its read-only helper, list native plugins first, and opt in with the
+native clients yourself.
+
 **Optional persistent delivery controller.** The workflows work without it, and it never
 runs automatically. If you want it, set it up separately for each repository and host,
 with local profiles, authority files and state. It provides no remote, fleet or task

@@ -31,3 +31,11 @@ cause, follow OBSERVE → REPRODUCE → TRACE → HYPOTHESIZE → PROVE → ROOT
 For an active outage, route to incident-commander for authorized mitigation first.
 For a known-cause fix, implement directly rather than imposing this investigation.
 See `references/investigation-frameworks.md` for deeper methods.
+
+Optional REA static evidence: routine source work skips REA entirely (no preflight,
+doctor, plugin listing or helper run). Use it only when the defect concerns release/package
+identity, owner-owned build outputs or regression/support evidence, as static offline
+evidence: follow the shared [deep-read REA reference](../sdlc-deep-read/references/rea.md).
+Nothing installs, enables, updates or trusts a plugin or changes accounts or settings; never
+execute or attach to a target. An unavailable native engine is unknown — fall back to static
+evidence or keep the hypothesis inconclusive.

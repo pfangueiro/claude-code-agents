@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Optional REA 7.0.0 static artifact evidence in `deep-read` and `investigate` (both
+  editions): shared `deep-read/references/rea.md` and a read-only stdlib helper
+  `deep-read/scripts/rea_compat.py`, the single executable source of the pin (`rea-agents@7.0.0`,
+  SHA-512 SRI, upstream tag `rea-agents-7.0.0`). The helper stream-hashes an optional local
+  archive (non-regular inputs refused, never extracted or run) and classifies an optional
+  caller-observed Node version (`^22.23.4 || ^24.22.1 || >=26.12.1`, stable only); exit 0 PASS,
+  1 FAIL, 2 INCOMPLETE or usage, and it never claims plugin readiness. Routine source work
+  skips REA. Owner-native inventory, opt-in/disable/update/rollback and evidence reporting are
+  documented; installers install, enable or trust nothing. Exported inside the existing bundle
+  (skill count unchanged; two bundled resources added). The earlier REA-derived reporting convention is unchanged. Tests:
+  `tests/codex/test_rea_integration.py`.
+
 - Framework control for both editions: a source-checkout entry point `./framework`
   (`status` by default, `settings`, `update`; `--help` and structured `--json`) backed by
   `scripts/framework_control.py`. `status` is read-only and never prompts: it combines the

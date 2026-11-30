@@ -277,6 +277,12 @@ A reporting convention over the phases above — how claims are qualified in the
 
 ---
 
+## Optional REA static artifact evidence
+
+Routine source work skips REA entirely: no REA preflight, doctor, plugin listing or helper run. Consider it only when the defect concerns a release or package identity, a comparison of build outputs the owner owns, or regression/support evidence about those artifacts — as static, offline, defensive evidence in Phases 1, 3 or 5. Follow the shared [deep-read REA reference](../deep-read/references/rea.md) and its read-only helper. Nothing installs, enables, updates or trusts a plugin, or changes accounts or settings; never execute or attach to a target. An unavailable native engine is unknown — fall back to static evidence or keep the hypothesis INCONCLUSIVE.
+
+---
+
 ## Tool Usage by Phase
 
 | Phase | Primary Tools | When to Use Agents |

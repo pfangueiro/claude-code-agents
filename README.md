@@ -73,6 +73,17 @@ desktop notifications are **opt-in**, each behind a positive flag — `./install
 --with-analytics`, `--with-watchdog` (macOS) and `--with-notifications`. Omitting a flag
 on an existing install preserves whatever is already there; it never removes it.
 
+### Optional REA static artifact evidence
+
+`deep-read` and `investigate` can use an owner-installed REA plugin (`rea-agents@7.0.0`,
+exact SHA-512 pin) for static, offline evidence about release/package identity, owned
+build-output comparisons and regression/support artifacts. Routine source work skips it.
+Neither installer installs, enables, updates or trusts the plugin or changes accounts or
+settings. The shared [REA reference](.claude/skills/deep-read/references/rea.md) covers the
+owner-native inventory, opt-in/disable/update/rollback and evidence reporting; its
+read-only stdlib helper `scripts/rea_compat.py` checks a local archive and an observed Node
+version without running either.
+
 ### Delivery workflow
 
 Three portable skills carry an implementation outcome through review and publication in
@@ -566,7 +577,7 @@ Skills provide domain knowledge that agents apply. 30 included:
 | **repo-context** | Read-only repository discovery: Git root, HEAD, dirty state, instructions, manifests and command candidates as data |
 | **verified-handoff** | Run checks into receipts bound to an exact commit and verify a declared check manifest before claiming results |
 
-The reading and diagnostic skills — `deep-read` and `investigate` — share one evidence-reporting convention in their reports: each finding is marked as observed (directly inspected, stating whether the basis is source inspection or an actual runtime capture — reading code is not proof the runtime path executed), derived from named premises, or inferred and still to verify; unknowns, contradictions and truncated or partial coverage are preserved rather than smoothed over; negatives are bounded to what was actually searched or read; and runtime-behavior checks are reported separately from static conclusions. It qualifies how findings are reported and adds no phase, gate, schema or runtime. The approach adapts, in our own words, the evidence-reporting practices of the [REA](https://github.com/morluto/rea/tree/d532b18123916a9e88f98c7880ba4f984e23d715) project — its reporting discipline only, not its runtime or tooling.
+The reading and diagnostic skills — `deep-read` and `investigate` — share one evidence-reporting convention in their reports: each finding is marked as observed (directly inspected, stating whether the basis is source inspection or an actual runtime capture — reading code is not proof the runtime path executed), derived from named premises, or inferred and still to verify; unknowns, contradictions and truncated or partial coverage are preserved rather than smoothed over; negatives are bounded to what was actually searched or read; and runtime-behavior checks are reported separately from static conclusions. It qualifies how findings are reported and adds no phase, gate, schema or runtime. The approach adapts, in our own words, the evidence-reporting practices of the [REA](https://github.com/morluto/rea/tree/d532b18123916a9e88f98c7880ba4f984e23d715) project — historically its reporting discipline only, not its runtime or tooling; the later [optional REA integration](#optional-rea-static-artifact-evidence) adds pinned, static use.
 
 ### Create Your Own Skill
 

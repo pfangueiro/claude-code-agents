@@ -275,6 +275,12 @@ A reporting convention over the phases above — how each finding in the report 
 
 ---
 
+## Optional REA static artifact evidence
+
+Routine source work skips REA entirely: no REA preflight, doctor, plugin listing or helper run. Consider it only when the target is a release or package identity, a comparison of build outputs the owner owns, or regression/support evidence about those artifacts — and only as static, offline, defensive evidence. Follow [references/rea.md](references/rea.md); its read-only stdlib helper `scripts/rea_compat.py` checks an owner-supplied archive against the exact `rea-agents@7.0.0` pin and an owner-observed Node version, and states what it does not establish. Nothing here installs, registers, starts, updates, enables or trusts a plugin, or changes accounts or settings; no target execution, attach, decompilation or offensive analysis. An unavailable native engine is unknown — fall back to static reading or report INCOMPLETE.
+
+---
+
 ## Tool Usage by Phase
 
 | Phase | Primary Tools | Parallelism & Escalation (in-fork) |
@@ -333,3 +339,5 @@ A reporting convention over the phases above — how each finding in the report 
 ## References
 
 See [references/reading-strategies.md](references/reading-strategies.md) for codebase-type-specific reading strategies and context management approaches.
+
+See [references/rea.md](references/rea.md) for the optional, pinned REA static-evidence procedure (skipped for routine source work).

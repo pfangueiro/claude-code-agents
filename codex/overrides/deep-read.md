@@ -20,3 +20,11 @@ Qualify each reported claim: observed (directly inspected — state whether the 
 Use `rg` and shell/file tools; LSP/code graphs are optional accelerators. Delegate
 only if authorized and supported; skills do not automatically fork a Codex session.
 See `references/reading-strategies.md` for conditional reading strategies.
+
+Optional REA static evidence: routine source work skips REA entirely (no preflight,
+doctor, plugin listing or helper run). Use it only for release/package identity, comparison
+of owner-owned build outputs, or regression/support evidence, as static offline evidence:
+follow [references/rea.md](references/rea.md) and its read-only `scripts/rea_compat.py`.
+Nothing installs, enables, updates or trusts a plugin or changes accounts or settings; never
+execute or attach to a target. An unavailable native engine is unknown — fall back or report
+INCOMPLETE.
