@@ -182,10 +182,10 @@ Keep one owner per client: if a setup registration already exists, keep it and s
 
    | Step | Option A: Claude only | Option B: Codex only |
    |---|---|---|
-   | 1. Inspect (passive) | `claude plugin marketplace list` and the inventory below | the client's read-only marketplace view and the inventory below; if it offers no such view, the result is uncertain |
+   | 1. Inspect (passive) | `claude plugin marketplace list` and the inventory above | `codex plugin marketplace list --json` (Codex 0.172.0) and the inventory above: `rea` counts as shown only when its `marketplaceSource.source` and `.root` are the chosen `$REA_SRC`, compared locally; publish no other contents. If no such view exists, the result is uncertain |
    | 2. Decide | `rea` marketplace positively shown at exactly `$REA_SRC`: use it and skip to step 4. Absent: go to step 3. A different, unreadable or uncertain location, or `rea@rea` already installed from another source: **hold**. Change nothing, keep the incumbent and report it | same rule |
    | 3. Register (only if absent) | `claude plugin marketplace add "$REA_SRC"` | `codex plugin marketplace add "$REA_SRC"` |
-   | 4. Re-check | the add exited 0, the verification chain still prints `REA checkout verified`, and step 1 now shows `rea` at that same `$REA_SRC`; otherwise stop | same rule |
+   | 4. Re-check | if step 3 ran, the add exited 0; in both branches the verification chain still prints `REA checkout verified`, and step 1 now shows `rea` at that same `$REA_SRC`; otherwise stop | same rule |
    | 5. Install | `claude plugin install rea@rea` | `codex plugin add rea@rea` |
 
    If the add fails, **stop**. Do not install, and never remove or replace an existing
