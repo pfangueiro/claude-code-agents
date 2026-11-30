@@ -180,6 +180,10 @@ Codex saves the choice as `[tui] status_line_provider = { server = "sdlc-statusl
 tool = "statusline" }`. The provider replaces the native footer row. It renders the
 supported items from Codex's snapshot of the displayed thread, skips fields the snapshot
 omits, and labels the installed framework build separately from the Codex CLI version.
+It renders a subset of the built-in items: the snapshot carries the working directory but
+not the project root, host, pull request, branch changes or task progress, so
+`project-name`, `hostname`, `pull-request-number`, `branch-changes` and `task-progress`
+are omitted, as are other items it does not implement; select the built-in footer to see them.
 The build reads `<release>+<commits since the nearest tag> (<short source SHA>)` from the
 Codex manifest. `+N` is left out on a tagged release. When no tag was reachable at install
 time (a tagless or shallow clone) the distance is unknown and shows as `+?`, never a

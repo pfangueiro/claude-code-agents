@@ -38,6 +38,11 @@ _provider_spec = importlib.util.spec_from_file_location('sdlc_statusline_for_bui
 provider = importlib.util.module_from_spec(_provider_spec)
 _provider_spec.loader.exec_module(provider)
 
+_settings_spec = importlib.util.spec_from_file_location('framework_settings_for_statusline',
+                                                        ROOT / '.claude/lib/framework_settings.py')
+settings = importlib.util.module_from_spec(_settings_spec)
+_settings_spec.loader.exec_module(settings)
+
 STATUSLINE = ROOT / 'global-config/statusline.sh'
 INSTALL_SH = ROOT / 'install.sh'
 BASH = shutil.which('bash') or '/bin/bash'
@@ -295,6 +300,21 @@ class PackagedProvider(unittest.TestCase):
         self.assertEqual((self.tmp / '.codex/framework/statusline.py').read_bytes(), source)
         self.assertFalse((self.tmp / '.codex/config.toml').exists())
         self.assertFalse((self.tmp / '.codex/hooks.json').exists())
+
+    def test_status_helper_verifies_the_installed_provider_as_an_owned_file(self):
+        rel = '.codex/framework/statusline.py'
+        f.install(self.tmp, user=True)
+        manifest = json.loads((self.tmp / MANIFEST_REL).read_text())
+        self.assertIn(rel, manifest['files'])
+        self.assertTrue(settings.codex_allowed(rel))
+        observed = settings.codex_component(self.tmp, user=True)
+        self.assertEqual(observed['state'], settings.READY, observed['summary'])
+        self.assertEqual(observed['problems'], [])
+        with (self.tmp / rel).open('ab') as stream:
+            stream.write(b'# local edit\n')
+        observed = settings.codex_component(self.tmp, user=True)
+        self.assertEqual(observed['state'], settings.ATTENTION)
+        self.assertEqual(observed['problems'], [f'{rel}: changed since install'])
 
     @unittest.skipUnless(HAVE_JQ, 'jq required (statusline parses its stdin with jq)')
     def test_both_editions_report_the_same_build_for_one_checkout(self):

@@ -44,8 +44,11 @@ ITEM_LIMIT = 64
 TEXT_LIMIT = 120
 DIR_LIMIT = 48
 CORE_LIMIT_ID = 'codex'
-FIVE_HOURS = 300
-WEEK = 7 * 24 * 60
+# Native get_limits_duration names, each matched within 5 percent of its length in minutes.
+LIMIT_DURATIONS = (('5h', 5 * 60), ('daily', 24 * 60), ('weekly', 7 * 24 * 60),
+                   ('monthly', 30 * 24 * 60), ('annual', 365 * 24 * 60))
+FALLBACK_LIMIT_LABELS = ('usage', 'secondary usage')  # Indexed by is_secondary.
+DEFAULT_REASONING = 'default'
 GIT_TIMEOUT = 0.5
 BRANCH_TTL = 5.0
 BRANCH_CACHE_LIMIT = 32
@@ -90,13 +93,19 @@ def text(value) -> str | None:
     return cleaned[:TEXT_LIMIT - 1] + '…'
 
 
-def number(value) -> float | int | None:
-    """A finite, bounded nonnegative JSON number; absent, wrong-typed or giant values stay absent."""
+def finite(value) -> float | int | None:
+    """A finite, bounded JSON number of either sign; absent, wrong-typed or giant values stay absent."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
     if isinstance(value, float) and not math.isfinite(value):
         return None
-    return value if 0 <= value <= NUMBER_LIMIT else None  # Int comparison: no OverflowError.
+    return value if -NUMBER_LIMIT <= value <= NUMBER_LIMIT else None  # Int comparison: no OverflowError.
+
+
+def number(value) -> float | int | None:
+    """A finite, bounded nonnegative JSON number."""
+    value = finite(value)
+    return value if value is not None and value >= 0 else None
 
 
 def tokens(value) -> str | None:
@@ -206,19 +215,76 @@ def git_branch(cwd, now=time.monotonic) -> str | None:
     return branch
 
 
-def rate_window(state: dict, minutes: int) -> float | int | None:
-    """Used percent of the core Codex window whose declared duration matches exactly."""
+def limit_duration(minutes) -> str | None:
+    """Native get_limits_duration: the named duration within 5 percent of the window, else None."""
+    minutes = finite(minutes)
+    if minutes is None:
+        return None
+    minutes = max(0, minutes)
+    for label, expected in LIMIT_DURATIONS:
+        if expected * 0.95 <= minutes <= expected * 1.05:
+            return label
+    return None
+
+
+def has_label(window: dict | None, label: str) -> bool:
+    return window is not None and limit_duration(window.get('window_minutes')) == label
+
+
+def core_windows(state: dict) -> tuple[dict | None, dict | None] | None:
+    """(primary, secondary) windows of the core Codex bucket only; None when it is not reported."""
     snapshots = field(state, 'account', 'rate_limits')
     if not isinstance(snapshots, list):
         return None
     for snapshot in snapshots:
-        if field(snapshot, 'limit_id') != CORE_LIMIT_ID:
-            continue
-        for key in ('primary_limit', 'secondary_limit'):
-            window = field(snapshot, key)
-            if number(field(window, 'window_minutes')) == minutes:
-                return number(field(window, 'used_percent'))
+        if field(snapshot, 'limit_id') == CORE_LIMIT_ID:
+            primary, secondary = field(snapshot, 'primary_limit'), field(snapshot, 'secondary_limit')
+            return (primary if isinstance(primary, dict) else None,
+                    secondary if isinstance(secondary, dict) else None)
     return None
+
+
+def find_window(windows, label: str):
+    primary, secondary = windows
+    if has_label(primary, label):
+        return primary, False
+    if has_label(secondary, label):
+        return secondary, True
+    return None
+
+
+def five_hour_window(windows):
+    """Native five_hour_status_window selection order."""
+    primary, secondary = windows
+    if has_label(primary, '5h'):
+        return primary, False
+    if find_window(windows, 'weekly') and has_label(secondary, '5h'):
+        return secondary, True
+    if primary is not None and not has_label(primary, 'weekly'):
+        return primary, False
+    if has_label(primary, 'weekly') and secondary is not None and not has_label(secondary, 'weekly'):
+        return secondary, True
+    return None
+
+
+def weekly_window(windows):
+    """Native weekly_status_window: a weekly window, else the secondary one."""
+    secondary = windows[1]
+    return find_window(windows, 'weekly') or (None if secondary is None else (secondary, True))
+
+
+def limit_item(state: dict, select) -> str | None:
+    """'<native label> <remaining>% left'; hidden when no window or no reported percent."""
+    windows = core_windows(state)
+    chosen = select(windows) if windows else None
+    if chosen is None:
+        return None
+    window, is_secondary = chosen
+    remaining = percent(left(finite(window.get('used_percent'))))
+    if remaining is None:
+        return None
+    label = limit_duration(window.get('window_minutes')) or FALLBACK_LIMIT_LABELS[is_secondary]
+    return f'{label} {remaining} left'
 
 
 def left(used: float | int | None) -> float | int | None:
@@ -232,9 +298,14 @@ def thread_title(state: dict) -> str | None:
 
 
 def model_with_reasoning(state: dict) -> str | None:
-    name = text(field(state, 'thread', 'model', 'display_name'))
-    level = text(field(state, 'thread', 'model', 'reasoning_level'))
-    return f'{name} {level}' if name and level else name
+    """Native model-with-reasoning: model, reasoning (default when unset) and lowercased service tier."""
+    model = field(state, 'thread', 'model')
+    name = text(field(model, 'display_name'))
+    if name is None:
+        return None
+    level = text(field(model, 'reasoning_level')) or DEFAULT_REASONING
+    tier = text(field(model, 'service_tier_display_name'))
+    return f'{name} {level} {tier.lower()}' if tier else f'{name} {level}'
 
 
 def context_remaining(state: dict) -> str | None:
@@ -267,11 +338,6 @@ def current_dir(state: dict) -> str | None:
     return '…' + cleaned[-(DIR_LIMIT - 1):]
 
 
-def project_name(state: dict) -> str | None:
-    cwd = field(state, 'thread', 'workspace', 'cwd')
-    return text(os.path.basename(cwd.rstrip(os.sep))) if isinstance(cwd, str) else None
-
-
 ITEMS = {
     'model': ('status-model', lambda s: text(field(s, 'thread', 'model', 'display_name'))),
     'model-with-reasoning': ('status-model', model_with_reasoning),
@@ -287,7 +353,6 @@ ITEMS = {
     'workspace-headline': ('status-metadata', lambda s: text(field(s, 'account', 'workspace', 'headline'))),
     'raw-output': ('status-mode', lambda s: 'raw' if field(s, 'app', 'display_mode') == 'raw' else None),
     'current-dir': ('status-path', current_dir),
-    'project-name': ('status-path', project_name),
     'git-branch': ('status-branch', lambda s: git_branch(field(s, 'thread', 'workspace', 'cwd'))),
     'context-remaining': ('status-usage', context_remaining),
     'context-used': ('status-usage', lambda s: phrase(
@@ -299,8 +364,8 @@ ITEMS = {
         tokens(field(s, 'thread', 'usage', 'total', 'total_input_tokens')), '{} in')),
     'total-output-tokens': ('status-usage', lambda s: phrase(
         tokens(field(s, 'thread', 'usage', 'total', 'output_tokens')), '{} out')),
-    'five-hour-limit': ('status-limit', lambda s: phrase(percent(left(rate_window(s, FIVE_HOURS))), '5h {} left')),
-    'weekly-limit': ('status-limit', lambda s: phrase(percent(left(rate_window(s, WEEK))), 'weekly {} left')),
+    'five-hour-limit': ('status-limit', lambda s: limit_item(s, five_hour_window)),
+    'weekly-limit': ('status-limit', lambda s: limit_item(s, weekly_window)),
     'codex-version': ('status-metadata', lambda s: phrase(text(field(s, 'app', 'cli_version')), 'Codex {}')),
 }
 

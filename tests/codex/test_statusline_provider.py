@@ -99,7 +99,7 @@ class RenderTests(ProviderBase):
             '5h 58% left', 'weekly 93% left', 'main', '/work/alpha', '258K window',
             '120K in', '3.4K out', 'Codex 0.172.0'])
         self.assertEqual(texts(self.render(thread_b())), [
-            '⚙3.2.0 (0123456)', 'thread-b', 'model-b', '10% left', 'feature-b', '/work/beta', 'Codex 0.172.0'])
+            '⚙3.2.0 (0123456)', 'thread-b', 'model-b default', '10% left', 'feature-b', '/work/beta', 'Codex 0.172.0'])
         self.assertEqual([call.args[0] for call in self.query_branch.call_args_list], ['/work/alpha', '/work/beta'])
 
     def test_tree_shape_follows_protocol(self):
@@ -132,22 +132,47 @@ class RenderTests(ProviderBase):
         self.write_manifest(source_sha=SHA_A, framework_version='3.3.0', framework_ahead=0)
         self.assertEqual(texts(self.render(state)), ['⚙3.3.0 (0123456)', 'Codex 9.9.9'])
 
-    def test_rate_windows_require_core_limit_and_exact_duration(self):
-        items = ['five-hour-limit', 'weekly-limit']
-        state = thread_a(items)
-        limit = state['account']['rate_limits'][0]
-        limit['primary_limit'], limit['secondary_limit'] = limit['secondary_limit'], limit['primary_limit']
-        self.assertEqual(texts(self.render(state))[1:], ['5h 58% left', 'weekly 93% left'])
-        limit['primary_limit']['used_percent'] = 130
-        self.assertEqual(texts(self.render(state))[1:], ['5h 58% left', 'weekly 0% left'])
-        limit['primary_limit']['window_minutes'] = None
-        limit['secondary_limit']['window_minutes'] = None
+    def limits(self, primary, secondary, buckets=()):
+        state = thread_a(['five-hour-limit', 'weekly-limit'])
+        state['account']['rate_limits'] = [*buckets, {
+            'limit_id': 'codex', 'limit_name': None, 'primary_limit': primary, 'secondary_limit': secondary}]
+        return texts(self.render(state))[1:]
+
+    @staticmethod
+    def window(used, minutes):
+        return {'used_percent': used, 'window_minutes': minutes, 'resets_at': None}
+
+    def test_rate_windows_follow_native_selection_and_labels(self):
+        w = self.window
+        cases = [
+            ('non-5h primary', w(25, 60), w(75, 10080), ['usage 75% left', 'weekly 25% left']),
+            ('swapped', w(7, 10080), w(42.4, 300), ['5h 58% left', 'weekly 93% left']),
+            ('approximate', w(10, 286), w(20, 10583), ['5h 90% left', 'weekly 80% left']),
+            ('beyond 5 percent', w(10, 284), w(20, 10585), ['usage 90% left', 'secondary usage 80% left']),
+            ('daily and monthly', w(10, 1500), w(20, 43200), ['daily 90% left', 'monthly 80% left']),
+            ('weekly primary', w(10, 10080), w(20, 525600), ['weekly 90% left', 'annual 80% left'][::-1]),
+            ('no durations', w(25, None), w(75, None), ['usage 75% left', 'secondary usage 25% left']),
+            ('weekly only', w(10, 10080), None, ['weekly 90% left']),
+            ('secondary only', None, w(40, None), ['secondary usage 60% left']),
+            ('clamped', w(130, 300), w(-20, 10080), ['5h 0% left', 'weekly 100% left']),
+        ]
+        for name, primary, secondary, expected in cases:
+            with self.subTest(name):
+                self.assertEqual(self.limits(primary, secondary), expected)
+
+    def test_unreported_limits_are_not_fabricated(self):
+        self.assertEqual(self.limits({'window_minutes': 300}, self.window(None, 10080)), [])
+        self.assertEqual(self.limits(self.window(True, 300), self.window('5', 10080)), [])
+        self.assertEqual(self.limits(None, None), [])
+        # Only the core Codex bucket counts; another bucket is never borrowed.
+        other = {'limit_id': 'other-model', 'limit_name': 'Other',
+                 'primary_limit': self.window(99, 300), 'secondary_limit': self.window(99, 10080)}
+        self.assertEqual(self.limits(self.window(10, 300), None, buckets=[other]), ['5h 90% left'])
+        state = thread_a(['five-hour-limit', 'weekly-limit'])
+        state['account']['rate_limits'] = [other]
         self.assertEqual(texts(self.render(state))[1:], [])
-        other = thread_a(items)
-        other['account']['rate_limits'][0]['limit_id'] = 'other-model'
-        self.assertEqual(texts(self.render(other))[1:], [])
-        del other['account']
-        self.assertEqual(texts(self.render(other))[1:], [])
+        del state['account']
+        self.assertEqual(texts(self.render(state))[1:], [])
 
     def test_title_session_usage_and_quota_follow_native_items(self):
         state = thread_a(['thread-title', 'thread-name', 'used-tokens', 'five-hour-limit'])
@@ -179,6 +204,28 @@ class RenderTests(ProviderBase):
         state['account']['rate_limits'][0]['primary_limit'] = {'used_percent': giant, 'window_minutes': 300}
         self.assertEqual(texts(self.render(state))[1:], [])
 
+    def test_model_with_reasoning_follows_native_label(self):
+        state = thread_a(['model-with-reasoning'])
+        model = state['thread']['model']
+        model['display_name'] = '  model-a\n'
+        model['service_tier_display_name'] = 'Fast'
+        self.assertEqual(texts(self.render(state))[1:], ['model-a high fast'])
+        del model['reasoning_level']
+        self.assertEqual(texts(self.render(state))[1:], ['model-a default fast'])
+        model['service_tier_display_name'] = ' '
+        self.assertEqual(texts(self.render(state))[1:], ['model-a default'])
+        model['display_name'] = None
+        model['service_tier_display_name'] = 'Fast'
+        self.assertEqual(texts(self.render(state))[1:], [])
+
+    def test_service_tier_stays_with_its_thread(self):
+        fast = thread_a(['model-with-reasoning', 'thread-id'])
+        fast['thread']['model']['service_tier_display_name'] = 'Fast'
+        other = thread_b()
+        other['config']['statusline_items'] = ['model-with-reasoning', 'thread-id']
+        self.assertEqual(texts(self.render(fast))[1:], ['model-a high fast', 'thread-a'])
+        self.assertEqual(texts(self.render(other))[1:], ['model-b default', 'thread-b'])
+
     def test_rendered_limits_never_invent_resets(self):
         rendered = ' '.join(texts(self.render(thread_a(['five-hour-limit', 'weekly-limit']))))
         self.assertNotIn('reset', rendered)
@@ -196,7 +243,14 @@ class RenderTests(ProviderBase):
 
     def test_snapshot_native_extras_render_only_when_present(self):
         items = ['thread-id', 'provider', 'run-state', 'project-name', 'profile', 'approval-mode']
-        self.assertEqual(texts(self.render(thread_a(items)))[1:], ['thread-a', 'openai', 'working', 'alpha'])
+        self.assertEqual(texts(self.render(thread_a(items)))[1:], ['thread-a', 'openai', 'working'])
+
+    def test_nested_cwd_is_never_shown_as_project_root(self):
+        state = thread_a(['project-name', 'current-dir'])
+        state['thread']['workspace']['cwd'] = '/work/alpha/src/nested'
+        self.assertEqual(texts(self.render(state))[1:], ['/work/alpha/src/nested'])
+        self.assertNotIn('project-name', statusline.ITEMS)
+        self.assertFalse(hasattr(statusline, 'project_name'))
 
     def test_home_directory_is_abbreviated(self):
         state = thread_a(['current-dir'])

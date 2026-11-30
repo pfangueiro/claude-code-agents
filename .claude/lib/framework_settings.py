@@ -76,7 +76,8 @@ CODEX_SKILL_PREFIX = '.agents/skills/sdlc-'
 CODEX_AGENT_DIR = '.codex/agents/'
 CODEX_HOOKS_FILE = '.codex/hooks.json'
 CODEX_FRAMEWORK_FILES = frozenset(f'.codex/framework/{name}' for name in (
-    'rules.md', 'inventory.json', 'mcp.example.toml', 'statusline.example.toml', 'hook.py', 'lint.py', 'settings.py'))
+    'rules.md', 'inventory.json', 'mcp.example.toml', 'statusline.example.toml', 'statusline.py', 'hook.py',
+    'lint.py', 'settings.py'))
 INSTRUCTION_BEGIN = '<!-- sdlc-codex:begin -->'
 INSTRUCTION_END = '<!-- sdlc-codex:end -->'
 DELIVERY_SKILLS = ('delivery', 'repo-context', 'verified-handoff')
