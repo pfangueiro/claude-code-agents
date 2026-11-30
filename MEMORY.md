@@ -185,10 +185,15 @@ AGENTS.md and relevant source before relying on these notes.
   historical records under [docs/archive/](docs/archive/README.md). Dashboard, watchdog, notifications,
   the Claude statusline renderer, Claude's file-scoped ESLint edit hook and snapshots remain
   unported (an opt-in, user-approved post-edit lint now exists — see below). MCP
-  examples are disabled and Codex hooks are opt-in. The status bar counterpart is an
+  examples are disabled and Codex hooks are opt-in. The status bar counterparts are an
   opt-in `tui.status_line` example of built-in footer IDs (context remaining, native
   session token counters, usage limits, branch/directory; never auto-merged into
-  config; width clips trailing items) plus instruction guidance to title the current task `SDLC | <task>` where a
+  config; width clips trailing items) and an opt-in MCP footer provider
+  (`.codex/framework/statusline.py`, Codex CLI 0.172.0 terminal UI; the owner registers
+  `sdlc-statusline`, enables `tui_extensions_statusline` and selects it in `/statusline`;
+  installers never touch config) that shows the build from the Codex manifest's
+  `framework_version`/`framework_ahead`/`source_sha` apart from the CLI version, matching
+  Claude's `⚙<version>[+N] (<short sha>)`, plus instruction guidance to title the current task `SDLC | <task>` where a
   native rename capability exists; the marker means guidance loaded, not checks passed.
 - Opt-in post-edit lint: the installer ships `.codex/framework/lint.py` beside the hook
   but never creates or trusts the registry. Approval is always the single owner-global

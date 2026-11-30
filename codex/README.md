@@ -150,8 +150,8 @@ activate MCPs. Browser examples target ExecuteAutomation's Playwright server; ot
 servers can expose different APIs. Most domain examples are carried from the Claude
 edition and are not an audit of every underlying library/version.
 
-Status line (opt-in): Claude's custom statusline renderer reads Claude-specific JSON
-on stdin and is not ported. Codex's terminal footer uses built-in item IDs instead;
+Status line (opt-in; two alternatives). Claude's bash renderer reads Claude-specific
+JSON on stdin and is not ported. The first alternative uses built-in footer item IDs:
 the installed `.codex/framework/statusline.example.toml` lists, in priority order,
 thread title, model with reasoning, context remaining, used tokens, five-hour and
 weekly limits, Git branch, current directory, context window size, total input and
@@ -161,8 +161,37 @@ trailing items clip on narrow terminals, so not every item shows at every width.
 `/statusline` to reorder or toggle items. Merge only its
 `status_line` field into your existing `[tui]` table (do not add a second `[tui]`
 and keep your other settings), or choose items live with `/statusline`; start a new
-terminal session if the footer does not refresh. The installer never edits
-`config.toml`. The managed instructions ask the model, when the host exposes a native
+terminal session if the footer does not refresh.
+
+The second alternative, the SDLC footer provider, uses the Codex CLI 0.172.0 MCP
+statusline extension in the terminal UI. The install ships it as
+`.codex/framework/statusline.py`; nothing registers or enables it. On the host that runs
+the Codex CLI, for a user install in the default Codex home (the shell expands `$HOME`, so
+Codex stores the absolute path):
+
+```bash
+codex mcp add sdlc-statusline -- python3 -I -u "$HOME/.codex/framework/statusline.py"
+```
+
+Then enable **Custom status line** in `/experimental` (feature flag
+`tui_extensions_statusline`), restart the TUI, start a new conversation, open
+`/statusline`, choose **Choose a status line provider** and select the SDLC provider.
+Codex saves the choice as `[tui] status_line_provider = { server = "sdlc-statusline",
+tool = "statusline" }`. The provider replaces the native footer row. It renders the
+supported items from Codex's snapshot of the displayed thread, skips fields the snapshot
+omits, and labels the installed framework build separately from the Codex CLI version.
+The build reads `<release>+<commits since the nearest tag> (<short source SHA>)` from the
+Codex manifest. `+N` is left out on a tagged release. When no tag was reachable at install
+time (a tagless or shallow clone) the distance is unknown and shows as `+?`, never a
+guessed `+0`. The same checkout shows the same build as Claude's `⚙` segment. If the
+footer falls back to the built-in one, F2 shows the failed attempt. An error or timeout
+stops polling until you select the provider again. To revert, switch back to the
+built-in footer in `/statusline` (or delete `status_line_provider`) and optionally run
+`codex mcp remove sdlc-statusline`; your `status_line` items are kept. This works in the
+terminal only; no desktop or IDE parity is claimed.
+
+Installers and updates never edit `config.toml`, register the provider or toggle the
+feature. The managed instructions ask the model, when the host exposes a native
 task-title rename capability, to title only the current task `SDLC | <short task>`
 without replacing an owner-chosen title; this is model judgment, not a guaranteed
 native event, and hosts without that capability keep their normal title. The marker

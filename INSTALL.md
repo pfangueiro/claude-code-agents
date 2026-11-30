@@ -130,7 +130,8 @@ instruction content are preserved. User installation currently requires default 
 Foreign/modified files, ambiguous instruction blocks and symlink destinations fail closed.
 Updates do not silently heal owner customizations. MCP examples are disabled and hooks
 are optional; installation does not activate either or bypass native trust. There is no
-Codex watchdog/dashboard/statusline/snapshot parity claim. See [codex/README.md](codex/README.md),
+Codex watchdog/dashboard/statusline/snapshot parity claim; the opt-in Codex footer provider
+(`.codex/framework/statusline.py`) is registered and selected only by the owner. See [codex/README.md](codex/README.md),
 [feature coverage](codex/FEATURES.md) and the archived [global validation](docs/archive/codex-2026-10-12/GLOBAL-VALIDATION.md).
 
 `scripts/framework-status.py` reads the framework's own ownership manifests, the owned
@@ -209,7 +210,7 @@ Most of it lands under `~/.claude/` and is loaded by Claude Code in every projec
 ├── analytics/             # Observability dashboard (claude-obs alias) — opt-in (--with-analytics)
 ├── output-styles/
 │   └── concise.md         # Code-first output style
-├── statusline.sh          # Rich status bar — line-1 framework-status glyph (⚙<version> + ✓/⚠/?; no self-healing glyph)
+├── statusline.sh          # Rich status bar — line-1 framework-status segment (⚙<version>[+N] (<short sha>) + ✓/⚠/?; no self-healing glyph)
 ├── settings.json          # Model, env, permissions, hook events (core wired by default), statusline
 ├── CLAUDE.md              # Personal coding preferences (created only if absent)
 ├── .framework-path        # Marker: where this checkout lives, read by the observer and installer

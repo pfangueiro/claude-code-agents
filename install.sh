@@ -1377,17 +1377,36 @@ write_framework_version_marker() {
     f_watchdog=$(_selection_field_value watchdog "$SEL_WATCHDOG" "$marker_existed")
     f_notifications=$(_selection_field_value notifications "$SEL_NOTIFICATIONS" "$marker_existed")
 
-    local sha="unknown" ahead=0
+    # Build identity, recorded HERE at install time so the statusline never runs git in its hot
+    # path: sha = 7-character short SHA, ahead = commits from the nearest reachable tag. Every query
+    # runs at the one resolved commit, in a subshell that clears inherited repository/index
+    # selectors (the set codex/framework.py scrubs), so an unrelated GIT_DIR cannot misattribute
+    # the build. A distance Git cannot compute (no reachable tag, e.g. a tagless or shallow clone)
+    # is recorded as ahead=unknown, never a guessed 0, matching the Codex manifest's null.
+    local sha="unknown" ahead="unknown" _ids=""
     if command -v git >/dev/null 2>&1; then
-        sha=$(git -C "$SCRIPT_DIR" rev-parse --short HEAD 2>/dev/null || echo "unknown")
-        # Commits between the newest reachable tag and HEAD. Recorded HERE, at install time,
-        # so the statusline never has to shell out to git in its hot path.
-        local _tag
-        _tag=$(git -C "$SCRIPT_DIR" describe --tags --abbrev=0 2>/dev/null || echo "")
-        if [ -n "$_tag" ]; then
-            ahead=$(git -C "$SCRIPT_DIR" rev-list "${_tag}..HEAD" --count 2>/dev/null || echo 0)
-        fi
+        _ids=$(
+            unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_COMMON_DIR \
+                GIT_ALTERNATE_OBJECT_DIRECTORIES GIT_NAMESPACE GIT_REPLACE_REF_BASE
+            export GIT_NO_REPLACE_OBJECTS=1
+            _full=$(git -C "$SCRIPT_DIR" rev-parse --verify --quiet 'HEAD^{commit}' 2>/dev/null) || exit 0
+            _short=$(git -C "$SCRIPT_DIR" rev-parse --short=7 "$_full" 2>/dev/null) || exit 0
+            _ahead="unknown"
+            _tag=$(git -C "$SCRIPT_DIR" describe --tags --abbrev=0 "$_full" 2>/dev/null) || _tag=""
+            if [ -n "$_tag" ]; then
+                _count=$(git -C "$SCRIPT_DIR" rev-list --count "refs/tags/${_tag}..${_full}" -- 2>/dev/null) || _count=""
+                if [[ "$_count" =~ ^[0-9]+$ ]]; then
+                    _ahead="$_count"
+                fi
+            fi
+            printf '%s %s\n' "$_short" "$_ahead"
+        ) || _ids=""
     fi
+    case "$_ids" in
+        *' '*) sha="${_ids%% *}"; ahead="${_ids#* }" ;;
+    esac
+    case "$sha" in ''|*[!0123456789abcdef]*) sha="unknown" ;; esac
+    case "$ahead" in unknown) ;; ''|*[!0123456789]*) ahead="unknown" ;; esac
     local ts
     ts=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
     {

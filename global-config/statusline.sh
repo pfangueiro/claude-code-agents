@@ -218,9 +218,13 @@ fw_seg=""; fw_ver=""
 # green from one HOME into another. cksum is POSIX; fall back to a sanitized path.
 _fw_home_fp=$(printf '%s' "$HOME" | cksum 2>/dev/null | cut -d' ' -f1)
 [[ -z "$_fw_home_fp" ]] && _fw_home_fp=$(printf '%s' "$HOME" | tr -c 'A-Za-z0-9' '_')
-FW_CACHE="/tmp/statusline-fw-cache-${UID:-x}-${_fw_home_fp}"
+# v2: the cached label now carries the short source SHA, so a cache in the earlier
+# format is never read.
+FW_CACHE="/tmp/statusline-fw-cache-v2-${UID:-x}-${_fw_home_fp}"
 _fw_cache_stale() {
     [[ -f "$FW_CACHE" ]] || return 0
+    # An install or update rewrites the marker; a cache older than it shows the previous build.
+    [[ "$HOME/.claude/.framework-version" -nt "$FW_CACHE" ]] && return 0
     local m; m=$(stat -f %m "$FW_CACHE" 2>/dev/null || stat -c %Y "$FW_CACHE" 2>/dev/null || echo 0)
     (( $(date +%s) - m > 60 ))
 }
@@ -233,10 +237,21 @@ if _fw_cache_stale; then
     _v=$(grep -m1 '^version=' "$HOME/.claude/.framework-version" 2>/dev/null | cut -d= -f2)
     # Distinguish "on the release" from "N commits past it". `ahead` is computed by
     # install.sh at install time and read from the marker, so this stays out of the
-    # hot path (no git call).
+    # hot path (no git call). An explicit `ahead=unknown` (no reachable tag at install, e.g. a
+    # tagless or shallow clone) renders `+?`, as the Codex footer does; 0 or a missing key (older
+    # markers) renders no suffix.
     _ahead=$(grep -m1 '^ahead=' "$HOME/.claude/.framework-version" 2>/dev/null | cut -d= -f2)
-    if [[ -n "$_v" && "${_ahead:-0}" =~ ^[0-9]+$ && "${_ahead:-0}" -gt 0 ]]; then
+    if [[ -n "$_v" && "$_ahead" == "unknown" ]]; then
+        _v="${_v}+?"
+    elif [[ -n "$_v" && "${_ahead:-0}" =~ ^[0-9]+$ && "${_ahead:-0}" -gt 0 ]]; then
         _v="${_v}+${_ahead}"
+    fi
+    # Short source SHA of the installed build, after version+ahead and before the glyph. Only a
+    # lowercase hex value is shown, cut to 7 characters so the same checkout reads identically
+    # in the Codex footer; "unknown" or anything malformed is omitted, never invented.
+    _sha=$(grep -m1 '^sha=' "$HOME/.claude/.framework-version" 2>/dev/null | cut -d= -f2)
+    if [[ -n "$_v" && "$_sha" =~ ^[0-9a-f]{7,64}$ ]]; then
+        _v="${_v} (${_sha:0:7})"
     fi
     if [[ -n "$_v" ]]; then
         # DEFAULT is unknown: a version marker alone is NOT evidence of health.

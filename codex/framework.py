@@ -27,6 +27,8 @@ GIT_REDIRECT_ENV = ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_OBJECT_DI
                     'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_NAMESPACE', 'GIT_REPLACE_REF_BASE')
 GIT_SAFETY = ('-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false', '--no-replace-objects',
               '--no-optional-locks', '--literal-pathspecs')
+# A release string as install.sh declares it in SCRIPT_VERSION (for example 1.2.3 or 1.2.3-rc.1).
+RELEASE = re.compile(r'[0-9]+(?:\.[0-9]+){1,3}(?:-[0-9A-Za-z.]+)?')
 
 RUNTIME = """Codex runtime contract: discover the actual tools and their schemas first.
 Use shell/file tools for reading, rg for search, apply_patch or an available editor
@@ -45,12 +47,48 @@ def digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def git_env() -> dict[str, str]:
+    """The inherited environment without Git repository/index selectors."""
+    return {key: value for key, value in os.environ.items() if key not in GIT_REDIRECT_ENV}
+
+
 def head_sha() -> str:
     """Resolve REPO's own HEAD, ignoring inherited Git repository/index selectors so an
     unrelated GIT_DIR in the environment cannot misattribute the installed source SHA."""
-    env = {key: value for key, value in os.environ.items() if key not in GIT_REDIRECT_ENV}
     return subprocess.check_output(['git', *GIT_SAFETY, '-C', str(REPO), 'rev-parse', 'HEAD'],
-                                   text=True, env=env).strip()
+                                   text=True, env=git_env()).strip()
+
+
+def source_git(*args: str) -> subprocess.CompletedProcess:
+    """Run a read-only Git query in REPO with the same safety options and scrubbed selectors."""
+    return subprocess.run(['git', *GIT_SAFETY, '-C', str(REPO), *args], capture_output=True,
+                          env=git_env(), check=False)
+
+
+def framework_version(sha: str) -> str | None:
+    """install.sh's SCRIPT_VERSION in the recorded commit (the one version constant both editions
+    report), never the working tree; None when that commit has no well-formed one."""
+    result = source_git('cat-file', 'blob', f'{sha}:install.sh')
+    if result.returncode != 0:
+        return None
+    match = re.search(rb'^SCRIPT_VERSION="([^"\n]*)"[ \t]*$', result.stdout, re.M)
+    if match is None:
+        return None
+    version = match[1].decode('ascii', 'replace')
+    return version if RELEASE.fullmatch(version) else None
+
+
+def framework_ahead(sha: str) -> int | None:
+    """Commits from the nearest reachable tag to the recorded commit, counted as install.sh counts
+    them for the Claude marker. None, never a guessed 0, when no tag is reachable (for example a
+    shallow or tagless clone) or Git cannot answer."""
+    described = source_git('describe', '--tags', '--abbrev=0', sha)
+    tag = described.stdout.decode('utf-8', 'replace').strip()
+    if described.returncode != 0 or not tag or '\n' in tag:
+        return None
+    counted = source_git('rev-list', '--count', f'refs/tags/{tag}..{sha}', '--')
+    count = counted.stdout.decode('ascii', 'replace').strip()
+    return int(count) if counted.returncode == 0 and re.fullmatch('[0-9]+', count) else None
 
 
 def frontmatter(path: Path) -> tuple[dict, str]:
@@ -176,6 +214,8 @@ def build() -> dict[str, bytes]:
     files['.codex/framework/inventory.json'] = (json.dumps(inv, indent=2) + '\n').encode()
     files['.codex/framework/mcp.example.toml'] = (REPO / 'codex/mcp.example.toml').read_bytes()
     files['.codex/framework/statusline.example.toml'] = (REPO / 'codex/statusline.example.toml').read_bytes()
+    # The opt-in MCP footer provider, shipped verbatim; nothing registers, enables or selects it.
+    files['.codex/framework/statusline.py'] = (REPO / 'codex/statusline.py').read_bytes()
     files['.codex/framework/hook.py'] = (REPO / 'codex/hook.py').read_bytes()
     files['.codex/framework/lint.py'] = (REPO / 'codex/lint.py').read_bytes()
     # The portable read-only status/settings helper, byte-identical to the Claude edition's copy.
@@ -255,7 +295,8 @@ title only the current task `SDLC | <short task>` once; never rename other threa
 or replace an owner-chosen title. Without it, keep the normal title and say so.
 The marker means framework guidance loaded, not that checks, review or delivery
 passed. Claude's custom statusline renderer, notifications, dashboard and
-unattended self-heal are not installed; native footer items are an opt-in example.
+unattended self-heal are not installed; native footer items and the packaged
+footer provider are owner opt-ins.
 {END}
 '''.encode()
 
@@ -372,7 +413,10 @@ def plan_installation(root: Path, *, uninstall: bool = False, hooks: bool = Fals
         writes[agents_path] = merged if merged else None
         expected[agents_path] = current if agents_path.exists() else None
     sha = head_sha()
-    manifest = {'version': 1, 'source_sha': sha, 'files': {p: digest(v) for p, v in desired.items()},
+    # Build identity, independent of the Codex CLI version, derived from the recorded commit only
+    # (never the working tree, a project repository or a stored source path).
+    manifest = {'version': 1, 'source_sha': sha, 'framework_version': framework_version(sha),
+                'framework_ahead': framework_ahead(sha), 'files': {p: digest(v) for p, v in desired.items()},
                 'instructions': digest(instructions()) if not uninstall else None,
                 'hooks': hooks, 'user': user}
     manifest_path = root / MANIFEST

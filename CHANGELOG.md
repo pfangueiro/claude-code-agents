@@ -9,6 +9,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Framework build in both terminal status bars. The Codex ownership manifest now records
+  `framework_version` (install.sh `SCRIPT_VERSION` at the recorded commit) and
+  `framework_ahead` (commits since the nearest reachable tag, `null` when none is reachable)
+  beside `source_sha`. Both come from the recorded commit only, never the working tree, and
+  no source path is stored. Older manifests stay valid for update, check and uninstall; the
+  next update rewrites them, and `--check` reports that rewrite as drift until then. The
+  Codex install ships an opt-in MCP footer provider, `.codex/framework/statusline.py`, for
+  the Codex CLI 0.172.0 terminal UI: the owner registers `sdlc-statusline`, enables
+  `tui_extensions_statusline` and selects it in `/statusline`. Installers and updates never
+  register it or edit `config.toml`, and the safe updater admits only that new owned file.
+  Claude's `⚙` segment adds the short validated source SHA after version and distance,
+  before the health glyph. Its cache refreshes when the install marker changes and never
+  reads the earlier cache format. The install marker now records `sha` as a 7-character
+  short SHA and `ahead=unknown` (rendered `+?` in both editions) when no tag is reachable,
+  instead of a guessed `0`; all marker queries run at one resolved commit with inherited Git
+  repository/index selectors cleared. Older markers keep their labels: a stored `0` or a
+  missing `ahead` still shows no suffix. Tests: `tests/codex/test_statusline_build.py`.
+
 - Optional REA 7.0.0 static artifact evidence in `deep-read` and `investigate` (both
   editions): shared `deep-read/references/rea.md` and a read-only stdlib helper
   `deep-read/scripts/rea_compat.py`, the single executable source of the pin (`rea-agents@7.0.0`,

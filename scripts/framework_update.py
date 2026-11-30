@@ -74,7 +74,7 @@ INVENTORY_ROOTS = ('.claude/agents', '.claude/lib', '.claude/rules', '.claude/co
 # native runtime, approval or inventory state (manifest.json, lint-projects.json, events.jsonl,
 # sessions/ ...) that a manifest entry can never make updatable.
 CODEX_FRAMEWORK_RESOURCES = frozenset({'rules.md', 'inventory.json', 'mcp.example.toml',
-                                       'statusline.example.toml', 'hook.py', 'lint.py'})
+                                       'statusline.example.toml', 'statusline.py', 'hook.py', 'lint.py'})
 CODEX_PROTECTED_NAMES = frozenset({'manifest.json', 'lint-projects.json', 'events.jsonl', 'sessions'})
 # Top-level settings keys install.sh --update reconciles; any other changed key is reported only
 # as "other settings" so private keys never reach a diagnostic.
