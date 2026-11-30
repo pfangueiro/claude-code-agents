@@ -18,6 +18,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 
@@ -133,7 +134,7 @@ class PinSingleSource(unittest.TestCase):
     def test_reference_uses_native_plugin_id_and_registration_checks(self):
         reference = REFERENCE.read_text()
         for text in ('rea@rea', 'codex plugin add rea@rea', 'claude plugin install rea@rea',
-                     'codex mcp get rea --json', 'claude mcp get rea', 'rea doctor --client',
+                     '[mcp_servers.rea]', 'claude mcp get rea', 'rea doctor --client',
                      'git -C', 'rev-parse HEAD', 'remote get-url origin', 'status --porcelain',
                      '.claude-plugin/marketplace.json', '.agents/plugins/marketplace.json',
                      f'https://github.com/morluto/rea/blob/{rea.UPSTREAM_COMMIT}/docs/getting-started/'
@@ -143,10 +144,59 @@ class PinSingleSource(unittest.TestCase):
         self.assertNotIn('The owner runs these', reference)
         marketplace = reference.index('codex plugin marketplace add "$REA_SRC"')
         self.assertLess(marketplace, reference.index('codex plugin add rea@rea'))
+        claude_add = reference.index('claude plugin marketplace add "$REA_SRC"')
+        self.assertLess(claude_add, reference.index('claude plugin install rea@rea'))
+        self.assertNotIn('# run only the lines for the client you chose', reference)
         flat = ' '.join(reference.split())
+        for text in ('If the add fails, **stop**. Do not install', 'never remove or replace an existing',
+                     '**hold**', 'that same `$REA_SRC`'):
+            self.assertIn(text, flat)
         self.assertIn("see only the registrations and skill locations that REA's setup manages", flat)
         self.assertIn('must not trigger a second registration', flat)
         self.assertNotIn('look only at the native plugin', flat)
+
+    def test_inventory_never_emits_raw_native_output(self):
+        reference = REFERENCE.read_text()
+        for block in re.findall(r'```(?:bash|sh|shell|zsh)\n(.*?)```', reference, re.S):
+            for raw in ('mcp get', 'mcp list', 'plugin list', 'cat ', '.mcp.json', '.claude.json',
+                        'config.toml'):
+                self.assertNotIn(raw, block)
+        section = reference[reference.index('## Read-only inventory'):reference.index('## Owner procedure')]
+        self.assertNotIn('```', section, 'inventory must not carry a runnable command block')
+        flat = ' '.join(section.split())
+        for phrase in ('no `rea doctor`', 'stderr is discarded', 'may start or connect to the server',
+                       'is INCOMPLETE', 'do not crawl', 'never emit credential values or arguments',
+                       'independently observed equal to the pin', 'hold REA activity',
+                       'source/stdlib fallback', 'never auto-repair'):
+            self.assertIn(phrase, flat)
+
+    def test_codex_direct_ownership_reads_config_layers_not_merged_views(self):
+        reference = REFERENCE.read_text()
+        section = reference[reference.index('## Read-only inventory'):reference.index('## Owner procedure')]
+        flat = ' '.join(section.split())
+        for phrase in ('`[mcp_servers.rea]`', 'only when that project is trusted', 'managed configuration',
+                       'including one with `enabled = false`', 'never emit its keys or values',
+                       'A layer file that does not exist contributes no entry',
+                       'is `absent` for that scope', 'cannot be read or parsed',
+                       'Do not use `codex mcp get rea --json` or `codex mcp list --json` to classify '
+                       'direct ownership',
+                       'even in a home where only the plugin supplies it', 'captured and redacted in memory',
+                       'never attribute an owner', 'whatever its marketplace', 'more than one `rea` entry',
+                       'never filter it out'):
+            self.assertIn(phrase, flat)
+        self.assertNotIn('Emit `present` when it exits 0', flat)
+        self.assertNotIn('identified as `rea@rea`', flat)
+
+    def test_documented_table_path_classifies_clean_plugin_only_and_disabled(self):
+        header = re.search(r'`(\[mcp_servers\.rea\])`', REFERENCE.read_text()).group(1)
+
+        def has_direct(text: str) -> bool:
+            return 'rea' in tomllib.loads(text).get('mcp_servers', {})
+
+        self.assertTrue(has_direct(f'{header}\nenabled = false\n'))
+        self.assertTrue(has_direct('mcp_servers.rea.enabled = false\n'))
+        self.assertFalse(has_direct(''))
+        self.assertFalse(has_direct('model = "owner-choice"\n[mcp_servers.other]\nenabled = true\n'))
 
     def test_no_floating_install_or_private_content(self):
         for rel in (*GUIDANCE, '.claude/skills/deep-read/references/rea.md'):
@@ -310,6 +360,75 @@ class GuidanceAndExport(unittest.TestCase):
             for link in relative_links(self.files[key].decode()):
                 target = posixpath.normpath(posixpath.join(posixpath.dirname(key), link))
                 self.assertIn(target, self.files, f'{key} -> {link}')
+
+
+RECIPE_BLOCK = re.compile(r'```bash\n(.*?)```', re.S)
+
+
+class GuideRecipe(Sandbox):
+    """Runs the guide's own check recipe from a temporary installed layout of each edition."""
+
+    def editions(self):
+        built = f.build()
+        return {'claude': (REFERENCE.read_text(), HELPER.read_bytes()),
+                'codex': (built[f'{CODEX_DEEP}/references/rea.md'].decode(),
+                          built[f'{CODEX_DEEP}/scripts/rea_compat.py'])}
+
+    def recipe(self, text: str) -> str:
+        blocks = [b for b in RECIPE_BLOCK.findall(text) if 'rea_compat.py' in b]
+        self.assertEqual(len(blocks), 1, 'expected exactly one helper recipe')
+        block = blocks[0]
+        for banned in ('mkdir', 'curl', 'wget', 'http', '>', 'cd ~', '.claude', '.agents', 'v24.22.1'):
+            self.assertNotIn(banned, block)
+        self.assertIn('../scripts/rea_compat.py', block)
+        return block
+
+    def run_recipe(self, text: str, helper: bytes, node_version):
+        skill = Path(tempfile.mkdtemp(dir=self.root))
+        (skill / 'references').mkdir()
+        (skill / 'scripts').mkdir()
+        (skill / 'scripts/rea_compat.py').write_bytes(helper)
+        tools = Path(tempfile.mkdtemp(dir=self.root))
+        node_log = self.root / f'node-{tools.name}.log'
+        scripts = {'python3': f'exec {shlex.quote(sys.executable)} "$@"\n'}
+        for name in ('curl', 'wget', 'mkdir', 'npm', 'npx', 'tar'):
+            scripts[name] = f'echo "$0" >> {shlex.quote(str(self.marker))}\nexit 1\n'
+        if node_version is not None:
+            scripts['node'] = (f'pwd >> {shlex.quote(str(node_log))}\n'
+                               f'printf "%s\\n" {shlex.quote(node_version)}\n')
+        for name, body in scripts.items():
+            (tools / name).write_text('#!/bin/sh\n' + body)
+            (tools / name).chmod(0o755)
+        before = (tree(self.home), tree(skill))
+        proc = subprocess.run(['/bin/sh', '-c', self.recipe(text)], cwd=skill / 'references',
+                              env={'PATH': str(tools), 'HOME': str(self.home), 'LC_ALL': 'C'},
+                              capture_output=True, text=True, timeout=60)
+        self.assertEqual((tree(self.home), tree(skill)), before, 'recipe changed files')
+        self.assertFalse(self.marker.exists(), 'recipe tried to download, create or unpack')
+        node_cwds = node_log.read_text().splitlines() if node_log.exists() else []
+        return proc.returncode, json.loads(proc.stdout), node_cwds
+
+    def test_recipe_forwards_observed_node_without_writes_or_downloads(self):
+        archive = self.home / 'Downloads/rea-agents-7.0.0.tgz'
+        archive.parent.mkdir()
+        archive.write_bytes(b'synthetic, not the real package')
+        for edition, (text, helper) in self.editions().items():
+            for observed, status in (('v24.22.1', 'supported'), ('v25.1.0', 'unsupported')):
+                with self.subTest(edition=edition, node=observed):
+                    code, report, node_cwds = self.run_recipe(text, helper, observed)
+                    self.assertEqual((code, report['result']), (1, 'FAIL'))
+                    self.assertEqual((report['archive']['status'], report['node']['status']),
+                                     ('mismatch', status))
+                    self.assertEqual(node_cwds, [str(self.home)])
+
+    def test_missing_node_fails_closed(self):
+        for edition, (text, helper) in self.editions().items():
+            with self.subTest(edition=edition):
+                code, report, node_cwds = self.run_recipe(text, helper, None)
+                self.assertEqual((code, report['result']), (2, 'INCOMPLETE'))
+                self.assertEqual((report['archive']['status'], report['node']['status']),
+                                 ('missing', 'invalid'))
+                self.assertEqual(node_cwds, [])
 
 
 class InstalledCodexParity(Sandbox):

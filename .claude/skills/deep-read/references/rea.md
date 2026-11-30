@@ -42,16 +42,26 @@ the npm archive. No floating references (`latest`, unpinned branches, unversione
 
 Run it with Python 3.11 or later (the project's supported Python). It uses only the
 standard library, reads only the file you pass, and never runs Node or opens the archive
-contents. An authorized agent runs these steps itself:
+contents. The check is offline and changes nothing: it needs an archive you already have
+(the Archive URL above is only where it comes from). If you do not have one, downloading it
+is a separate, optional step you choose; save it into a new empty folder, never over an
+existing file.
+
+An authorized agent runs the check itself. Open a terminal in the `references` folder that
+holds this file, set `archive` to the path of your existing archive, and run:
 
 ```bash
-mkdir -m 700 "$HOME/rea-pin-check"     # fails if it exists: the directory must be new
-curl -fsSL -o "$HOME/rea-pin-check/rea-agents-7.0.0.tgz" https://registry.npmjs.org/rea-agents/-/rea-agents-7.0.0.tgz
-(cd "$HOME" && node --version)         # neutral directory, never the target or archive one
-cd ~/.claude/skills/deep-read          # Codex: cd ~/.agents/skills/sdlc-deep-read
-python3 -I scripts/rea_compat.py --archive "$HOME/rea-pin-check/rea-agents-7.0.0.tgz" \
-  --node-version v24.22.1 --json       # pass the version node actually printed
+(
+  archive="$HOME/Downloads/rea-agents-7.0.0.tgz"    # your existing archive
+  node_version=$(cd "$HOME" && node --version) || node_version=''
+  python3 -I ../scripts/rea_compat.py --archive "$archive" --node-version "$node_version" --json
+)
 ```
+
+The parentheses keep these variables to this one run. Node is asked for its version from
+your home folder, never the target or archive folder, and exactly what it printed is passed
+on. If Node is missing, the empty value is reported as `invalid`, so the result is never
+PASS (INCOMPLETE for a verified archive).
 
 The Node result covers only the string passed in: a terminal `node --version` does not prove
 which Node the native client launches. Static package inventory needs no analysis engine, and
@@ -71,38 +81,75 @@ no helper or static-inventory receipt establishes a native engine.
 
 ## Read-only inventory (one owner per client)
 
-An authorized agent runs these read-only checks itself, in the currently selected profile and
-scope (do not switch, create or log in to profiles; do not name accounts in receipts). Report
-only REA's name, version, scope, enabled state and source; never print environment values,
-credentials or launch arguments, and never share a whole config file.
+An authorized agent performs this inventory itself, in the currently selected profile and
+scope (do not switch, create or log in to profiles; do not name accounts in receipts). It is
+passive: no client changes, no `rea doctor`, no connection probe and no repair. Raw plugin,
+MCP, tool or config JSON never appears in command output, receipts or assistant context, so
+this section gives no runnable command block.
 
-```bash
-codex plugin list --json
-codex mcp get rea --json
-claude plugin list --json
-claude mcp get rea
-```
+- **Permitted fields.** Only these values leave local parsing: for the plugin, its ID,
+  version, scope, enabled state and marketplace; for a `rea` MCP registration, per inspected
+  layer, `present`, `absent` or `unknown` plus provenance `plugin`, `direct` or `unknown`;
+  for the plugin list, `present`, `absent`, `unknown` or `conflict`.
+  Command, arguments, environment, URLs, headers, paths and every other field are discarded
+  in memory.
+- **Native plugin inventory.** Run `codex plugin list --json` or `claude plugin list --json`
+  only inside a local script that captures stdout and stderr in memory (stderr is discarded,
+  never shown), parses stdout as JSON and emits only the permitted fields of every entry
+  whose plugin name is `rea`, whatever its marketplace. Do not assume field names beyond
+  what the parsed document shows. Zero `rea` entries in a successfully parsed list is
+  `absent`; exactly one entry, `rea@rea`, is `present`. A `rea` plugin from another
+  marketplace, or more than one `rea` entry, is kept and reported as `conflict` (owner
+  unknown); never filter it out and report `absent`. A non-zero exit, unparsable output or a
+  missing field is `unknown`, never a guess.
+- **Codex direct registration.** The plugin list misses setup registrations, including a
+  project-scope override. Mirroring Claude, inspect in memory only whether a `rea` key exists
+  under the parsed `mcp_servers` table (the `[mcp_servers.rea]` table) of each Codex config
+  TOML layer already known to be active for this selected client: the selected user
+  `config.toml`, the project `.codex/config.toml` only when that project is trusted, and the
+  managed configuration. Parse with a TOML parser (Python 3.11 `tomllib`) and keep only
+  membership; never emit its keys or values. A table there is `present` with provenance
+  `direct`, including one with `enabled = false`; preserve it. A layer file that does not
+  exist contributes no entry. No table in every successfully inspected layer is `absent` for
+  that scope; a layer that exists but cannot be read or parsed, or whose location or trust
+  cannot be resolved, is `unknown` and the registration result is INCOMPLETE. Do not crawl
+  other profiles, homes or projects.
+- **Codex merged views are not ownership evidence.** Do not use `codex mcp get rea --json`
+  or `codex mcp list --json` to classify direct ownership: in Codex 0.172.0 both show the
+  name `rea` even in a home where only the plugin supplies it, and `get` exits non-zero when
+  nothing is named `rea`. If used at all, they are optional corroboration only, captured and
+  redacted in memory like the plugin list, and never attribute an owner.
+- **Claude direct registration.** Do not run `claude mcp get rea` by default: it may start or
+  connect to the server. Inspect in memory only the `rea` key of the MCP registration layers
+  already known for the selected profile and project (project `.mcp.json`, the selected
+  profile's user and local-project entries, managed MCP configuration) and emit only
+  per-layer presence; a `rea` key there is a `direct` registration. If the effective layers
+  of this profile cannot be established, the registration result is INCOMPLETE: do not crawl
+  other profiles, accounts or homes, and never emit credential values or arguments. In a
+  running Claude session `/mcp` shows connection state.
+- A registration named `rea` does not by itself prove its owner; provenance not attributable
+  as above is `unknown`.
+- Inventory never runs `rea doctor --client` or `rea doctor --skill`. They see only the
+  registrations and skill locations that REA's setup manages; they do not see plugin-owned
+  state. A plugin-only install reported as missing there is expected and must not trigger a
+  second registration. Do not follow their advice to run setup or to enable a suspended
+  choice.
 
-- The native plugin list alone misses setup registrations, including a project-scope
-  override, so always check the named `rea` MCP registration in the same scope. In a running
-  Claude session `/mcp` shows it. `claude mcp get rea` may connect to an approved server; when
-  a connection is not wanted, use a read-only view of that registration instead.
-- A registration named `rea` does not by itself prove its owner: inspect its provenance
-  (provided by the plugin, or written by REA's setup).
-- `rea doctor --client` and `rea doctor --skill` see only the registrations and skill locations
-  that REA's setup manages; they do not see plugin-owned state. A plugin-only install reported
-  as missing there is expected and must not trigger a second registration. Do not follow their
-  advice to run setup or to enable a suspended choice.
+Classify each client from these fields and report — never auto-repair:
 
-Classify each client and report — never auto-repair:
-
-- **plugin-owned** — `rea@rea` from marketplace `rea`, no separate setup registration.
-  Usable only at version 7.0.0 and enabled.
-- **setup-owned** — registered by REA's setup outside the plugin manager. Leave it with that
-  owner; do not modify, remove or duplicate it.
-- **both present / owner unknown** — hold all changes, report both, and ask the owner which
+- **plugin-owned** — `rea@rea` from marketplace `rea`, no direct registration.
+- **setup-managed** — a direct `rea` registration allowed by the owner outside the plugin
+  manager, and no plugin. Leave it with that owner; do not modify, remove or duplicate it.
+- **both present / owner unknown** — including a plugin `conflict`; hold all changes, report
+  both, and ask the owner which
   single owner to keep.
 - **disabled / unknown** — report as such; an unknown state is not "absent" and not "ready".
+
+Either owned connection is usable for these workflows only after the actual installed runtime
+identity is independently observed equal to the pin (`rea-agents` 7.0.0), enabled, and
+connected in this session with the specific static schema. Registration presence or a helper
+PASS alone does not establish that. If the identity is stale, unknown or duplicated, hold REA
+activity and use the source/stdlib fallback below.
 
 ## Owner procedure: opt in, disable, update, roll back
 
@@ -129,15 +176,20 @@ Keep one owner per client: if a setup registration already exists, keep it and s
 
    `rev-parse HEAD` alone does not verify checkout content: the status check refuses
    tracked, untracked and ignored changes, and `cmp` confirms both marketplace manifests are
-   the exact bytes at the pinned commit. Then:
+   the exact bytes at the pinned commit. Then choose **one** option per client. Each option is
+   its own column and is handled separately. Each row is a conditional step: run a row only after
+   the row before it succeeded, and never paste a column as a script.
 
-   ```bash
-   # run only the lines for the client you chose
-   claude plugin marketplace add "$REA_SRC"
-   claude plugin install rea@rea
-   codex plugin marketplace add "$REA_SRC"
-   codex plugin add rea@rea
-   ```
+   | Step | Option A: Claude only | Option B: Codex only |
+   |---|---|---|
+   | 1. Inspect (passive) | `claude plugin marketplace list` and the inventory below | the client's read-only marketplace view and the inventory below; if it offers no such view, the result is uncertain |
+   | 2. Decide | `rea` marketplace positively shown at exactly `$REA_SRC`: use it and skip to step 4. Absent: go to step 3. A different, unreadable or uncertain location, or `rea@rea` already installed from another source: **hold**. Change nothing, keep the incumbent and report it | same rule |
+   | 3. Register (only if absent) | `claude plugin marketplace add "$REA_SRC"` | `codex plugin marketplace add "$REA_SRC"` |
+   | 4. Re-check | the add exited 0, the verification chain still prints `REA checkout verified`, and step 1 now shows `rea` at that same `$REA_SRC`; otherwise stop | same rule |
+   | 5. Install | `claude plugin install rea@rea` | `codex plugin add rea@rea` |
+
+   If the add fails, **stop**. Do not install, and never remove or replace an existing
+   marketplace or plugin to work around the failure. Report it instead.
 
    Turn off marketplace auto-update where the client offers it. Reload the client, re-run
    the inventory and confirm `rea@rea` at version 7.0.0 and its enabled state.
