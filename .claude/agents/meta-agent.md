@@ -26,7 +26,7 @@ You are an SDLC/SSDLC capability architect. You turn a recurring need into the s
 **1. Load Knowledge Bases:**
    - Read `~/.claude/lib/agent-templates.json` for the template library (the installed framework lib; use `.claude/lib/` when developing inside the framework repo)
    - Read `~/.claude/lib/sdlc-patterns.md` for phase detection
-   - Inventory existing capabilities: `.claude/agents/*.md`, `.claude/skills/*/SKILL.md`, `.claude/commands/*.md` and the MCP/host tools available in this session. Study the agents' `description:` frontmatter for the house style (an "Auto-activates on" phrase is a selection hint, not a guarantee) — that description text is what Claude Code's model judgment reads when selecting agents
+   - Inventory existing capabilities in both already-active scopes: the project's `.claude/agents/*.md`, `.claude/skills/*/SKILL.md`, `.claude/commands/*.md`, the same `agents/`, `skills/` and `commands/` paths in the active user config directory (`$CLAUDE_CONFIG_DIR` when set, otherwise `~/.claude`), and the MCP/host tools available in this session. Do not search other profiles or config directories. Study the agents' `description:` frontmatter for the house style (an "Auto-activates on" phrase is a selection hint, not a guarantee) — that description text is what Claude Code's model judgment reads when selecting agents
 
 **2. Fetch Latest Documentation:**
    - Use WebFetch on `https://code.claude.com/docs/en/sub-agents` for current best practices
@@ -145,6 +145,7 @@ You are an SDLC/SSDLC capability architect. You turn a recurring need into the s
 
 **14. Write the Deliverable:**
    - Agent: `.claude/agents/[agent-name].md` with all required frontmatter fields, the system prompt, activation context and example usage
+   - Scope: write in the project by default; write a user-global capability into the active user config directory only with the user's explicit authority for that scope
    - Skill or extension: follow the `skill-creator` skill, or edit the existing file in place
 
 ## Output Format

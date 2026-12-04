@@ -11,6 +11,7 @@ import re
 import shutil
 import sys
 import tempfile
+import tomllib
 import unittest
 from unittest.mock import patch
 
@@ -32,6 +33,10 @@ CODEX_MATRIX = '.agents/skills/sdlc-execute/references/agent-selection.md'
 CODEX_EXECUTE = '.agents/skills/sdlc-execute/SKILL.md'
 CODEX_DELIVERY = '.agents/skills/sdlc-delivery/SKILL.md'
 RULES = '.codex/framework/rules.md'
+SECURITY_ROLE = '.codex/agents/security-auditor.toml'
+SECURITY_GUIDE = '.agents/skills/sdlc-agent-security-auditor/SKILL.md'
+SECURITY_POINTER = f'`{CODEX_ACCEPTANCE}` (*Security review*'
+STRONGER_POLICY = r'(?is)stronger explicit project or owner\s+policy'
 
 # Each requirement of the canonical security clause, as a semantic pattern.
 SECURITY_CLAUSE = {
@@ -47,6 +52,7 @@ SECURITY_CLAUSE = {
     'host authority': r'(?is)only where the host\s+actually enforces',
     'inline never supplies independence': r'(?is)inline guidance never\s+supplies\s+author\s+independence',
     'selection kept until pilot': r'(?is)profile selection.*unchanged\s+until\s+pilot',
+    'stronger policy governs': STRONGER_POLICY,
 }
 
 AGREEMENT_CLAUSE = {
@@ -143,6 +149,24 @@ class SecurityReview(unittest.TestCase):
         self.assertRegex(chain, r'(?is)security-relevant work.*independent qualified security review')
         self.assertIn('acceptance-by-task', source(COORDINATION))
 
+    def test_stronger_reviewer_policy_overrides_consolidation(self):
+        surfaces = {rel: source(rel) for rel in (COORDINATION, '.claude/skills/execute/SKILL.md',
+                                                 '.claude/skills/execute/references/agent-selection.md')}
+        surfaces[CODEX_EXECUTE] = self.files[CODEX_EXECUTE].decode()
+        surfaces[CODEX_MATRIX] = self.files[CODEX_MATRIX].decode().split('## Security review')[0]
+        for rel, text in surfaces.items():
+            with self.subTest(rel):
+                self.assertRegex(text, STRONGER_POLICY)
+                self.assertNotRegex(text, r'(?i)add (?:a|any other) specialist only')
+
+    def test_security_role_points_to_independent_review(self):
+        self.assertIn(CODEX_ACCEPTANCE, self.files)
+        role = tomllib.loads(self.files[SECURITY_ROLE].decode())['developer_instructions']
+        for text in (role, self.files[SECURITY_GUIDE].decode()):
+            self.assertIn(SECURITY_POINTER, text)
+            self.assertRegex(text, r'(?is)work you produced.*never supplies that independent sign-off')
+        self.assertNotIn('Independent sign-off:', self.files['.codex/agents/code-quality.toml'].decode())
+
 
 class MaterialDecisionAgreement(unittest.TestCase):
     def setUp(self):
@@ -217,6 +241,9 @@ class InstalledArtifacts(unittest.TestCase):
                                              SECURITY_CLAUSE), [], rel)
                 self.assertIn('references/acceptance-by-task.md',
                               section((root / RULES).read_text(), '## Security review'))
+                for rel in (SECURITY_ROLE, SECURITY_GUIDE):
+                    self.assertIn(SECURITY_POINTER, (root / rel).read_text(), rel)
+                self.assertRegex((root / CODEX_EXECUTE).read_text(), STRONGER_POLICY)
                 self.assertEqual(missing(section((root / CODEX_DELIVERY).read_text(),
                                                  '## Material-decision agreement'), AGREEMENT_CLAUSE), [])
                 f.install(root, user=user, uninstall=True)

@@ -88,7 +88,7 @@ Is the task a simple, directed action?
 ### code-quality (subagent_type: code-quality)
 **Use for:** Code review, refactoring suggestions, code smell detection, best practices
 **Model:** Sonnet
-**When:** After implementation, it can serve as the Phase 5 qualified fresh independent verifier, covering acceptance and code quality in one review. Keep it a separate actual provider/role from every author of the work it verifies. Do not add a second code-quality review just because another specialist is also required.
+**When:** After implementation, it can serve as the Phase 5 qualified fresh independent verifier, covering acceptance and code quality in one review. Keep it a separate actual provider/role from every author of the work it verifies. Do not add a second code-quality review just because another specialist is also required. A stronger explicit project or owner policy (for example distinct named reviewers) overrides this consolidation.
 
 ### security-auditor (subagent_type: security-auditor)
 **Use for:** Security review, vulnerability assessment, authn/authz validation, OWASP compliance, threat modeling, secrets handling

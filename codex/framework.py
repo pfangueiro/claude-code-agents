@@ -184,6 +184,8 @@ def build() -> dict[str, bytes]:
             body = adapt((REPO / 'codex/overrides/meta-agent.md').read_text(), inv)
         else:
             body = adapt(body, inv)
+        if name == 'security-auditor':
+            body = SECURITY_ROLE_POINTER + body
         role = {'name': name, 'description': adapt(meta['description'], inv),
                 'developer_instructions': RUNTIME + '\n' + body}
         # No sandbox_mode is emitted: sandbox_mode is a supported native field, but on a custom
@@ -239,6 +241,11 @@ DESCRIPTIONS = {
 
 SECURITY_SOURCE = '.claude/skills/delivery/references/acceptance-by-task.md'
 SECURITY_HEADING = '## Security review'
+SECURITY_SHIPPED = '.agents/skills/sdlc-delivery/references/acceptance-by-task.md'
+SECURITY_ROLE_POINTER = (
+    'Independent sign-off: security-relevant work needs the independent qualified security review in '
+    f'`{SECURITY_SHIPPED}` (*Security review*; a user install resolves it under the user skills home). '
+    'Applying this guide to work you produced adds expertise only; it never supplies that independent sign-off.\n\n')
 
 
 def canonical_section(rel: str, heading: str) -> str:
@@ -254,8 +261,10 @@ def agent_selection(inv: dict) -> str:
              'configuration by default; with an active owner model policy, request only a supported PLAN_READY '
              'selection (opt-in, described by the $sdlc-delivery workflow).',
              'If native role types are unavailable, load the corresponding sdlc-agent-<name> skill and apply it inline or pass its procedure to an authorized generic worker.',
-             'One qualified independent reviewer covers acceptance and code quality; add a specialist only for a '
-             'risk or capability it lacks. Security-relevant work always needs the review in *Security review* below.', '']
+             'One qualified independent reviewer covers acceptance and code quality; add a specialist for a '
+             'risk or capability it lacks. A stronger explicit project or owner policy (for example distinct named '
+             'reviewers) overrides this default; consolidate reviews only where that policy permits. '
+             'Security-relevant work always needs the review in *Security review* below.', '']
     for name in inv['agents']:
         meta, _ = frontmatter(REPO / f'.claude/agents/{name}.md')
         lines += [f'### {name}', adapt(meta['description'], inv), '']

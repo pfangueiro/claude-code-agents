@@ -93,8 +93,8 @@ To create a skill, follow the "Skill Creation Process" in order, skipping steps 
 Before creating anything:
 
 1. If the user explicitly requested a specific deliverable (a skill, an agent, a command) and it is suitable, build that. If it is unsuitable — it duplicates an existing capability or needs access the task does not — say why, propose the alternative and let the user decide; do not silently substitute.
-2. Check whether an existing skill, agent, command or tool already covers the need: search `.claude/skills/*/SKILL.md`, `.claude/agents/*.md`, `.claude/commands/*.md` and the tools available in the session. If one already covers it, point to it or extend it in place (Step 4 on the existing skill) instead of creating a near-duplicate.
-3. Create a new skill only for recurring know-how or a repeatable procedure that nothing existing covers. A separate agent is warranted only for a justified execution need; use the meta-agent for that.
+2. Check whether an existing skill, agent, command or tool already covers the need: search the project's `.claude/skills/*/SKILL.md`, `.claude/agents/*.md`, `.claude/commands/*.md`, the same `skills/`, `agents/` and `commands/` paths in the active user config directory (`$CLAUDE_CONFIG_DIR` when set, otherwise `~/.claude`), and the tools available in the session. Do not search other profiles or config directories. If one already covers it, point to it or extend it in place (Step 4 on the existing skill) instead of creating a near-duplicate.
+3. Create a new skill only for recurring know-how or a repeatable procedure that nothing existing covers. A separate agent is warranted only for a justified execution need; use the meta-agent for that. Create it in the project by default; write a user-global skill into the active user config directory only with the user's explicit authority for that scope.
 
 ### Step 1: Understanding the Skill with Concrete Examples
 

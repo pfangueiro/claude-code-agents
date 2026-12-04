@@ -45,8 +45,10 @@ upload) or user data. Besides any security checks the project requires, it needs
 - One independent, qualified security review of the exact result: a reviewer with
   security capability (for example the security-auditor role) who authored none of the
   work. A security reviewer qualified for the whole acceptance brief may also be the one
-  independent verifier; otherwise it is added beside that verifier, never as a stacked
-  second general review.
+  independent verifier unless a stronger explicit project or owner policy (for example
+  distinct named reviewers) requires separate reviewers; that policy governs even when one
+  reviewer could cover both briefs. A security reviewer that is not that verifier is added
+  beside it, never as a stacked second general review.
 - A scanner (`security-scan`, dependency or pattern tools) supplies evidence to the
   reviewer. It never substitutes for the review.
 - A missing, unavailable or unqualified security review, or missing evidence it needs,

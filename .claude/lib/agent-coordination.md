@@ -56,7 +56,7 @@ When multiple agents work concurrently, they must agree on shared contracts befo
 
 ## Review Chain
 
-One qualified independent reviewer covers acceptance and code quality for completed work (code-quality can serve); add a specialist only for a risk or capability it lacks. Security-relevant work always needs the independent qualified security review in delivery `references/acceptance-by-task.md` (*Security review*); a security reviewer qualified for the whole brief may be that one reviewer. Test coverage is judged in that review; test-automation authors tests, it is not a review stage.
+One qualified independent reviewer covers acceptance and code quality for completed work (code-quality can serve); add a specialist for a risk or capability it lacks. A stronger explicit project or owner policy (for example distinct named reviewers) overrides this default; consolidate reviews only where that policy permits. Security-relevant work always needs the independent qualified security review in delivery `references/acceptance-by-task.md` (*Security review*); a security reviewer qualified for the whole brief may be that one reviewer unless such a policy requires separate reviewers. Test coverage is judged in that review; test-automation authors tests, it is not a review stage.
 
 Each reviewer adds findings in this format:
 

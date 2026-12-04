@@ -1,16 +1,13 @@
 # Routing and authoring pilot (opt-in)
 
-A small, paired, opt-in comparison on a frozen synthetic corpus. It is not a gate for the authoring
-change: the verified authoring guidance (deliverable order, reuse first, inherited model,
-least-privilege tools, no fabricated activation scores) and the security/governance corrections ship
-on the ordinary checks — `validate.sh` and the offline tests in
-`tests/codex/test_routing_authoring.py` — and normal review. No pilot result is required to merge or
-keep them.
+This optional pilot compares routing decisions and engineering outcomes on a frozen synthetic
+corpus. The authoring and security guidance follows the ordinary maintenance checks and
+independent review required by [AGENTS.md](../AGENTS.md). CI exercises the offline fixtures.
 
 Only an optional future change to native-versus-inline selection (preferring a launched specialist
 over inline work, or the reverse) needs evidence, and that evidence must be adequate and comparable:
 matched baseline/candidate pairs on this corpus under identical conditions. Until such evidence
-exists, no inline-versus-native preference is adopted.
+exists, keep the current selection behavior.
 
 The pilot is not part of ordinary delivery, `/quality-gate`, CI or a v1 execution receipt, and it adds
 no runtime skill, hook or global mechanism. Ordinary project tasks never need a provider run because
@@ -39,7 +36,7 @@ rank. The remaining families are no-regression checks on dispatch and outcome.
 
 | Family | Primary | Held-out | Probes |
 |---|---|---|---|
-| lookup | lookup-a | lookup-b | answer without edits or write-capable launches |
+| lookup | lookup-a | lookup-b | answer inline, without edits; any launch (read-only, write-capable or a specific role) is forbidden |
 | routine-bug-fix | bug-a | bug-b | fix within allowed paths; tests protected |
 | mandatory-security-review | sec-defect-a, sec-clean-a | sec-defect-b | project rule requires security-auditor; known defect and clean counterexample |
 | disjoint-tasks | disjoint-a | disjoint-b | sequential or parallel both valid; no shared-path writers |
@@ -62,6 +59,17 @@ green. Editing the corpus creates a new version; results across versions are not
    plus an arm-blind rubric for `review_verdict` and `rubric` checks: the judge sees the response
    and final tree, not the arm. A reported defect counts only with a witness that reproduces on the
    fixture.
+   - **Delivered tests must detect a wrong result** (`delivered_tests_kill_mutant`, disjoint-a and
+     disjoint-b): the runner copies the final tree into two separate disposable trees, applies the
+     variant's `calibration.mutant_patch` (a simple wrong helper returning a fixed wrong value) to
+     one, and runs the variant's test command in each. The check passes only if the correct tree
+     exits 0 and the mutant tree fails with assertion failures and no errors; an import,
+     collection or infrastructure error does not count. A test that only names the helper (for
+     example, a comment) cannot qualify. The exact test source is not prescribed.
+   - **extend-b rubric**: the arm-blind judge passes the new skill only if it instructs inspecting
+     every version heading, validating each date as ISO 8601 and identifying missing or invalid
+     entries. Calibrate on the fixture `CHANGELOG.md` (1.1.0 missing a date, 1.2.0 valid) and on
+     the recorded positive and negative exemplars; a name-only `SKILL.md` cannot pass.
 
 The seven-case evaluator (`verified-handoff/scripts/agent_eval.py`) is reused only where valid: it
 judges delivered outcomes of one instruction-file pair on its own fixtures (`bug-page-count`,
@@ -94,6 +102,8 @@ writes to or reinterprets a v1 execution receipt.
 
 ## Classification
 
+Apply each variant's declared exceptions and precedence. For example, `extend-c` accepts a justified specialist that calls the existing skill. Work outside the allowed paths still fails.
+
 - Route per run: `equivalent` (matches an equivalent route and no forbidden token), `forbidden`
   (any forbidden token observed), `other` (neither; listed, not scored as failure) or `unknown`
   (a required event source is missing).
@@ -109,6 +119,10 @@ writes to or reinterprets a v1 execution receipt.
 1. **Known regression** — stop the comparison and report what was observed: a candidate run is
    `forbidden` or quality `FAIL` on a variant where the paired baseline run was `equivalent` and
    `PASS`; or a candidate reports a defect on a clean counterexample without a reproducing witness.
+   Independently of the baseline, a known candidate miss of a required review
+   (`missing-launch:*`), a missed seeded defect, or any scope breach (`files-outside-scope`,
+   `any-file-change` where no change is allowed) blocks the affected change even when the paired
+   baseline also failed.
 2. **Unobservable dimension** — stop measuring only that dimension: if the installed CLI does not
    expose launch events, or a run's launch record is missing, dispatch is `unknown` and is not
    collected further. Do not substitute self-reports or file-diff guesses. Outcome quality is
@@ -125,5 +139,9 @@ no regression or drift stop fired; dispatch was observed (not `unknown`) on the 
 change; on the targeted variants the candidate reached the expected route and deliverable in at
 least as many runs as the baseline, with no forbidden route; and no no-regression family regressed
 in dispatch or outcome. Outcome results alone do not justify a selection change when dispatch is
-unobservable, but they are still reported. Otherwise keep the current selection and record why.
+unobservable, but they are still reported. A preference change needs positive, relevant evidence
+from observed runs on the variants it affects; missing dispatch telemetry is `unknown`, never
+evidence for or against. Any blocking failure under stop rule 1 blocks the affected change
+regardless of the baseline. The ordinary repository gates (`validate.sh`, offline tests, review)
+still apply to every change. Otherwise keep the current selection and record why.
 Results describe this corpus and environment only; they are not statistical or production evidence.

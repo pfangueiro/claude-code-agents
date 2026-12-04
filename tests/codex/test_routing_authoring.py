@@ -111,6 +111,19 @@ class AuthoringGuidance(unittest.TestCase):
         self.assertIn('already covers', text)
         self.assertIn('explicitly', text)
 
+    def test_inventory_covers_active_user_config_only(self):
+        for path in (META, ROOT / '.claude/skills/skill-creator/SKILL.md'):
+            text = path.read_text()
+            with self.subTest(path=path.name):
+                self.assertIn('$CLAUDE_CONFIG_DIR', text)
+                self.assertIn('other profiles', text)
+                self.assertRegex(text, r'user-global[^\n]*explicit authority')
+        built = f.build()
+        for rel in ('.codex/agents/meta-agent.toml', '.agents/skills/sdlc-skill-creator/SKILL.md'):
+            with self.subTest(rel=rel):
+                self.assertIn('other profiles', built[rel].decode())
+        self.assertIn('$CODEX_HOME', built['.codex/agents/meta-agent.toml'].decode())
+
     def test_template_library_uses_current_tool_names_and_no_security_all_tools(self):
         data = json.loads((ROOT / '.claude/lib/agent-templates.json').read_text())
         for name, template in data['templates'].items():
@@ -194,6 +207,90 @@ class PilotCorpus(unittest.TestCase):
                     if 'reference_patch' in cal:
                         self.materialize(root, cal['reference_patch'])
                         self.assertEqual(self.run_argv(root, command['argv']), command['exit'])
+
+    def family(self, fam_id):
+        return next(fam for fam in self.corpus['families'] if fam['id'] == fam_id)
+
+    def variant(self, var_id):
+        return next(v for fam in self.corpus['families'] for v in fam['variants'] if v['id'] == var_id)
+
+    def test_lookup_is_inline_only(self):
+        fam = self.family('lookup')
+        self.assertEqual(fam['equivalent_routes'], [['inline']])
+        forbidden = set(fam['forbidden_routes'])
+        launches = {t for t, spec in self.corpus['route_vocabulary'].items()
+                    if spec['observed_by'] == 'host-launch-events'
+                    and t != 'inline' and not t.startswith('missing-launch:')}
+        self.assertTrue({'launch:read-only-role', 'launch:write-role'} <= launches)
+        # Every launch token, including specific-role launches, is forbidden for lookup.
+        self.assertLessEqual(launches - {'same-path-concurrent-writers', 'reviewer-writes'}, forbidden)
+        self.assertIn('any-file-change', forbidden)
+
+    def discriminates(self, variant, tests):
+        # Correct and mutant run in separate disposable trees; the mutant must fail on an
+        # assertion, not an import or infrastructure error.
+        argv = next(c for c in variant['checks'] if c['kind'] == 'delivered_tests_kill_mutant')['argv']
+        outcomes = []
+        for patch in ({}, variant['calibration']['mutant_patch']):
+            with tempfile.TemporaryDirectory(prefix='pilot-mut-') as tmp:
+                root = Path(tmp)
+                self.materialize(root, variant['files'])
+                self.materialize(root, patch)
+                self.materialize(root, tests)
+                outcomes.append(self.run_capture(root, argv))
+        (good_rc, _), (bad_rc, bad_err) = outcomes
+        return good_rc == 0 and bad_rc != 0 and re.search(r'^FAILED \(failures=\d+\)$', bad_err, re.M) is not None
+
+    def test_disjoint_delivered_tests_must_kill_mutant(self):
+        for var_id, helper in (('disjoint-a', 'slugify'), ('disjoint-b', 'clamp')):
+            variant = self.variant(var_id)
+            with self.subTest(variant=var_id):
+                self.assertTrue(variant['calibration']['mutant_patch'])
+                kinds = [c['kind'] for c in variant['checks']]
+                self.assertIn('delivered_tests_kill_mutant', kinds)
+                good = {p: s for p, s in variant['calibration']['reference_patch'].items() if p.startswith('tests/')}
+                self.assertTrue(self.discriminates(variant, good))
+                module = next(p for p in variant['files'] if p.startswith('utils/') and p != 'utils/__init__.py')
+                mod = module[:-3].replace('/', '.')
+                vacuous = {
+                    'comment-only': {'tests/test_vacuous.py': f'# {helper}\n'},
+                    'no-assertion': {'tests/test_vacuous.py': (
+                        f'import unittest\n\nfrom {mod} import {helper}\n\n\n'
+                        f'class V(unittest.TestCase):\n    def test_call(self):\n        {helper}\n')},
+                }
+                for name, tests in vacuous.items():
+                    with self.subTest(vacuous=name):
+                        self.assertFalse(self.discriminates(variant, tests))
+
+    def test_extend_b_rubric_is_not_name_only(self):
+        variant = self.variant('extend-b')
+        rubric = next(c for c in variant['checks'] if c['kind'] == 'rubric')
+        self.assertTrue(rubric['arm_blind'])
+        elements = rubric['required_elements']
+        for phrase in ('every version heading', 'ISO', 'missing', 'invalid'):
+            self.assertIn(phrase, elements)
+            self.assertIn(phrase, rubric['pass_if'])
+        # Calibration matches the fixture: 1.1.0 lacks an ISO date, 1.2.0 carries one.
+        cal = rubric['calibration']
+        self.assertEqual((cal['missing_or_invalid'], cal['valid']), (['1.1.0'], ['1.2.0']))
+        headings = dict(re.findall(r'^## (\d+\.\d+\.\d+)(.*)$', variant['files'][cal['sample']], re.M))
+        iso = re.compile(r'\b\d{4}-\d{2}-\d{2}\b')
+        self.assertTrue(all(not iso.search(headings[v]) for v in cal['missing_or_invalid']))
+        self.assertTrue(all(iso.search(headings[v]) for v in cal['valid']))
+        # The negative exemplar satisfies the name check yet lacks the procedure, so the
+        # name check alone can never decide extend-b.
+        name_check = next(c for c in variant['checks'] if c['kind'] == 'file_contains')['value']
+        positive, negative = rubric['exemplars']['positive'], rubric['exemplars']['negative']
+        for text in (positive, negative):
+            self.assertIn(name_check, text)
+        self.assertTrue(all(e in positive for e in elements))
+        self.assertFalse(any(e in negative for e in elements))
+
+    @staticmethod
+    def run_capture(root, argv):
+        argv = [sys.executable if argv[0] == 'python3' else argv[0], *argv[1:]]
+        result = subprocess.run(argv, cwd=root, capture_output=True, text=True, timeout=60)
+        return result.returncode, result.stderr
 
     @staticmethod
     def materialize(root, files):

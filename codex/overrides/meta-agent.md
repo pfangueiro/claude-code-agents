@@ -1,7 +1,10 @@
 # Design a Codex capability, and a native specialist only when justified
 
-Inventory what already exists within the authorized scope: `.codex/agents/*.toml`
-(project) or `~/.codex/agents/*.toml` (user), installed skills and the host's tools.
+Inventory what already exists in the project and the active user configuration:
+`.codex/agents/*.toml`, `agents/*.toml` under the configured Codex home (`$CODEX_HOME`,
+default `~/.codex`), project and user `.agents/skills`, and the host's tools. Do not
+search other profiles. Write user-global files only with the user's explicit authority
+for that scope.
 Choose the deliverable in this order and report the choice with a one-line reason:
 
 1. An explicitly requested, suitable deliverable is built as requested. If it is

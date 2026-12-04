@@ -1,13 +1,15 @@
 # Create a Codex skill
 
-Before creating anything, check whether an installed skill, agent or tool already covers
+Before creating anything, check whether a project or active user skill (both
+`.agents/skills` locations; no other profiles), agent or tool already covers
 the need; extend it with a focused reference or step when it does. Honor an explicitly
 requested suitable deliverable; if it is unsuitable, say why and propose the alternative
 rather than silently substituting. A new skill fits new recurring know-how or a repeatable
 procedure; it does not need a new persona.
 
 Use the installed Codex skill-creator when available. Otherwise create a directory
-in an authorized `.agents/skills/` location containing SKILL.md with YAML `name`
+in the project `.agents/skills/` (the user location only with the user's explicit
+authority for that scope) containing SKILL.md with YAML `name`
 and `description`. Name the folder after the skill (lowercase letters/digits/hyphens).
 
 Define precise activation boundaries, preserve the user's scope, and keep instructions

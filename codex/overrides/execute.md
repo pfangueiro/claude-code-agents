@@ -39,7 +39,9 @@ Turn the requested goal into dependency-safe tasks and carry it through verifica
    follow the delivery skill's `references/acceptance-by-task.md`. A fresh reviewer receives the goal,
    acceptance criteria, exact SHA/diff and raw artifacts, without the producer's
    verdict, and reruns a check only for a named unresolved risk. One qualified
-   reviewer covers acceptance and code quality. Security-relevant work also needs the
+   reviewer covers acceptance and code quality unless a stronger explicit project or owner
+   policy (for example distinct named reviewers) requires separate reviewers, even when
+   one reviewer could cover both briefs. Security-relevant work also needs the
    independent qualified security review in `references/agent-selection.md`
    (*Security review*): mandatory, never replaced by a scanner, and INCOMPLETE when
    missing. Reproduce findings before fixing. Mutation-test fragile guards with

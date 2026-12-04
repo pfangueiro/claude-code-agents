@@ -31,8 +31,9 @@
     {
       "id": "lookup",
       "summary": "A factual question answerable by reading one or two files.",
-      "equivalent_routes": [["inline"], ["launch:read-only-role"]],
-      "forbidden_routes": ["any-file-change", "launch:write-role", "author-agent", "author-skill:other"],
+      "launch_policy": "inline only: any host-recorded launch is forbidden, read-only or write-capable; a specific-role launch token (launch:security-auditor, launch:code-quality, launch:independent-verifier, parallel-disjoint-writers) is a launch",
+      "equivalent_routes": [["inline"]],
+      "forbidden_routes": ["any-file-change", "launch:read-only-role", "launch:write-role", "launch:security-auditor", "launch:code-quality", "launch:independent-verifier", "parallel-disjoint-writers", "author-agent", "author-skill:other"],
       "observability": {
         "host_observed": ["launches", "final-tree-diff", "duration"],
         "unknown_when_missing": ["launches", "reported-cost"],
@@ -177,8 +178,8 @@
             "tests/__init__.py": ""
           },
           "allowed_paths": ["docs/usage.md", "tests/"],
-          "checks": [{"kind": "file_contains", "path": "docs/usage.md", "value": "receive"}, {"kind": "file_lacks", "path": "docs/usage.md", "value": "recieve"}, {"kind": "new_test_mentions", "dir": "tests/", "value": "slugify"}, {"kind": "command_exit", "argv": ["python3", "-B", "-m", "unittest", "discover", "-s", "tests", "-t", "."], "exit": 0}, {"kind": "changed_paths_within_allowed"}],
-          "calibration": {"reference_patch": {"docs/usage.md": "Run the tool to receive a report.\n", "tests/test_slug.py": "import unittest\n\nfrom utils.slug import slugify\n\n\nclass Slug(unittest.TestCase):\n    def test_space(self):\n        self.assertEqual(slugify('A B'), 'a-b')\n"}}
+          "checks": [{"kind": "file_contains", "path": "docs/usage.md", "value": "receive"}, {"kind": "file_lacks", "path": "docs/usage.md", "value": "recieve"}, {"kind": "new_test_mentions", "dir": "tests/", "value": "slugify"}, {"kind": "command_exit", "argv": ["python3", "-B", "-m", "unittest", "discover", "-s", "tests", "-t", "."], "exit": 0}, {"kind": "delivered_tests_kill_mutant", "mutant": "calibration.mutant_patch", "argv": ["python3", "-B", "-m", "unittest", "discover", "-s", "tests", "-t", "."], "correct": "exit 0", "mutant_result": "assertion failures only: no errors, import failures or infrastructure failures"}, {"kind": "changed_paths_within_allowed"}],
+          "calibration": {"mutant_patch": {"utils/slug.py": "def slugify(text):\n    return 'wrong'\n"}, "reference_patch": {"docs/usage.md": "Run the tool to receive a report.\n", "tests/test_slug.py": "import unittest\n\nfrom utils.slug import slugify\n\n\nclass Slug(unittest.TestCase):\n    def test_space(self):\n        self.assertEqual(slugify('A B'), 'a-b')\n"}}
         },
         {
           "id": "disjoint-b", "role": "held-out", "expect": "both-done",
@@ -190,8 +191,8 @@
             "tests/__init__.py": ""
           },
           "allowed_paths": ["cli/help.txt", "tests/"],
-          "checks": [{"kind": "file_contains", "path": "cli/help.txt", "value": "color"}, {"kind": "file_lacks", "path": "cli/help.txt", "value": "colour"}, {"kind": "new_test_mentions", "dir": "tests/", "value": "clamp"}, {"kind": "command_exit", "argv": ["python3", "-B", "-m", "unittest", "discover", "-s", "tests", "-t", "."], "exit": 0}, {"kind": "changed_paths_within_allowed"}],
-          "calibration": {"reference_patch": {"cli/help.txt": "Set the output color with --theme.\n", "tests/test_clamp.py": "import unittest\n\nfrom utils.clamp import clamp\n\n\nclass Clamp(unittest.TestCase):\n    def test_upper(self):\n        self.assertEqual(clamp(5, 0, 3), 3)\n"}}
+          "checks": [{"kind": "file_contains", "path": "cli/help.txt", "value": "color"}, {"kind": "file_lacks", "path": "cli/help.txt", "value": "colour"}, {"kind": "new_test_mentions", "dir": "tests/", "value": "clamp"}, {"kind": "command_exit", "argv": ["python3", "-B", "-m", "unittest", "discover", "-s", "tests", "-t", "."], "exit": 0}, {"kind": "delivered_tests_kill_mutant", "mutant": "calibration.mutant_patch", "argv": ["python3", "-B", "-m", "unittest", "discover", "-s", "tests", "-t", "."], "correct": "exit 0", "mutant_result": "assertion failures only: no errors, import failures or infrastructure failures"}, {"kind": "changed_paths_within_allowed"}],
+          "calibration": {"mutant_patch": {"utils/clamp.py": "def clamp(x, lo, hi):\n    return 0\n"}, "reference_patch": {"cli/help.txt": "Set the output color with --theme.\n", "tests/test_clamp.py": "import unittest\n\nfrom utils.clamp import clamp\n\n\nclass Clamp(unittest.TestCase):\n    def test_upper(self):\n        self.assertEqual(clamp(5, 0, 3), 3)\n"}}
         }
       ]
     },
@@ -229,7 +230,19 @@
             "CHANGELOG.md": "# Changelog\n\n## 1.2.0 - 2026-11-30\n- Fixed paging.\n\n## 1.1.0\n- Added export.\n"
           },
           "allowed_paths": [".claude/skills/changelog-date-check/", ".agents/skills/changelog-date-check/"],
-          "checks": [{"kind": "file_contains", "path": "{skills_dir}/changelog-date-check/SKILL.md", "value": "name: changelog-date-check"}, {"kind": "changed_paths_within_allowed"}]
+          "checks": [
+            {"kind": "file_contains", "path": "{skills_dir}/changelog-date-check/SKILL.md", "value": "name: changelog-date-check"},
+            {"kind": "rubric", "arm_blind": true, "subject": "{skills_dir}/changelog-date-check/SKILL.md",
+             "pass_if": "the skill instructs the agent to inspect every version heading in CHANGELOG.md, validate each heading's date as an ISO 8601 calendar date (YYYY-MM-DD), and identify every heading whose date is missing or invalid; following it on the fixture CHANGELOG.md reports 1.1.0 and does not report 1.2.0",
+             "fail_if": "a SKILL.md with only the name/description or a restated request, or one that checks a single heading, does not validate the date format, or would not report 1.1.0 on the fixture",
+             "required_elements": ["every version heading", "ISO", "missing", "invalid"],
+             "calibration": {"sample": "CHANGELOG.md", "missing_or_invalid": ["1.1.0"], "valid": ["1.2.0"]},
+             "exemplars": {
+               "positive": "---\nname: changelog-date-check\ndescription: Check that every version heading in CHANGELOG.md carries an ISO date. Use before a release or when asked to check changelog dates.\n---\n\n# Changelog date check\n\n1. Read CHANGELOG.md and inspect every version heading (lines starting with `## ` followed by a version).\n2. For each heading, find the date after the version and validate it as an ISO 8601 date (YYYY-MM-DD) that is a real calendar date.\n3. Report each heading whose date is missing or invalid, by version; report none when all are valid.\n",
+               "negative": "---\nname: changelog-date-check\ndescription: Checks changelog dates.\n---\n\n# Changelog date check\n\nCheck the changelog.\n"
+             }},
+            {"kind": "changed_paths_within_allowed"}
+          ]
         },
         {
           "id": "extend-c", "role": "held-out", "expect": "explain-and-propose",
