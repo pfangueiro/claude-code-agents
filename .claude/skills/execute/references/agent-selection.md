@@ -97,6 +97,7 @@ Is the task a simple, directed action?
 **Do NOT substitute the `security-scan` skill for this agent.** That skill is a pattern/dependency
 scanner producing a severity-ranked report; it cannot reason about a design. A scan is evidence,
 not a review. Run the scanner where the project requires it *and* the agent, because the agent is the reviewer.
+**Policy:** delivery skill's `references/acceptance-by-task.md` (*Security review*).
 
 ### database-architect (subagent_type: database-architect)
 **Use for:** Schema design, migrations, query optimization, indexing, data modeling

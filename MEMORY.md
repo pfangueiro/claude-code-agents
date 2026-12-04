@@ -86,6 +86,18 @@ AGENTS.md and relevant source before relying on these notes.
   proves neither emitted flags nor log provenance. The controller is unchanged and does not apply it; editing
   delivery SKILL, task-contract or acceptance-by-task changes its runtime digest (explicit
   reconcile).
+- Security review has one canonical clause: `## Security review` in
+  `delivery/references/acceptance-by-task.md` (risk categories, one independent qualified
+  reviewer that may also be the general verifier, scanner never substitutes, missing review
+  INCOMPLETE, inline expertise is not independence). `framework.py` embeds it verbatim in
+  the generated Codex `agent-selection.md` and refuses to build when it is absent or empty;
+  the security rule (in `rules.md`) and both execute guides point to it.
+- Material-decision agreement (delivery SKILL section, delivery rule, outcome-contract
+  *Decisions* field): explicit Codex + actual Claude positions on the same decision before
+  dependent work; proposal = proposer's position, one reply, one reconciliation, then
+  INCOMPLETE + owner escalation. Instructions only: no controller/schema/receipt field,
+  worker or quota; the operator ensures it before `submit`/material `readmit`. Avoid the
+  phrase "Claude Code" in adapted sources: `adapt()` rewrites it to "Codex".
 - Code-quality guidance is right-sized and reuse-first: the `code-quality` rule, the
   `code-quality` agent and the `code-review-checklist` skill ask for the smallest complete
   change, reuse before new code (project helper → platform/stdlib → installed dependency),

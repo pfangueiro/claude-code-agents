@@ -17,6 +17,11 @@ One per delivery, amended in place.
   use. Model choice never changes roles, authorization or checks.
 - **Authorization:** effects allowed (commit, push, PR, merge, release, deploy)
   and who granted them. Unlisted effects are not authorized.
+- **Decisions:** each material decision (SKILL.md *Material-decision agreement*):
+  one-line statement, proposer, the Codex and the Claude position (agree, disagree,
+  unavailable or unknown) each with a short evidence ref such as a message, commit or
+  log path, any reconciliation, the state (agreed, held INCOMPLETE, escalated to the
+  owner) and what would reopen it. Unknown stays unknown; never infer agreement.
 - **Checks:** predeclared commands, the gate each one feeds and the one role that
   runs it; other roles cite its receipt (reuse rules in `acceptance-by-task.md`).
 - **Manifest:** expected changed paths.
@@ -76,3 +81,4 @@ check; a receipt is never copied, edited or relabelled to another input.
 - Review findings: blockers with requirement and reproduction, then suggestions.
 - Remaining blockers: gate, owner, next executable step.
 - Limitations and integration dependencies.
+- Material decisions: state and evidence refs for each.

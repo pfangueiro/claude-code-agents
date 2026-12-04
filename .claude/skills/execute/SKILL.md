@@ -35,6 +35,7 @@ Understand the goal before decomposing it.
 3. Explore the codebase to understand current state — use Glob, Grep, Read, or the Explore agent for broad searches
 4. Check existing skills, memory files, and CLAUDE.md for relevant patterns
 5. If the goal is ambiguous, use AskUserQuestion to clarify scope — do NOT guess
+6. A material decision needs explicit Codex and actual Claude positions before dependent work (delivery *Material-decision agreement*); routine steps need none.
 
 **Gate:** Proceed only when the goal, scope, and current state are clearly understood.
 
@@ -130,7 +131,7 @@ After all batches complete, verify the overall goal with an INDEPENDENT check �
 3. **Independent acceptance check (blocking):** spawn ONE isolated verifier sub-agent via `Agent` with an explicit `subagent_type` — NOT a fork (a fork shares this context and would merely re-confirm your own reasoning). Give it ONLY: (a) the original goal + each task's Phase-2 `Success:` criteria, and (b) the produced diff/artifacts (`git diff`, new files, command output). It must NOT see your TaskList self-assessment or reasoning. It returns PASS/FAIL per criterion, anchored on objective oracles (build/test output) where one exists, read from the existing receipts and logs; it reruns a check only for a named unresolved risk.
 4. For research: verify all questions in the original goal are answered
 5. If any criterion is FAIL (or build/tests fail): create remediation tasks and loop back to Phase 4. Do NOT advance to Phase 6 REPORT while any acceptance criterion is unmet.
-6. The one qualified independent verifier covers code quality as well as acceptance: include the code-review criteria (`code-review-checklist`) in its brief rather than launching a second `code-quality` pass. Add another specialist reviewer (for example security-auditor for auth, input handling or data exposure) only when the change's risk or a capability the verifier lacks requires it
+6. The one qualified independent verifier covers code quality as well as acceptance: include the code-review criteria (`code-review-checklist`) in its brief rather than launching a second `code-quality` pass. Security-relevant work additionally needs the independent qualified security review in the delivery skill's `references/acceptance-by-task.md` (*Security review*): mandatory, never replaced by a scanner, INCOMPLETE when missing; a qualified security reviewer may also be the one verifier. Add any other specialist only when the change's risk or a capability the verifier lacks requires it.
 
 **Gate:** All tasks completed, build/tests pass (if applicable), AND the independent verifier returns PASS on every Phase-2 `Success:` criterion. Only then proceed to REPORT — and once these hold, proceed without inventing further work.
 

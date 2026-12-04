@@ -31,3 +31,10 @@ These rules are the security baseline to apply within your authorized scope — 
 - Do not add dependencies with known critical vulnerabilities
 - Prefer well-maintained packages with active security response teams
 - Pin dependency versions in production deployments
+
+## Security review
+
+- Security-relevant work needs one independent, qualified security review of the exact
+  result; a scanner never substitutes, and a missing review is INCOMPLETE. Risk categories
+  and reviewer rules: the delivery skill's `references/acceptance-by-task.md`
+  (*Security review*).

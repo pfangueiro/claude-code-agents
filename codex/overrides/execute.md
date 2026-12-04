@@ -3,7 +3,9 @@
 Turn the requested goal into dependency-safe tasks and carry it through verification.
 
 1. Record the exact input SHA, working-tree changes, acceptance criteria and existing
-   authorization. Read the relevant source before designing a change.
+   authorization. Read the relevant source before designing a change. A material
+   decision needs explicit Codex and actual Claude positions before dependent work
+   ($sdlc-delivery *Material-decision agreement*); routine steps need none.
 2. Decompose substantial work into coherent slices by dependency, responsibility and
    acceptance; about 30 minutes is a planning heuristic, not a limit. For each record inputs,
    selected skill, agent/model, tools, concrete steps, write scope, dependencies,
@@ -36,7 +38,11 @@ Turn the requested goal into dependency-safe tasks and carry it through verifica
    valid receipts rather than repeating them; run counts, declared repeats and reruns
    follow the delivery skill's `references/acceptance-by-task.md`. A fresh reviewer receives the goal,
    acceptance criteria, exact SHA/diff and raw artifacts, without the producer's
-   verdict, and reruns a check only for a named unresolved risk. Reproduce findings before fixing. Mutation-test fragile guards with
+   verdict, and reruns a check only for a named unresolved risk. One qualified
+   reviewer covers acceptance and code quality. Security-relevant work also needs the
+   independent qualified security review in `references/agent-selection.md`
+   (*Security review*): mandatory, never replaced by a scanner, and INCOMPLETE when
+   missing. Reproduce findings before fixing. Mutation-test fragile guards with
    both a failing input and a negative control.
 8. Once acceptance and required gates are met, report completed outputs, actual
    validation and unresolved gaps; do not add work to fill time. If a task

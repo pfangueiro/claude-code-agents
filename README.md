@@ -104,6 +104,17 @@ input, and the new head needs current evidence and a verdict covering its delta
 - **Default roles.** The rule assigns a default pair: a coordinator that verifies
   independently and a separate implementing execution. Explicit owner or project
   instructions override that pair; the default never starts a dispatcher.
+- **Material decisions need both providers.** Before dependent work or any effect, Codex
+  and an actual Claude execution each state an explicit position on the same material
+  decision (scope, architecture, contracts, security or data, risk, checks, effects). A
+  proposal is its author's position; the other replies once. One evidence-based
+  reconciliation at most, then the affected work is held INCOMPLETE and goes to the owner.
+  Routine steps need no sign-off; agreement grants no authority and never replaces review
+  of the exact commit. Decisions are recorded in the outcome contract. This is a written
+  procedure, not an enforced check.
+- **Security review.** Security-relevant work needs one independent, qualified security
+  review; a scanner never replaces it, and a missing review is INCOMPLETE
+  ([acceptance by task](.claude/skills/delivery/references/acceptance-by-task.md#security-review)).
 - **Project policy.** Base branch, required checks, review, release and attribution
   come from the project's own instructions. Project rules and owner instructions act as
   the policy adapter; the workflows do not assume a default branch, CI gate or ticket key.

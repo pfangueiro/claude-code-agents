@@ -56,11 +56,7 @@ When multiple agents work concurrently, they must agree on shared contracts befo
 
 ## Review Chain
 
-Standard review order for completed work:
-
-1. **code-quality** - Code standards, patterns, maintainability
-2. **security-auditor** - OWASP compliance, vulnerability scan
-3. **test-automation** - Test coverage, edge cases
+One qualified independent reviewer covers acceptance and code quality for completed work (code-quality can serve); add a specialist only for a risk or capability it lacks. Security-relevant work always needs the independent qualified security review in delivery `references/acceptance-by-task.md` (*Security review*); a security reviewer qualified for the whole brief may be that one reviewer. Test coverage is judged in that review; test-automation authors tests, it is not a review stage.
 
 Each reviewer adds findings in this format:
 

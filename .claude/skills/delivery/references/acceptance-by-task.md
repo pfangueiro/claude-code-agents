@@ -36,6 +36,28 @@ An opt-in baseline/candidate comparison is described in verified-handoff's
 `references/agent-evaluation.md`; it supplements, never replaces, the task-specific
 acceptance above.
 
+## Security review
+
+Security-relevant work touches authentication or authorization, sessions, cryptography,
+secrets handling, input handling (SQL and other injection surfaces, redirects, file
+upload) or user data. Besides any security checks the project requires, it needs:
+
+- One independent, qualified security review of the exact result: a reviewer with
+  security capability (for example the security-auditor role) who authored none of the
+  work. A security reviewer qualified for the whole acceptance brief may also be the one
+  independent verifier; otherwise it is added beside that verifier, never as a stacked
+  second general review.
+- A scanner (`security-scan`, dependency or pattern tools) supplies evidence to the
+  reviewer. It never substitutes for the review.
+- A missing, unavailable or unqualified security review, or missing evidence it needs,
+  makes acceptance INCOMPLETE, never PASS.
+- A role guide applied inline in the authoring session adds expertise; it is not
+  independent review. Independence needs a separate actual reviewer that did not
+  produce the work. A native profile's tool or sandbox limits count only where the host
+  actually enforces them, and no guide grants authority. Inline guidance never supplies
+  author independence. Existing profile selection (native roles where available) stays
+  unchanged until pilot evidence establishes a change.
+
 ## Selecting checks
 
 Select checks by what the change can affect and by the project's actual gates, not a

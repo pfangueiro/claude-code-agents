@@ -30,7 +30,10 @@ scope: missing required evidence is INCOMPLETE, and unknown is not zero. Accept 
 type. Default maintenance roles: Codex coordinates and independently verifies, and an actual
 Claude execution implements. Existing explicit owner or project instructions that set other
 roles still apply, with no extra confirmation step. Implement, review, merge, deploy and release are separate states, and each needs
-its own authorization.
+its own authorization. Material decisions need explicit Codex and actual Claude positions
+before dependent work (delivery *Material-decision agreement*); agreement is not authority
+and never replaces exact-commit review. Security-relevant work needs an independent
+qualified security review (`references/acceptance-by-task.md`, *Security review*).
 
 Adapter checks: `python3 -m unittest discover -s tests/codex -v`.
 Claude checks: `./validate.sh` and `bash tests/gap/run.sh --prove --jobs 4`.

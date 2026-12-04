@@ -237,14 +237,30 @@ DESCRIPTIONS = {
 }
 
 
+SECURITY_SOURCE = '.claude/skills/delivery/references/acceptance-by-task.md'
+SECURITY_HEADING = '## Security review'
+
+
+def canonical_section(rel: str, heading: str) -> str:
+    """One `## ` section of a canonical source, heading included; fail closed when absent or empty."""
+    match = re.search(rf'^{re.escape(heading)}\n(.*?)(?=^## |\Z)', (REPO / rel).read_text(), re.M | re.S)
+    if not match or not match[1].strip():
+        raise ValueError(f'missing canonical section {heading!r} in {rel}')
+    return f'{heading}\n{match[1].strip()}\n'
+
+
 def agent_selection(inv: dict) -> str:
     lines = ['# Native specialist selection', '', 'Discover available agent types before spawning. Inherit model and effort '
              'configuration by default; with an active owner model policy, request only a supported PLAN_READY '
              'selection (opt-in, described by the $sdlc-delivery workflow).',
-             'If native role types are unavailable, load the corresponding sdlc-agent-<name> skill and apply it inline or pass its procedure to an authorized generic worker.', '']
+             'If native role types are unavailable, load the corresponding sdlc-agent-<name> skill and apply it inline or pass its procedure to an authorized generic worker.',
+             'One qualified independent reviewer covers acceptance and code quality; add a specialist only for a '
+             'risk or capability it lacks. Security-relevant work always needs the review in *Security review* below.', '']
     for name in inv['agents']:
         meta, _ = frontmatter(REPO / f'.claude/agents/{name}.md')
         lines += [f'### {name}', adapt(meta['description'], inv), '']
+    # Shipped verbatim from the one canonical clause (also exported in sdlc-delivery's references).
+    lines.append(adapt(canonical_section(SECURITY_SOURCE, SECURITY_HEADING), inv))
     return '\n'.join(lines)
 
 
@@ -273,8 +289,10 @@ for substantial goals; read $sdlc-deep-read before consequential source changes.
 Route implementation outcomes through $sdlc-delivery; read-only questions do not
 launch workers. Default roles: Codex coordinates and independently verifies; an
 actual Claude execution implements. Only explicit owner or project instructions
-override them; defaults do not start a dispatcher. Loading a skill is not
-execution; report states from receipts.
+override them; defaults do not start a dispatcher. Material decisions need
+explicit Codex and actual Claude positions before dependent work or effect
+($sdlc-delivery); security-relevant work needs an independent qualified security
+review. Loading a skill is not execution; report states from receipts.
 If native specialist types are unavailable, use the sdlc-agent-<name> role skills
 inline or give their procedures to authorized generic workers.
 Read the installed `.codex/framework/rules.md` before implementing or approving work;

@@ -262,6 +262,13 @@ and pass the same private-file checks as the policy:
 - `approved_at` may not be more than 5 minutes in the future.
 - A changed plan needs a new plan ID. A known ID with different content is refused.
 
+**Material-decision agreement.** Before `submit`, and before a `readmit` that carries a
+material change, you (the human operator) make sure Codex and an actual Claude execution
+have both explicitly agreed on each material decision in the plan, as the delivery skill's
+*Material-decision agreement* describes. The controller does not check this: the plan and
+authority have no agreement field, and an accepted `submit` says nothing about agreement.
+Agreement is not authority either; the authority file still approves the effects.
+
 ## 3. Submit, run and status
 
 ```bash

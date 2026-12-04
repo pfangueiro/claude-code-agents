@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Material-decision agreement in both editions (delivery rule, `delivery` SKILL and the
+  outcome contract's *Decisions* field; pointers in the Codex AGENTS block and execute
+  guides). Codex and an actual Claude execution each give an explicit position on the same
+  material decision before dependent work or effect; one reply, one evidence-based
+  reconciliation, then INCOMPLETE with owner escalation. Routine steps need no sign-off;
+  agreement grants no authority and never replaces exact-commit review. Instructions only:
+  no controller, schema, receipt field, worker or quota; the persistent-controller operator
+  ensures agreement before `submit` or a material `readmit`. Editing delivery SKILL,
+  task-contract and acceptance-by-task changes the controller runtime digest (explicit
+  `reconcile`).
+
 - Framework build in both terminal status bars. The Codex ownership manifest now records
   `framework_version` (install.sh `SCRIPT_VERSION` at the recorded commit) and
   `framework_ahead` (commits since the nearest reachable tag, `null` when none is reachable)
@@ -506,6 +517,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   policy and changes no default (input `3618b31`).
 
 ### Fixed
+
+- Restored the mandatory security review in the Codex edition: one canonical
+  `## Security review` clause in `delivery/references/acceptance-by-task.md` (all risk
+  categories; one independent qualified reviewer, which may also be the general verifier;
+  a scanner never substitutes; missing review is INCOMPLETE; inline role guidance is
+  expertise, not independent review) is embedded verbatim in the generated
+  `sdlc-execute/references/agent-selection.md` (build fails closed without it) and
+  referenced from the security rule and both execute guides. The coordination guide's
+  three-stage review chain now follows the one-qualified-reviewer rule. Tests:
+  `tests/codex/test_delivery_agreement.py`.
 
 - `tests/codex/test_controller_engine.py` harness: the controller CLI and `start_run` environment
   (`self.env`) now carries the same `GIT_CONFIG_NOSYSTEM=1` / `GIT_CONFIG_GLOBAL=/dev/null`

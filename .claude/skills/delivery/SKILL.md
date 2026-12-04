@@ -85,6 +85,42 @@ until a real tool call or process does it and its receipt is collected.
     report; do not invent work to fill time. Do not create watchers, schedules or
     operational authority that was not granted.
 
+## Material-decision agreement
+
+A material decision is a choice that changes the outcome, scope, architecture or public
+contract, security or data handling, the risk class, the required checks or gates, or the
+effects requested. Routine lookups, edits inside an agreed scope, check reruns and
+repeated sign-off are not material decisions.
+
+- Before work that depends on it, or any effect, record an explicit affirmative position
+  on the same decision from Codex and from an actual Claude execution. Silence or a
+  missing reply is not a position. Two models of one provider are one provider's position,
+  and no provider records a position for the other (no self-approval).
+- A proposal counts as its provider's own position; the other provider replies once. Reuse
+  an existing explicit response or record for the same decision instead of asking again.
+- Only a stated position counts. A child exit 0, an independent review by itself, or one
+  provider's report about the other's view is not evidence that both endorsed the same
+  scope, acceptance and authorized effects. A prior planning, implementation or review
+  reply counts only when it actually states that provider's position on the same material
+  decision.
+- If the owner supplies new direction, record it as the owner's and reconcile only the
+  decision it changes. A human override is the owner's decision; it is never counted as
+  both providers agreeing.
+- On disagreement, allow at most one evidence-based reconciliation. If disagreement
+  continues or a provider is unavailable, hold the affected work INCOMPLETE and escalate
+  to the owner; unaffected work continues.
+- Either provider may flag a concrete material change that reopens an agreement: changed
+  requirements, scope or acceptance; new evidence contradicting its premise; a new
+  security, data or compatibility consequence; a changed effect or authority; or a failed
+  check the decision relied on.
+- Agreement is not authority. It grants no external effect, does not replace owner
+  authorization, and does not replace independent review of the exact result commit.
+- Record each decision in the outcome contract's *Decisions* with short real evidence refs;
+  unknown stays unknown. There is no recurring worker, quota, service, logging system or
+  receipt field for this.
+- With the optional controller, the human operator ensures agreement before `submit` or a
+  material `readmit`; the controller does not verify it.
+
 ## Provider lifecycle
 
 - A child process exiting 0 is not completion. Completion also requires the

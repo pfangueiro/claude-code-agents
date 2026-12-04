@@ -29,5 +29,7 @@ model policy, request only a PLAN_READY selection from $sdlc-delivery
 `scripts/model_policy.py` for the exact collaboration surface (`codex-spawn`); a
 fork that inherits its parent's model (`codex-fork`) is INCOMPLETE unless host
 evidence shows per-invocation control. Security and incident work needs careful
-verification and suitable capabilities, not an untranslated `opus` setting. Model
-choice never changes permissions, scope or reviewer independence.
+verification and suitable capabilities, not an untranslated `opus` setting; security-relevant
+work needs the independent qualified review in $sdlc-execute `references/agent-selection.md`
+(*Security review*). Model choice never changes permissions, scope or reviewer independence.
+Two models of one provider are one position under $sdlc-delivery *Material-decision agreement*.

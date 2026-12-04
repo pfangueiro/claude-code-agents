@@ -124,6 +124,13 @@ opt-in and never automatic in ordinary delivery or CI, and it is not an OS sandb
 These are workflow procedures: loading one runs nothing, and no watcher, daemon,
 auto-merge, scheduler or hook trust is added. Project instructions supply the base
 branch, required checks and release policy.
+Material decisions need explicit Codex and actual Claude positions before dependent
+work (`$sdlc-delivery` *Material-decision agreement*); it is a procedure the session
+follows, not an enforced check, and the controller does not verify it. Security-relevant
+work needs an independent qualified security review: the canonical clause ships in
+`$sdlc-delivery`'s `references/acceptance-by-task.md` and verbatim in `$sdlc-execute`'s
+`references/agent-selection.md`, and the installed `rules.md` points to it. A role guide
+applied inline adds expertise but is not independent review.
 
 Optional local persistent delivery: the exported bundle includes
 `~/.agents/skills/sdlc-delivery/scripts/controller.py`, the same operator CLI as the
