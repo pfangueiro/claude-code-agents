@@ -1,5 +1,11 @@
 # Create a Codex skill
 
+Before creating anything, check whether an installed skill, agent or tool already covers
+the need; extend it with a focused reference or step when it does. Honor an explicitly
+requested suitable deliverable; if it is unsuitable, say why and propose the alternative
+rather than silently substituting. A new skill fits new recurring know-how or a repeatable
+procedure; it does not need a new persona.
+
 Use the installed Codex skill-creator when available. Otherwise create a directory
 in an authorized `.agents/skills/` location containing SKILL.md with YAML `name`
 and `description`. Name the folder after the skill (lowercase letters/digits/hyphens).
@@ -11,4 +17,6 @@ behavior in a temporary workspace. Do not use Claude-only `context: fork`, model
 tool allowlists or slash-command argument interpolation as Codex metadata.
 
 Skills guide the model; they do not grant external-write permission or restrict tools.
-For native specialist agents, use `$meta-agent` or the custom-agent documentation.
+A separate native agent is justified only by an execution need (separate context, a
+narrower access boundary, independent review or disjoint parallel work); for that, use
+`$meta-agent` or the custom-agent documentation.

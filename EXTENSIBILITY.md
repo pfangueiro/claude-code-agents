@@ -593,6 +593,22 @@ Results aggregated and returned
 
 ## Decision Matrix
 
+### Before Adding Anything
+
+Choose the smallest suitable extension, in this order (both editions; `meta-agent` and
+`skill-creator` follow it):
+
+1. **Explicit request**: build the deliverable the user explicitly asked for when it is
+   suitable. If it is not (it duplicates an existing specialist, or needs access the task
+   does not), say why and propose the alternative instead of silently substituting.
+2. **Reuse or extend**: point to an existing skill, command, agent or tool that covers the
+   need, or extend it with a focused reference, step or sharper description. Do not add a
+   near-duplicate persona or rename a current specialist.
+3. **Focused skill**: new recurring know-how or a repeatable procedure.
+4. **Separate agent**: only for a justified execution need — a separate context for large
+   reads, a narrower tool boundary, an independent review that must not inherit the
+   author's reasoning, or disjoint parallel work.
+
 ### When to Use Each Mechanism
 
 #### Use a Skill When:
@@ -614,8 +630,8 @@ Results aggregated and returned
 - ✅ User confirmation before execution
 
 #### Use a Subagent When:
-- ✅ Task requires complete isolation
-- ✅ Complex multi-step execution
+- ✅ An execution need justifies it: separate context, a narrower tool boundary, independent review or disjoint parallel work
+- ✅ No existing agent or skill already covers the work
 - ✅ A description clear enough for the model to select it (or users name it)
 - ✅ Deliverable needs to be returned
 
@@ -823,10 +839,12 @@ User: "API response time went from 200ms to 2s"
    - A focused description of when to use the agent
    - Specific deliverables
 
-2. **Model Selection**
-   - Haiku: Documentation; compare current provider pricing before cost estimates
-   - Sonnet: Standard development
-   - Opus: Security & emergencies
+2. **Model and Tools**
+   - New agents omit `model:` and inherit the session model; set one only when the user
+     or project explicitly selects an available model. Shipped specialists keep their
+     current settings
+   - Grant only the tools the agent's own instructions call; a security reviewer gets
+     Read, Grep, Glob (plus Bash only to run a named scanner), and fixes go to an implementer
 
 3. **Context Management**
    - Return concise results

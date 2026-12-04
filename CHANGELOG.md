@@ -286,6 +286,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Reuse-first capability authoring in both editions. `meta-agent` and `skill-creator`
+  (Claude agents and Codex overrides) now check for an existing skill or specialist first,
+  extend it when it fits, honor a suitable explicit request and explain an unsuitable one;
+  generated tool templates default to narrower tool grants. An optional, fixture-only
+  six-family routing corpus (`tests/fixtures/routing-pilot/scenarios.json`) and its frozen
+  protocol in [docs/ROUTING-PILOT.md](docs/ROUTING-PILOT.md) describe how routing could be
+  compared.
+
 - Proportional verification and edit-time feedback. `delivery/references/acceptance-by-task.md`
   now holds the canonical rules for selecting checks (affected behavior, callers, contracts
   and dependencies plus the project's required gates — no blanket build or full suite per

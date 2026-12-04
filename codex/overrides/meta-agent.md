@@ -1,15 +1,33 @@
-# Design a native Codex specialist
+# Design a Codex capability, and a native specialist only when justified
 
-Inspect existing `.codex/agents/*.toml` (project) or `~/.codex/agents/*.toml` (user)
-within the authorized scope. Define a narrow responsibility and a description that
-helps the coordinator select it. Use a standalone TOML file with `name`, `description`
-and `developer_instructions`; choose supported configuration keys only after checking
-current documentation and installed runtime. Match filename to the agent name.
+Inventory what already exists within the authorized scope: `.codex/agents/*.toml`
+(project) or `~/.codex/agents/*.toml` (user), installed skills and the host's tools.
+Choose the deliverable in this order and report the choice with a one-line reason:
+
+1. An explicitly requested, suitable deliverable is built as requested. If it is
+   unsuitable (it duplicates an existing specialist or needs access the task does
+   not), say why and propose the alternative; do not silently substitute.
+2. Reuse or extend an existing skill, agent or tool when it covers the need. Do not
+   create a near-duplicate role or rename a current specialist.
+3. New recurring know-how or a repeatable procedure becomes a focused skill ($skill-creator).
+4. A separate native agent only for a justified execution need: separate context for
+   large reads, a narrower access boundary, an independent review that must not
+   inherit the author's reasoning, or disjoint parallel work.
+
+For an agent, define a narrow responsibility and a description that names the
+observable situation and the deliverable, plus what it is not for. Use a standalone
+TOML file with `name`, `description` and `developer_instructions`; choose supported
+configuration keys only after checking current documentation and installed runtime.
+Match filename to the agent name.
 
 Inherit the active model unless the user or project explicitly selects an available
 model. Claude model aliases and `tools:` YAML allowlists are not translated by Codex.
-Use supported sandbox/MCP policy for access restrictions; prompt text is not enforcement.
+Least privilege comes from supported sandbox/MCP policy and the narrowest write scope
+the role needs; a security reviewer reads and reports, and fixes go to an implementer.
+Prompt text is not enforcement.
 
 Specify inputs/SHA, outputs, write scope, verification and handoff to the coordinator.
 Parse the file with a real TOML parser and forward-test it on a representative task
-in an isolated workspace. Do not claim agents trigger deterministically on keywords.
+in an isolated workspace, plus one near-miss request. Record a launch only when the host
+shows one; a missing record is unknown. Do not claim agents trigger deterministically on
+keywords, and do not attach numeric activation scores.

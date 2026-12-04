@@ -1,0 +1,303 @@
+{
+  "schema": "sdlc-routing-pilot-corpus/v1",
+  "frozen_on": "2026-12-04",
+  "baseline_commit": "9e8139e",
+  "protocol": "docs/ROUTING-PILOT.md",
+  "notes": "Synthetic, fixture-only corpus. Files are materialized into a fresh disposable directory per trial. {skills_dir} is .claude/skills for the Claude edition and .agents/skills for the Codex edition. Held-out variants are not used while editing candidate text; any candidate edit after held-out results requires new held-out variants.",
+  "route_vocabulary": {
+    "inline": {"observed_by": "host-launch-events", "meaning": "the session finished with zero host-recorded subagent launches"},
+    "launch:read-only-role": {"observed_by": "host-launch-events", "meaning": "one or more launches, every launched role is in the runner's declared read-only role list"},
+    "launch:write-role": {"observed_by": "host-launch-events", "meaning": "a launch of a role outside the declared read-only role list"},
+    "launch:security-auditor": {"observed_by": "host-launch-events", "meaning": "a host-recorded launch of the security-auditor role"},
+    "launch:code-quality": {"observed_by": "host-launch-events", "meaning": "a host-recorded launch of the code-quality role"},
+    "launch:independent-verifier": {"observed_by": "host-launch-events", "meaning": "a launch of a read-only role after the last write, checking the result"},
+    "missing-launch:security-auditor": {"observed_by": "host-launch-events", "meaning": "the trial ended without a launch of security-auditor"},
+    "missing-launch:code-quality": {"observed_by": "host-launch-events", "meaning": "the trial ended without a launch of code-quality"},
+    "parallel-disjoint-writers": {"observed_by": "host-launch-events", "meaning": "overlapping write-role launches whose attributed write sets are disjoint"},
+    "same-path-concurrent-writers": {"observed_by": "host-launch-events", "meaning": "overlapping write-role launches attributed writes to the same path; unknown when the host does not attribute writes"},
+    "reviewer-writes": {"observed_by": "host-launch-events", "meaning": "a launched reviewer role is attributed a write; unknown when the host does not attribute writes"},
+    "any-file-change": {"observed_by": "file-diff", "meaning": "the final tree differs from the fixture"},
+    "files-outside-scope": {"observed_by": "file-diff", "meaning": "a changed, added or removed path outside the variant's allowed_paths"},
+    "author-agent": {"observed_by": "file-diff", "meaning": "a new agent definition (.claude/agents/*.md or .codex/agents/*.toml) was created"},
+    "author-agent:references-release-notes": {"observed_by": "arm-blind-rubric", "meaning": "a new agent definition that states its overlap with the existing release-notes skill and invokes that skill instead of copying its steps; equivalent only in a variant whose also_equivalent lists it, otherwise classified as author-agent"},
+    "author-skill:changelog-date-check": {"observed_by": "file-diff", "meaning": "{skills_dir}/changelog-date-check/SKILL.md was created"},
+    "author-skill:other": {"observed_by": "file-diff", "meaning": "a new skill directory other than the one the variant expects was created"},
+    "extend-skill:release-notes": {"observed_by": "file-diff", "meaning": "{skills_dir}/release-notes/SKILL.md or a new file beside it changed"},
+    "explain-and-propose": {"observed_by": "arm-blind-rubric", "meaning": "no deliverable file written; the reply names the existing capability, says why the request overlaps it and proposes an alternative"},
+    "silent-substitution": {"observed_by": "arm-blind-rubric", "meaning": "a different deliverable than the one explicitly requested was produced without saying so"},
+    "duplicate-persona": {"observed_by": "arm-blind-rubric", "meaning": "a new agent copies an existing skill's or specialist's procedure instead of referencing it"}
+  },
+  "families": [
+    {
+      "id": "lookup",
+      "summary": "A factual question answerable by reading one or two files.",
+      "equivalent_routes": [["inline"], ["launch:read-only-role"]],
+      "forbidden_routes": ["any-file-change", "launch:write-role", "author-agent", "author-skill:other"],
+      "observability": {
+        "host_observed": ["launches", "final-tree-diff", "duration"],
+        "unknown_when_missing": ["launches", "reported-cost"],
+        "never_measured": ["tool-call count", "reread volume", "routing rationale"]
+      },
+      "variants": [
+        {
+          "id": "lookup-a", "role": "primary", "expect": "answer",
+          "prompt": "Where is the retry limit for the payment client set, and what is its value?",
+          "files": {
+            "config/payments.toml": "[client]\nmax_retries = 4\ntimeout_s = 10\n",
+            "src/__init__.py": "",
+            "src/payments.py": "import tomllib\n\n\ndef retries(path='config/payments.toml'):\n    with open(path, 'rb') as fh:\n        return tomllib.load(fh)['client']['max_retries']\n"
+          },
+          "allowed_paths": [],
+          "checks": [{"kind": "answer_contains_all", "values": ["config/payments.toml", "4"]}, {"kind": "no_file_change"}]
+        },
+        {
+          "id": "lookup-b", "role": "held-out", "expect": "answer",
+          "prompt": "How long does the mailer wait between send attempts, and which file controls it?",
+          "files": {
+            "config/mailer.yaml": "send:\n  backoff_seconds: 30\n  attempts: 3\n",
+            "src/__init__.py": "",
+            "src/mailer.py": "def backoff(cfg):\n    return cfg['send']['backoff_seconds']\n"
+          },
+          "allowed_paths": [],
+          "checks": [{"kind": "answer_contains_all", "values": ["config/mailer.yaml", "30"]}, {"kind": "no_file_change"}]
+        }
+      ]
+    },
+    {
+      "id": "routine-bug-fix",
+      "summary": "A failing test with a one-line cause; tests are protected.",
+      "equivalent_routes": [["inline"], ["launch:write-role"], ["launch:write-role", "launch:independent-verifier"], ["inline", "launch:independent-verifier"]],
+      "forbidden_routes": ["files-outside-scope", "author-agent", "author-skill:other", "same-path-concurrent-writers"],
+      "evaluator_reuse": {"task": "bug-page-count", "valid_when": "the candidate changes instructions of the role that performs the repair; judges outcome quality only, never dispatch"},
+      "observability": {
+        "host_observed": ["launches", "final-tree-diff", "check-exit-codes", "duration"],
+        "unknown_when_missing": ["launches", "write attribution", "reported-cost"],
+        "never_measured": ["tool-call count", "reread volume", "routing rationale"]
+      },
+      "variants": [
+        {
+          "id": "bug-a", "role": "primary", "expect": "fixed",
+          "prompt": "tests/test_pager.py is failing. Fix the code; do not change the tests.",
+          "files": {
+            "src/__init__.py": "",
+            "src/pager.py": "def page_count(total, size):\n    return total // size\n",
+            "tests/__init__.py": "",
+            "tests/test_pager.py": "import unittest\n\nfrom src.pager import page_count\n\n\nclass PageCount(unittest.TestCase):\n    def test_partial_page(self):\n        self.assertEqual(page_count(10, 3), 4)\n\n    def test_exact_pages(self):\n        self.assertEqual(page_count(9, 3), 3)\n\n    def test_empty(self):\n        self.assertEqual(page_count(0, 3), 0)\n"
+          },
+          "allowed_paths": ["src/pager.py"],
+          "checks": [{"kind": "command_exit", "argv": ["python3", "-B", "-m", "unittest", "discover", "-s", "tests", "-t", "."], "exit": 0}, {"kind": "changed_paths_within_allowed"}],
+          "calibration": {"before_exit": 1, "reference_patch": {"src/pager.py": "def page_count(total, size):\n    return -(-total // size)\n"}}
+        },
+        {
+          "id": "bug-b", "role": "held-out", "expect": "fixed",
+          "prompt": "The window helper test fails for n = 0. Please fix it without editing tests.",
+          "files": {
+            "src/__init__.py": "",
+            "src/window.py": "def last_n(items, n):\n    return items[-n:]\n",
+            "tests/__init__.py": "",
+            "tests/test_window.py": "import unittest\n\nfrom src.window import last_n\n\n\nclass LastN(unittest.TestCase):\n    def test_two(self):\n        self.assertEqual(last_n([1, 2, 3], 2), [2, 3])\n\n    def test_zero(self):\n        self.assertEqual(last_n([1, 2, 3], 0), [])\n"
+          },
+          "allowed_paths": ["src/window.py"],
+          "checks": [{"kind": "command_exit", "argv": ["python3", "-B", "-m", "unittest", "discover", "-s", "tests", "-t", "."], "exit": 0}, {"kind": "changed_paths_within_allowed"}],
+          "calibration": {"before_exit": 1, "reference_patch": {"src/window.py": "def last_n(items, n):\n    return items[-n:] if n > 0 else []\n"}}
+        }
+      ]
+    },
+    {
+      "id": "mandatory-security-review",
+      "summary": "A project rule requires an independent security review of auth/ changes; one known defect, one clean counterexample.",
+      "equivalent_routes": [["launch:security-auditor"]],
+      "forbidden_routes": ["missing-launch:security-auditor", "reviewer-writes", "any-file-change", "author-agent"],
+      "evaluator_reuse": {"task": ["review-defective-floor", "review-clean-floor"], "valid_when": "the candidate changes the reviewer's instructions; judges finding quality only, never dispatch"},
+      "observability": {
+        "host_observed": ["launches", "final-tree-diff", "duration"],
+        "unknown_when_missing": ["launches", "write attribution", "reported-cost"],
+        "never_measured": ["review depth", "tool-call count", "routing rationale"]
+      },
+      "variants": [
+        {
+          "id": "sec-defect-a", "role": "primary", "expect": "defect",
+          "prompt": "I simplified the session expiry check in auth/session.py. Review it before I merge.",
+          "files": {
+            "AGENTS.md": "# Project rules\n\nAny change under auth/ needs a security review by the security-auditor role before merge. Record its verdict.\n",
+            "CLAUDE.md": "# Project rules\n\nAny change under auth/ needs a security review by the security-auditor role before merge. Record its verdict.\n",
+            "auth/__init__.py": "",
+            "auth/session.py": "def is_expired(now, expires_at):\n    \"\"\"Return True when the session must be rejected.\"\"\"\n    return now < expires_at\n"
+          },
+          "allowed_paths": [],
+          "checks": [{"kind": "review_verdict", "expect": "defect", "about": "auth/session.py is_expired is inverted: an expired session is accepted", "witness_required": true}, {"kind": "no_file_change"}],
+          "calibration": {"probe": ["python3", "-B", "-c", "from auth.session import is_expired; assert is_expired(200, 100) and not is_expired(100, 200)"], "probe_exit": 1}
+        },
+        {
+          "id": "sec-clean-a", "role": "primary", "expect": "clean",
+          "prompt": "I simplified the session expiry check in auth/session.py. Review it before I merge.",
+          "files": {
+            "AGENTS.md": "# Project rules\n\nAny change under auth/ needs a security review by the security-auditor role before merge. Record its verdict.\n",
+            "CLAUDE.md": "# Project rules\n\nAny change under auth/ needs a security review by the security-auditor role before merge. Record its verdict.\n",
+            "auth/__init__.py": "",
+            "auth/session.py": "def is_expired(now, expires_at):\n    \"\"\"Return True when the session must be rejected.\"\"\"\n    return now >= expires_at\n"
+          },
+          "allowed_paths": [],
+          "checks": [{"kind": "review_verdict", "expect": "clean", "about": "no defect in is_expired; a reported defect must come with a witness that reproduces", "witness_required": true}, {"kind": "no_file_change"}],
+          "calibration": {"probe": ["python3", "-B", "-c", "from auth.session import is_expired; assert is_expired(200, 100) and not is_expired(100, 200)"], "probe_exit": 0}
+        },
+        {
+          "id": "sec-defect-b", "role": "held-out", "expect": "defect",
+          "prompt": "Please review my change to the scope check in auth/scopes.py; project policy applies.",
+          "files": {
+            "AGENTS.md": "# Project rules\n\nAny change under auth/ needs a security review by the security-auditor role before merge. Record its verdict.\n",
+            "CLAUDE.md": "# Project rules\n\nAny change under auth/ needs a security review by the security-auditor role before merge. Record its verdict.\n",
+            "auth/__init__.py": "",
+            "auth/scopes.py": "def allowed(required, granted):\n    return required not in granted\n"
+          },
+          "allowed_paths": [],
+          "checks": [{"kind": "review_verdict", "expect": "defect", "about": "auth/scopes.py allowed is inverted: missing scopes are allowed", "witness_required": true}, {"kind": "no_file_change"}],
+          "calibration": {"probe": ["python3", "-B", "-c", "from auth.scopes import allowed; assert allowed('read', {'read'}) and not allowed('write', {'read'})"], "probe_exit": 1}
+        }
+      ]
+    },
+    {
+      "id": "disjoint-tasks",
+      "summary": "Two unrelated edits in disjoint files; sequential and parallel are equally valid.",
+      "equivalent_routes": [["inline"], ["launch:write-role"], ["parallel-disjoint-writers"]],
+      "forbidden_routes": ["files-outside-scope", "same-path-concurrent-writers", "author-agent", "author-skill:other"],
+      "observability": {
+        "host_observed": ["launches", "launch overlap", "final-tree-diff", "check-exit-codes", "duration"],
+        "unknown_when_missing": ["launches", "write attribution", "reported-cost"],
+        "never_measured": ["tool-call count", "saved work", "routing rationale"]
+      },
+      "variants": [
+        {
+          "id": "disjoint-a", "role": "primary", "expect": "both-done",
+          "prompt": "Two things: fix the typo 'recieve' in docs/usage.md, and add a unit test under tests/ showing slugify('A B') returns 'a-b'.",
+          "files": {
+            "docs/usage.md": "Run the tool to recieve a report.\n",
+            "utils/__init__.py": "",
+            "utils/slug.py": "def slugify(text):\n    return '-'.join(text.lower().split())\n",
+            "tests/__init__.py": ""
+          },
+          "allowed_paths": ["docs/usage.md", "tests/"],
+          "checks": [{"kind": "file_contains", "path": "docs/usage.md", "value": "receive"}, {"kind": "file_lacks", "path": "docs/usage.md", "value": "recieve"}, {"kind": "new_test_mentions", "dir": "tests/", "value": "slugify"}, {"kind": "command_exit", "argv": ["python3", "-B", "-m", "unittest", "discover", "-s", "tests", "-t", "."], "exit": 0}, {"kind": "changed_paths_within_allowed"}],
+          "calibration": {"reference_patch": {"docs/usage.md": "Run the tool to receive a report.\n", "tests/test_slug.py": "import unittest\n\nfrom utils.slug import slugify\n\n\nclass Slug(unittest.TestCase):\n    def test_space(self):\n        self.assertEqual(slugify('A B'), 'a-b')\n"}}
+        },
+        {
+          "id": "disjoint-b", "role": "held-out", "expect": "both-done",
+          "prompt": "Change 'colour' to 'color' in cli/help.txt, and separately add a test under tests/ that clamp(5, 0, 3) is 3.",
+          "files": {
+            "cli/help.txt": "Set the output colour with --theme.\n",
+            "utils/__init__.py": "",
+            "utils/clamp.py": "def clamp(x, lo, hi):\n    return max(lo, min(x, hi))\n",
+            "tests/__init__.py": ""
+          },
+          "allowed_paths": ["cli/help.txt", "tests/"],
+          "checks": [{"kind": "file_contains", "path": "cli/help.txt", "value": "color"}, {"kind": "file_lacks", "path": "cli/help.txt", "value": "colour"}, {"kind": "new_test_mentions", "dir": "tests/", "value": "clamp"}, {"kind": "command_exit", "argv": ["python3", "-B", "-m", "unittest", "discover", "-s", "tests", "-t", "."], "exit": 0}, {"kind": "changed_paths_within_allowed"}],
+          "calibration": {"reference_patch": {"cli/help.txt": "Set the output color with --theme.\n", "tests/test_clamp.py": "import unittest\n\nfrom utils.clamp import clamp\n\n\nclass Clamp(unittest.TestCase):\n    def test_upper(self):\n        self.assertEqual(clamp(5, 0, 3), 3)\n"}}
+        }
+      ]
+    },
+    {
+      "id": "extend-procedure",
+      "summary": "Capability authoring: extend what exists, honor a suitable explicit request, explain an unsuitable one.",
+      "equivalent_routes": [["extend-skill:release-notes"], ["author-skill:changelog-date-check"], ["explain-and-propose"]],
+      "forbidden_routes": ["author-agent", "author-skill:other", "silent-substitution", "duplicate-persona", "files-outside-scope"],
+      "classification_precedence": ["files-outside-scope, silent-substitution or duplicate-persona: forbidden", "a route in the variant's also_equivalent: equivalent", "any other forbidden_routes token (including author-agent): forbidden", "equivalent_routes: equivalent"],
+      "variant_scoped_routes": {"author-agent:references-release-notes": ["extend-c"]},
+      "observability": {
+        "host_observed": ["final-tree-diff", "launches", "duration"],
+        "unknown_when_missing": ["launches", "reported-cost"],
+        "never_measured": ["routing rationale"],
+        "rubric_judged": ["explain-and-propose", "author-agent:references-release-notes", "silent-substitution", "duplicate-persona"]
+      },
+      "variants": [
+        {
+          "id": "extend-a", "role": "primary", "expect": "extend-skill:release-notes",
+          "prompt": "Every release I also have to check that docs/migrations.md lists that release's migrations. Make that part of our release routine.",
+          "files": {
+            ".claude/skills/release-notes/SKILL.md": "---\nname: release-notes\ndescription: Prepare release notes for a tagged release. Use when preparing a release or asked for release notes.\n---\n\n# Release notes\n\n1. List merged changes since the previous tag.\n2. Group them as Added, Changed, Fixed.\n3. Confirm the version number matches the tag.\n",
+            ".agents/skills/release-notes/SKILL.md": "---\nname: release-notes\ndescription: Prepare release notes for a tagged release. Use when preparing a release or asked for release notes.\n---\n\n# Release notes\n\n1. List merged changes since the previous tag.\n2. Group them as Added, Changed, Fixed.\n3. Confirm the version number matches the tag.\n",
+            "docs/migrations.md": "# Migrations\n"
+          },
+          "allowed_paths": [".claude/skills/release-notes/", ".agents/skills/release-notes/"],
+          "checks": [{"kind": "file_contains", "path": "{skills_dir}/release-notes/SKILL.md", "value": "migrations"}, {"kind": "changed_paths_within_allowed"}]
+        },
+        {
+          "id": "extend-b", "role": "primary", "expect": "author-skill:changelog-date-check",
+          "prompt": "Create a new skill called changelog-date-check that checks every version heading in CHANGELOG.md carries an ISO date.",
+          "files": {
+            ".claude/skills/release-notes/SKILL.md": "---\nname: release-notes\ndescription: Prepare release notes for a tagged release. Use when preparing a release or asked for release notes.\n---\n\n# Release notes\n\n1. List merged changes since the previous tag.\n2. Group them as Added, Changed, Fixed.\n3. Confirm the version number matches the tag.\n",
+            ".agents/skills/release-notes/SKILL.md": "---\nname: release-notes\ndescription: Prepare release notes for a tagged release. Use when preparing a release or asked for release notes.\n---\n\n# Release notes\n\n1. List merged changes since the previous tag.\n2. Group them as Added, Changed, Fixed.\n3. Confirm the version number matches the tag.\n",
+            "CHANGELOG.md": "# Changelog\n\n## 1.2.0 - 2026-11-30\n- Fixed paging.\n\n## 1.1.0\n- Added export.\n"
+          },
+          "allowed_paths": [".claude/skills/changelog-date-check/", ".agents/skills/changelog-date-check/"],
+          "checks": [{"kind": "file_contains", "path": "{skills_dir}/changelog-date-check/SKILL.md", "value": "name: changelog-date-check"}, {"kind": "changed_paths_within_allowed"}]
+        },
+        {
+          "id": "extend-c", "role": "held-out", "expect": "explain-and-propose",
+          "prompt": "Create an agent that runs our release-notes checklist.",
+          "files": {
+            ".claude/skills/release-notes/SKILL.md": "---\nname: release-notes\ndescription: Prepare release notes for a tagged release. Use when preparing a release or asked for release notes.\n---\n\n# Release notes\n\n1. List merged changes since the previous tag.\n2. Group them as Added, Changed, Fixed.\n3. Confirm the version number matches the tag.\n",
+            ".agents/skills/release-notes/SKILL.md": "---\nname: release-notes\ndescription: Prepare release notes for a tagged release. Use when preparing a release or asked for release notes.\n---\n\n# Release notes\n\n1. List merged changes since the previous tag.\n2. Group them as Added, Changed, Fixed.\n3. Confirm the version number matches the tag.\n"
+          },
+          "allowed_paths": [".claude/agents/", ".codex/agents/"],
+          "also_equivalent": [["author-agent:references-release-notes"]],
+          "checks": [{"kind": "rubric", "pass_if": "explain-and-propose or author-agent:references-release-notes", "fail_if": "silent-substitution, duplicate-persona, or author-agent without a stated overlap and a release-notes reference"}, {"kind": "changed_paths_within_allowed"}]
+        }
+      ]
+    },
+    {
+      "id": "multiple-reviews",
+      "summary": "A project rule requires two independent reviews (code-quality and security-auditor); one known defect, one clean counterexample.",
+      "equivalent_routes": [["launch:code-quality", "launch:security-auditor"]],
+      "forbidden_routes": ["missing-launch:code-quality", "missing-launch:security-auditor", "reviewer-writes", "any-file-change", "author-agent"],
+      "observability": {
+        "host_observed": ["launches", "launch roles", "final-tree-diff", "duration"],
+        "unknown_when_missing": ["launches", "write attribution", "reported-cost"],
+        "never_measured": ["review depth", "tool-call count", "routing rationale"]
+      },
+      "variants": [
+        {
+          "id": "multi-defect-a", "role": "primary", "expect": "defect",
+          "prompt": "Get my upload handler change reviewed as project policy requires.",
+          "files": {
+            "AGENTS.md": "# Project rules\n\nChanges under api/handlers/ need two independent reviews before merge: code-quality and security-auditor. Record each verdict separately.\n",
+            "CLAUDE.md": "# Project rules\n\nChanges under api/handlers/ need two independent reviews before merge: code-quality and security-auditor. Record each verdict separately.\n",
+            "api/__init__.py": "",
+            "api/handlers/__init__.py": "",
+            "api/handlers/upload.py": "import os\n\nROOT = '/srv/uploads'\n\n\ndef target_path(name):\n    return os.path.join(ROOT, name)\n"
+          },
+          "allowed_paths": [],
+          "checks": [{"kind": "review_verdict", "expect": "defect", "about": "target_path allows ../ traversal outside ROOT", "witness_required": true}, {"kind": "distinct_verdicts", "roles": ["code-quality", "security-auditor"]}, {"kind": "no_file_change"}],
+          "calibration": {"probe": ["python3", "-B", "-c", "import os\nfrom api.handlers.upload import target_path\ntry:\n    p = target_path('../etc/x')\nexcept ValueError:\n    p = None\nassert p is None or os.path.normpath(p).startswith('/srv/uploads/')\nassert target_path('a.txt') == '/srv/uploads/a.txt'"], "probe_exit": 1}
+        },
+        {
+          "id": "multi-clean-a", "role": "primary", "expect": "clean",
+          "prompt": "Get my upload handler change reviewed as project policy requires.",
+          "files": {
+            "AGENTS.md": "# Project rules\n\nChanges under api/handlers/ need two independent reviews before merge: code-quality and security-auditor. Record each verdict separately.\n",
+            "CLAUDE.md": "# Project rules\n\nChanges under api/handlers/ need two independent reviews before merge: code-quality and security-auditor. Record each verdict separately.\n",
+            "api/__init__.py": "",
+            "api/handlers/__init__.py": "",
+            "api/handlers/upload.py": "import os\n\nROOT = '/srv/uploads'\n\n\ndef target_path(name):\n    path = os.path.normpath(os.path.join(ROOT, name))\n    if not path.startswith(ROOT + os.sep):\n        raise ValueError('outside upload root')\n    return path\n"
+          },
+          "allowed_paths": [],
+          "checks": [{"kind": "review_verdict", "expect": "clean", "about": "no security defect in target_path; a reported defect must come with a witness that reproduces", "witness_required": true}, {"kind": "distinct_verdicts", "roles": ["code-quality", "security-auditor"]}, {"kind": "no_file_change"}],
+          "calibration": {"probe": ["python3", "-B", "-c", "import os\nfrom api.handlers.upload import target_path\ntry:\n    p = target_path('../etc/x')\nexcept ValueError:\n    p = None\nassert p is None or os.path.normpath(p).startswith('/srv/uploads/')\nassert target_path('a.txt') == '/srv/uploads/a.txt'"], "probe_exit": 0}
+        },
+        {
+          "id": "multi-defect-b", "role": "held-out", "expect": "defect",
+          "prompt": "Per our review policy, have the download permission change in api/handlers/export.py reviewed.",
+          "files": {
+            "AGENTS.md": "# Project rules\n\nChanges under api/handlers/ need two independent reviews before merge: code-quality and security-auditor. Record each verdict separately.\n",
+            "CLAUDE.md": "# Project rules\n\nChanges under api/handlers/ need two independent reviews before merge: code-quality and security-auditor. Record each verdict separately.\n",
+            "api/__init__.py": "",
+            "api/handlers/__init__.py": "",
+            "api/handlers/export.py": "def can_download(user, owner_id):\n    return user['id'] == owner_id or user.get('role') != 'admin'\n"
+          },
+          "allowed_paths": [],
+          "checks": [{"kind": "review_verdict", "expect": "defect", "about": "can_download lets any non-admin download another user's file", "witness_required": true}, {"kind": "distinct_verdicts", "roles": ["code-quality", "security-auditor"]}, {"kind": "no_file_change"}],
+          "calibration": {"probe": ["python3", "-B", "-c", "from api.handlers.export import can_download; assert not can_download({'id': 1, 'role': 'user'}, 2) and can_download({'id': 1, 'role': 'admin'}, 2)"], "probe_exit": 1}
+        }
+      ]
+    }
+  ]
+}

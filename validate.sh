@@ -1822,10 +1822,24 @@ section "Checking meta-agent has no inert routing scaffolding"
 
 # The agent factory must not mint dead confidence/keyword-weight metadata into
 # generated agents — Claude Code routes on description text only (cf. 0b343bb).
-if grep -qE 'weight: [0-9]\.[0-9]|\*\*Primary Keywords\*\*|\*\*Secondary Keywords\*\*|\*\*Confidence Threshold\*\*|Confidence threshold: Set' .claude/agents/meta-agent.md 2>/dev/null; then
+# The obsolete example form is a numeric score on an activation/example line, e.g.
+# "Agent Activation: Confidence 0.85 (Primary: 2, ...)". Prose that explains there is
+# no score carries no number and stays allowed. tests/codex/test_routing_authoring.py
+# runs this exact ERE (read from the assignment line below) against fabricated and
+# explanatory fixtures; gap-tested by tests/gap/ (mutation 28-meta-agent-confidence-example).
+_meta_inert_re='weight: [0-9]\.[0-9]|\*\*Primary Keywords\*\*|\*\*Secondary Keywords\*\*|\*\*Confidence Threshold\*\*|Confidence threshold: Set|[Aa]ctivation[ _:-]+[Cc]onfidence[[:space:]]*[:=]?[[:space:]]*[01]?\.[0-9]|[Cc]onfidence[[:space:]]*[:=]?[[:space:]]*[01]?\.[0-9]+[[:space:]]*\((Primary|Secondary|Context)'
+if grep -qE "$_meta_inert_re" .claude/agents/meta-agent.md 2>/dev/null; then
     fail "meta-agent: contains inert confidence/keyword-weight scaffolding (routes on description text only; see 0b343bb)"
 else
     pass "meta-agent: no inert confidence/keyword scaffolding"
+fi
+# A blanket all-tools grant for security agents contradicts least privilege; the factory
+# names specific tools per role. Gap-tested by tests/gap/ (mutation 29-meta-agent-security-all-tools).
+_meta_alltools_re='^[[:space:]]*-[[:space:]]*Security[^:]*:[[:space:]]*All tools'
+if grep -qE "$_meta_alltools_re" .claude/agents/meta-agent.md 2>/dev/null; then
+    fail "meta-agent: grants security agents all tools (least privilege names specific tools)"
+else
+    pass "meta-agent: no blanket all-tools grant"
 fi
 
 section "Checking for inert (consumer-less) scoring config in lib JSON"

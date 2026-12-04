@@ -3,6 +3,8 @@
 ## Overview
 This reference guide helps the meta-agent identify which phase of the Software Development Life Cycle (SDLC) or Secure Software Development Life Cycle (SSDLC) the user is working in, and generate appropriate agents.
 
+Recommended agents are candidates, not mandates: check what the project actually ships and what its own rules and owner require before routing to or generating an agent. Generated agents inherit the session model unless the user or project explicitly selects one; this guide imposes no per-phase model.
+
 ## Phase Detection Patterns
 
 ### 1. Planning & Requirements Phase
@@ -16,7 +18,6 @@ This reference guide helps the meta-agent identify which phase of the Software D
 
 **Recommended Agents**: architecture-planner, database-architect
 **Tools Focus**: Research and documentation tools (Read, WebFetch, WebSearch, Write)
-**Model Preference**: Sonnet or Opus for complex systems
 
 ### 2. Design & Architecture Phase
 **Keywords**: blueprint, schema, interface, api, contract, diagram, model, pattern
@@ -27,8 +28,7 @@ This reference guide helps the meta-agent identify which phase of the Software D
 - "define the system architecture..."
 
 **Recommended Agents**: architecture-planner, database-architect, api-backend
-**Tools Focus**: Design and documentation tools (Write, WebFetch, Task)
-**Model Preference**: Sonnet for standard designs, Opus for complex architectures
+**Tools Focus**: Design and documentation tools (Read, Write, WebFetch)
 
 ### 3. Development & Implementation Phase
 **Keywords**: implement, code, build, create, develop, function, component, feature
@@ -39,8 +39,7 @@ This reference guide helps the meta-agent identify which phase of the Software D
 - "create the service..."
 
 **Recommended Agents**: frontend-specialist, api-backend, code-quality
-**Tools Focus**: Full development tools (Read, Write, Edit, Bash)
-**Model Preference**: Sonnet for standard development, Haiku for simple tasks
+**Tools Focus**: Development tools (Read, Write, Edit; Bash only to run the project's build or tests)
 
 ### 4. Testing & Quality Assurance Phase
 **Keywords**: test, validate, verify, coverage, assertion, mock, quality, bug
@@ -51,8 +50,7 @@ This reference guide helps the meta-agent identify which phase of the Software D
 - "check for bugs in..."
 
 **Recommended Agents**: test-automation, code-quality, performance-optimizer
-**Tools Focus**: Testing and analysis tools (Read, Bash, Grep, Task)
-**Model Preference**: Sonnet for comprehensive testing
+**Tools Focus**: Testing and analysis tools (Read, Grep, Glob, Bash to run tests)
 
 ### 5. Security & Compliance Phase (SSDLC)
 **Keywords**: security, vulnerability, auth, encryption, compliance, owasp, threat
@@ -62,9 +60,8 @@ This reference guide helps the meta-agent identify which phase of the Software D
 - "ensure compliance with..."
 - "check for security issues..."
 
-**Recommended Agents**: security-auditor (ALWAYS)
-**Tools Focus**: All tools for comprehensive scanning
-**Model Preference**: ALWAYS Opus for security-critical tasks
+**Recommended Agents**: security-auditor for security-relevant work under the delivery skill's [Security review](../skills/delivery/references/acceptance-by-task.md#security-review) requirements and wherever the project or owner additionally requires it
+**Tools Focus**: Review tools (Read, Grep, Glob); Bash only to run a named scanner or test, WebFetch only to consult advisories. No Edit/Write for a reviewer; fixes go to an implementer
 
 ### 6. Deployment & Release Phase
 **Keywords**: deploy, release, ci, cd, pipeline, docker, kubernetes, production
@@ -76,7 +73,6 @@ This reference guide helps the meta-agent identify which phase of the Software D
 
 **Recommended Agents**: devops-automation, incident-commander (for hotfixes)
 **Tools Focus**: Deployment tools (Bash, Write, Edit, WebFetch)
-**Model Preference**: Sonnet for standard deployments, Opus for production-critical
 
 ### 7. Maintenance & Operations Phase
 **Keywords**: monitor, maintain, optimize, update, patch, incident, performance
@@ -88,7 +84,6 @@ This reference guide helps the meta-agent identify which phase of the Software D
 
 **Recommended Agents**: incident-commander, performance-optimizer, documentation-maintainer
 **Tools Focus**: Monitoring and update tools (Read, Edit, Bash)
-**Model Preference**: Opus for incidents, Sonnet for optimization, Haiku for documentation
 
 ### 8. Site Reliability Engineering Phase
 **Keywords**: sre, reliability, slo, sli, error-budget, on-call, postmortem, runbook, capacity, chaos, toil, uptime, availability, observability
@@ -102,7 +97,6 @@ This reference guide helps the meta-agent identify which phase of the Software D
 
 **Recommended Agents**: sre-specialist, incident-commander (for active incidents), devops-automation (for infrastructure changes)
 **Tools Focus**: Analysis and documentation tools (Read, Write, Bash, Grep, WebFetch)
-**Model Preference**: Sonnet for SRE work, Opus for active incidents
 **Complementary Skills**: kubernetes-ops, observability-stack, sre-runbooks, infrastructure-as-code
 
 ## Multi-Phase Workflows
@@ -113,7 +107,7 @@ Agents: architecture-planner → frontend-specialist/api-backend → test-automa
 
 ### Security-First Development (SSDLC)
 Phases: Planning → Development → Security → Testing → Deployment
-Agents: security-auditor (throughout) + phase-specific agents
+Agents: independent qualified security review for security-relevant work + any additional project or owner gates
 
 ### Incident Response
 Phases: Detection → Triage → Mitigation → Recovery → Postmortem
@@ -147,7 +141,7 @@ Agents: sre-specialist (lead) → devops-automation (infrastructure) → inciden
 
 ## Priority Rules
 
-### Critical Priority (Immediate Activation)
+### Critical Priority (handle first; name the specialist explicitly)
 - Production incidents
 - Security vulnerabilities
 - Data loss risks
@@ -171,12 +165,9 @@ Agents: documentation-maintainer
 ## Best Practices for Agent Generation
 
 1. **Single Responsibility**: Each agent should have one clear purpose
-2. **Clear Activation**: Use PROACTIVELY, MUST BE USED keywords appropriately
+2. **Clear Description**: Name the observable situation and the deliverable; selection is model judgment over the description and is never guaranteed, so name the agent explicitly when it must run
 3. **Tool Minimization**: Only grant necessary tools (principle of least privilege)
-4. **Model Optimization**:
-   - Haiku for simple/documentation tasks (95% cost savings)
-   - Sonnet for standard development (balanced)
-   - Opus for critical/security tasks (maximum capability)
+4. **Inherited Model**: Omit `model:` so the agent inherits the session model; set one only when the user or project explicitly selects an available model
 5. **Collaboration Awareness**: Define how agents hand off work
 6. **Observability**: Include success metrics and logging
 7. **Security First**: Always consider security implications
@@ -186,7 +177,7 @@ Agents: documentation-maintainer
 
 1. **Over-Engineering**: Don't create complex agents for simple tasks
 2. **Tool Overload**: Don't grant all tools to every agent
-3. **Model Waste**: Don't use Opus for simple documentation
+3. **Imposed Models**: Don't pin a model the user or project did not select
 4. **Missing Security**: Never skip security considerations
 5. **Poor Handoffs**: Always define clear agent boundaries
 6. **No Testing**: Always include testing in workflows
@@ -195,14 +186,13 @@ Agents: documentation-maintainer
 ## Planned: Observability
 
 The following metrics are recommended for future tracking:
-- Activation accuracy (did the right agent activate?)
+- Host-recorded launches (unknown when the host records none; never self-reported)
 - Task completion rate
-- Model cost efficiency
+- Reported cost (descriptive only)
 - Security issue detection rate
 - Collaboration effectiveness
 
 These metrics can inform improvements to:
-- Keyword patterns
+- Agent descriptions
 - Tool assignments
-- Model selections
 - Collaboration patterns

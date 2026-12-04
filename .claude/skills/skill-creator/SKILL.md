@@ -88,6 +88,14 @@ Skills use a three-level loading system to manage context efficiently:
 
 To create a skill, follow the "Skill Creation Process" in order, skipping steps only if there is a clear reason why they are not applicable.
 
+### Step 0: Confirm a New Skill Is the Right Deliverable
+
+Before creating anything:
+
+1. If the user explicitly requested a specific deliverable (a skill, an agent, a command) and it is suitable, build that. If it is unsuitable — it duplicates an existing capability or needs access the task does not — say why, propose the alternative and let the user decide; do not silently substitute.
+2. Check whether an existing skill, agent, command or tool already covers the need: search `.claude/skills/*/SKILL.md`, `.claude/agents/*.md`, `.claude/commands/*.md` and the tools available in the session. If one already covers it, point to it or extend it in place (Step 4 on the existing skill) instead of creating a near-duplicate.
+3. Create a new skill only for recurring know-how or a repeatable procedure that nothing existing covers. A separate agent is warranted only for a justified execution need; use the meta-agent for that.
+
 ### Step 1: Understanding the Skill with Concrete Examples
 
 Skip this step only when the skill's usage patterns are already clearly understood. It remains valuable even when working with an existing skill.
