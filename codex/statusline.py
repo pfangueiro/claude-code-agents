@@ -4,7 +4,11 @@
 Read-only and stdlib-only. Each resource read renders the displayed thread's snapshot plus
 the installed framework build taken from the sibling manifest.json (source_sha,
 framework_version, framework_ahead). It never writes files, logs snapshots or runs project
-code; the only subprocess is a bounded `git symbolic-ref` for the git-branch item."""
+code; the only subprocess is a bounded `git symbolic-ref` for the git-branch item.
+
+`--qwen` is an opt-in one-shot mode for the Qwen Code status line: it reads one bounded JSON
+payload from stdin and prints one plain-text line. The build comes from the user-installed
+Codex manifest (~/.codex/framework/manifest.json); it runs no subprocess and reads nothing else."""
 from __future__ import annotations
 
 import json
@@ -31,6 +35,8 @@ TOOL = {
 }
 MANIFEST = Path(__file__).absolute().parent / 'manifest.json'
 MANIFEST_LIMIT = 4 * 1024 * 1024
+QWEN_INPUT_LIMIT = 64 * 1024
+QWEN_SEPARATOR = ' | '
 RELEASE = re.compile(r'[0-9]{1,6}(?:\.[0-9]{1,6}){1,3}(?:-[0-9A-Za-z.]{1,24})?')
 SOURCE_SHA = re.compile(r'[0-9a-f]{40}|[0-9a-f]{64}')
 AHEAD_LIMIT = 10 ** 6
@@ -123,13 +129,19 @@ def percent(value) -> str | None:
     return None if value is None else f'{round(value)}%'
 
 
+def share(value) -> float | int | None:
+    """A reported percentage within 0..100; anything else stays unknown."""
+    value = number(value)
+    return value if value is not None and value <= 100 else None
+
+
 def phrase(value: str | None, template: str) -> str | None:
     return None if value is None else template.format(value)
 
 
 def read_manifest(path: Path) -> dict | None:
-    """Read the provider's own sibling manifest fresh; None when missing, unreadable or not a
-    regular file (a symlink is never followed and a FIFO cannot block the read)."""
+    """Read a framework manifest fresh; None when missing, unreadable, oversized, the wrong version
+    or not a regular file (a symlink is never followed and a FIFO cannot block the read)."""
     try:
         descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
     except OSError:
@@ -464,7 +476,47 @@ def handle(line: bytes) -> dict | None:
     return {'jsonrpc': '2.0', 'id': request_id, 'result': result}
 
 
-def main() -> None:
+def user_manifest() -> Path | None:
+    """The default user-global Codex install manifest; None when HOME is not absolute."""
+    home = os.path.expanduser('~')
+    return Path(home, '.codex', 'framework', 'manifest.json') if os.path.isabs(home) else None
+
+
+def qwen_payload(data: bytes) -> dict:
+    """One Qwen status-line payload; oversized, malformed, too deep or non-object input is empty."""
+    if len(data) > QWEN_INPUT_LIMIT:
+        return {}
+    try:
+        payload = json.loads(data)
+    except (ValueError, RecursionError):  # Includes JSONDecodeError and UnicodeDecodeError.
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def render_qwen(payload, manifest: Path | None = None) -> str:
+    """'⚙<build>' then the Qwen-reported model, remaining context, prompt tokens and branch."""
+    manifest = manifest or user_manifest()
+    label, _is_complete = framework_label(read_manifest(manifest) if manifest else None)
+    parts = [
+        '⚙' + label,
+        text(field(payload, 'model', 'display_name')),
+        phrase(percent(share(field(payload, 'context_window', 'remaining_percentage'))), '{} left'),
+        phrase(tokens(field(payload, 'context_window', 'current_usage')), '{} tokens'),
+        text(field(payload, 'git', 'branch')),
+    ]
+    return QWEN_SEPARATOR.join(part for part in parts if part)
+
+
+def qwen_main() -> None:
+    line = render_qwen(qwen_payload(sys.stdin.buffer.read(QWEN_INPUT_LIMIT + 1)))
+    sys.stdout.buffer.write(line.encode('utf-8', 'replace') + b'\n')
+    sys.stdout.buffer.flush()
+
+
+def main(argv: list[str] | None = None) -> None:
+    if (sys.argv[1:] if argv is None else argv) == ['--qwen']:
+        qwen_main()
+        return
     for line in sys.stdin.buffer:
         reply = handle(line)
         if reply is not None:
