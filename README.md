@@ -240,7 +240,8 @@ $sdlc-agent-code-quality         # apply the code-quality role guide inline
   identical runtime behavior. Codex ports are listed with their limits in
   [codex/FEATURES.md](codex/FEATURES.md); several Claude-only runtime features (dashboard,
   watchdog, notifications, the custom statusline renderer and snapshots) are unported (Codex
-  has its own opt-in footer options, including an MCP provider that shows the framework build), and
+  has its own opt-in footer options, including an MCP provider that shows the framework build;
+  its `--qwen` mode shows the same build in the [Qwen Code status line](INSTALL.md#optional-qwen-code-status-line)), and
   Claude's file-scoped ESLint feedback hook is unported too — opt-in post-edit lint *checks*
   are available instead, and neither edition rewrites files on edit. Codex hooks are opt-in
   and user-trusted.

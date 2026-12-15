@@ -150,6 +150,47 @@ project script, the network or an MCP server, and it does not read `config.toml`
 (drift) or `2` (error). The Codex integrity check additionally needs the declared Codex
 Python dependencies.
 
+### Optional Qwen Code status line
+
+`statusline.py --qwen` prints one plain-text line for the Qwen Code `ui.statusLine` command:
+`⚙<build>`, then the model, remaining context %, current prompt tokens and Git branch that
+Qwen itself reports (each omitted when absent or invalid). The build is the locally installed
+SDLC Codex manifest, `~/.codex/framework/manifest.json` (`⚙unknown` when missing or invalid),
+not the revision of the script you run. It reads one bounded JSON payload from stdin, writes
+nothing, and runs no Git, network or project code. Nothing installs or enables it for you.
+
+1. Pick the script: `~/.codex/framework/statusline.py` from an install whose source includes
+   `--qwen`, or `codex/statusline.py` in an exact reviewed checkout that you keep in place.
+2. Build a fixed absolute command with the interpreter you will keep (not a temporary venv)
+   and confirm it prints a `⚙` line:
+
+   ```bash
+   SCRIPT="$HOME/.codex/framework/statusline.py"   # or /absolute/path/to/checkout/codex/statusline.py
+   CMD="$(python3 -I -c 'import shlex, sys; print(shlex.join([sys.executable, "-I", "-B", sys.argv[1], "--qwen"]))' "$SCRIPT")"
+   printf '{}' | sh -c "$CMD"
+   ```
+
+   No `⚙` line means the script is not usable for Qwen. An older provider without `--qwen`
+   may print no label at all, because it can ignore the `{}` input. Pick another script
+   before going on.
+3. Show the value to add. This prints only a JSON fragment and writes nothing:
+
+   ```bash
+   python3 -I -c 'import json, sys; print(json.dumps({"statusLine": {"type": "command", "command": sys.argv[1]}}, indent=2))' "$CMD"
+   ```
+
+4. Back up `~/.qwen/settings.json` privately first if it exists. Then, in your editor, merge
+   the printed `statusLine` field into the existing `ui` object (or create `ui` if it is
+   missing), so the result is `"ui": {"statusLine": {"type": "command", ...}}`. Do not nest
+   the printed object under another `statusLine` key. Note any former `ui.statusLine` value
+   first. Create `~/.qwen/settings.json` only when it is absent. Editing just this entry keeps your other keys, formatting and comments.
+   The shape follows the
+   [Qwen Code status-line docs](https://github.com/QwenLM/qwen-code/blob/v0.30.2/docs/users/features/status-line.md).
+   Project `.qwen/` settings are not touched.
+5. Start a fresh Qwen Code terminal and check that the footer shows the `⚙<build>` label.
+   To disable, restore the former `ui.statusLine` value, or remove only that entry if there
+   was none before.
+
 If the optional Codex hooks are installed, PostToolUse can run an **opt-in, user-approved**
 post-edit lint. The installer ships the runner but never creates or trusts the registry;
 approval always comes from the single owner-global `~/.codex/framework/lint-projects.json`

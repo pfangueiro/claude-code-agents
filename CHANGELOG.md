@@ -38,6 +38,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   repository/index selectors cleared. Older markers keep their labels: a stored `0` or a
   missing `ahead` still shows no suffix. Tests: `tests/codex/test_statusline_build.py`.
 
+- Opt-in Qwen Code status line: `codex/statusline.py --qwen` reads one bounded JSON payload
+  (64 KiB) from stdin and prints one plain-text line: `⚙<build>` from the user-installed SDLC
+  Codex manifest (`~/.codex/framework/manifest.json`, `unknown` when missing or invalid),
+  then only the Qwen-reported model, remaining context %, current prompt tokens and Git
+  branch. Wrong-typed, boolean, out-of-range, oversized or too-deep input is omitted, and
+  text is stripped of control/format characters and lone surrogates. It runs no subprocess,
+  network or project code and writes nothing. The default invocation still speaks Codex MCP.
+  INSTALL documents a fixed absolute `python3 -I -B` command and merging or reverting only
+  the user `ui.statusLine`; nothing installs or enables it. Tests:
+  `tests/codex/test_qwen_statusline.py` (base 5ab96aa).
+
 - Optional REA 7.0.0 static artifact evidence in `deep-read` and `investigate` (both
   editions): shared `deep-read/references/rea.md` and a read-only stdlib helper
   `deep-read/scripts/rea_compat.py`, the single executable source of the pin (`rea-agents@7.0.0`,
