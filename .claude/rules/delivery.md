@@ -20,11 +20,16 @@
 - Read-only questions, explanations and lookups do not launch workers.
 - A substantial outcome in any domain (code, creative, research, operations) is claimed
   complete only after its completion record passes the delivery skill's
-  `scripts/outcome.py check FILE`; report FAIL for failed criteria and INCOMPLETE for missing evidence. Simple lookups and
-  read-only answers need no record.
+  `scripts/outcome.py check FILE`. Report FAIL for failed criteria and INCOMPLETE for
+  missing evidence, and FAIL dominates when both apply. Simple lookups and read-only
+  answers need no record.
 - Worker pools are an owner opt-in. Honor an existing approved pool routing. Discover local
   Claude profiles or balance load only when the owner requests it under explicit routing
-  authority, through the delivery skill's `scripts/worker_pool.py`, for new tasks only.
-  Never switch a running task, log in, change billing or scan accounts on installation.
+  authority, through the delivery skill's `scripts/worker_pool.py`, for new tasks only. A
+  stored owner preference counts as the owner's opt-in, so a configured
+  `~/.config/sdlc/claude-pool.json` is planned with `plan FILE --configured`. Capability
+  readiness on owner-approved profiles runs before any assignment and again before
+  dispatch when stale. Never switch a running task, change billing, or scan accounts on
+  installation or during unrelated read-only work, and never log in unprompted.
 - Loading a skill is not execution. Implemented, reviewed, merged and deployed are
   distinct states, each reported from evidence.

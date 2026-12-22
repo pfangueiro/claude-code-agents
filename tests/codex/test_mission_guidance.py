@@ -250,6 +250,131 @@ class WorkerPool(unittest.TestCase):
         self.assertRegex(block, r'routing authority')
 
 
+POOL_FILE = '~/.config/sdlc/claude-pool.json'
+POOL_GUIDES = (SKILL, EXECUTE, EXECUTE_CODEX)
+
+
+class PoolReadinessOrder(unittest.TestCase):
+    """Readiness runs before any assignment and again before dispatch when it is stale."""
+
+    def setUp(self):
+        self.pool = section(SKILL, POOL_HEADING)
+        self.readiness = section(ACCEPTANCE, READINESS_HEADING)
+
+    def test_readiness_precedes_planning_in_the_pool_procedure(self):
+        ready = re.search(r'[Cc]apability readiness.{0,160}before any assignment', self.pool)
+        planner = re.search(r'[Ii]nvoke the planner', self.pool)
+        self.assertTrue(ready, 'pool procedure must run readiness before any assignment')
+        self.assertTrue(planner, 'pool procedure must invoke the planner')
+        self.assertLess(ready.start(), planner.start(), 'readiness must come before the planner step')
+
+    def test_every_guide_orders_readiness_then_plan_then_recheck(self):
+        for rel in POOL_GUIDES:
+            with self.subTest(rel=rel):
+                text = flat(source(rel))
+                ready = re.search(r'before any assignment', text)
+                plan = re.search(r'plan FILE --configured', text)
+                stale = re.search(r'stale.{0,80}before dispatch', text)
+                self.assertTrue(ready and plan and stale, 'readiness, configured plan and stale recheck')
+                self.assertLess(ready.start(), plan.start())
+                self.assertLess(plan.start(), stale.start())
+
+    def test_plan_receives_recent_benign_references_per_profile_and_pending_task(self):
+        for text in (self.pool, self.readiness):
+            self.assertRegex(text, r'recent benign.{0,80}per profile.{0,40}per pending task')
+
+    def test_auth_alone_is_not_readiness_and_only_owner_approved_profiles(self):
+        for text in (self.pool, self.readiness):
+            self.assertRegex(text, r'[Ss]ign-in or auth status alone is not readiness')
+            self.assertRegex(text, r'owner-approved profiles only')
+
+    def test_stale_readiness_is_defined(self):
+        self.assertRegex(self.readiness, r'[Ss]tale.{0,200}(hold|auth|session)')
+
+
+class ConfiguredPoolOptIn(unittest.TestCase):
+    """A configured private pool file is the owner's stored opt-in; labels are the fallback."""
+
+    def test_configured_file_and_command_named(self):
+        for rel in POOL_GUIDES + (RULES['user-experience'], RULES['delivery']):
+            with self.subTest(rel=rel):
+                text = flat(source(rel))
+                self.assertIn(POOL_FILE, text)
+                self.assertIn('--configured', text)
+
+    def test_stored_preference_counts_as_opt_in(self):
+        for rel in POOL_GUIDES + (RULES['user-experience'], RULES['delivery']):
+            with self.subTest(rel=rel):
+                self.assertRegex(flat(source(rel)), r'stored (owner )?preference counts as (the owner.s )?opt-in')
+
+    def test_explicit_labels_without_file(self):
+        for rel in POOL_GUIDES:
+            with self.subTest(rel=rel):
+                self.assertRegex(flat(source(rel)), r'[Ww]ithout (that|the|a pool) file.{0,120}--allow')
+
+    def test_no_discovery_on_install_or_unrelated_read_only_work_and_no_unprompted_login(self):
+        for rel in (SKILL, RULES['user-experience'], RULES['delivery']):
+            with self.subTest(rel=rel):
+                text = flat(source(rel))
+                self.assertRegex(text, r'installation.{0,80}unrelated read-only work')
+                self.assertRegex(text, r'[Nn]ever (logs? in|prompts? a login) unprompted|no unprompted login')
+
+    def test_new_work_only_when_eligible_for_parallelism(self):
+        for rel in POOL_GUIDES:
+            with self.subTest(rel=rel):
+                self.assertRegex(flat(source(rel)), r'[Nn]ew work eligible for parallelism')
+
+
+class StatusAndEvidenceWording(unittest.TestCase):
+    """Report status wording agrees with the outcome gate, and evidence records are explicit."""
+
+    def test_fail_dominates_instead_of_reporting_both(self):
+        text = section(ACCEPTANCE, MISSIONS_HEADING)
+        self.assertNotRegex(text, r'[Ww]hen both apply, report both')
+        self.assertRegex(text, r'[Ww]hen both apply.{0,40}FAIL.{0,80}missing evidence')
+        self.assertRegex(flat(source(SKILL)), r'FAIL dominates')
+
+    def test_manual_coverage_records(self):
+        text = section(ACCEPTANCE, MISSIONS_HEADING)
+        self.assertRegex(text, r'[Mm]anual evidence.{0,80}reference.{0,40}observation')
+        self.assertRegex(text, r'cover(s)? (everything|all) the criterion claims')
+
+    def test_structured_dispositions(self):
+        text = section(ACCEPTANCE, MISSIONS_HEADING)
+        for value in ('fixed', 'accepted', 'out_of_scope', 'unresolved'):
+            self.assertIn(f'`{value}`', text)
+        self.assertRegex(text, r'disposition field.{0,80}never inferred')
+
+    def test_no_unearned_assertions(self):
+        for rel in (ACCEPTANCE, SKILL):
+            with self.subTest(rel=rel):
+                self.assertRegex(flat(source(rel)), r'[Nn]o unearned assertion')
+
+
+class PoolGuidanceExports(unittest.TestCase):
+    """The new pool and status wording reaches the Codex runtime as well as Claude sources."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.files = f.build()
+
+    def test_codex_runtime_carries_readiness_order_and_opt_in(self):
+        shipped = {
+            'skill': flat(self.files[SHIPPED + 'SKILL.md'].decode()),
+            'acceptance': flat(self.files[SHIPPED + 'references/acceptance-by-task.md'].decode()),
+            'execute': flat(self.files['.agents/skills/sdlc-execute/SKILL.md'].decode()),
+            'rules': flat(self.files['.codex/framework/rules.md'].decode()),
+        }
+        for name in ('skill', 'execute'):
+            with self.subTest(name=name):
+                self.assertIn('before any assignment', shipped[name])
+                self.assertRegex(shipped[name], r'stale.{0,80}before dispatch')
+                self.assertIn(POOL_FILE, shipped[name])
+        self.assertRegex(shipped['acceptance'], r'recent benign.{0,80}per pending task')
+        self.assertRegex(shipped['acceptance'], r'disposition field.{0,80}never inferred')
+        self.assertRegex(shipped['rules'], r'stored (owner )?preference counts as (the owner.s )?opt-in')
+
+
 class CodexPackaging(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

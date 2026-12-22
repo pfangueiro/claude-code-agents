@@ -19,8 +19,11 @@ until a real tool call or process does it and its receipt is collected.
   in acceptance by task (*Missions beyond code*) without engineering ceremony. Simple
   lookups and one-line answers are answered directly and need no completion record.
 - A substantial delivery claims its full outcome only after its completion record passes
-  `scripts/outcome.py check FILE` (format in [outcome](references/outcome.md)). A failed requirement is FAIL. Missing evidence is INCOMPLETE. Before relying on a provider or tool, follow *Capability readiness*
-  in acceptance by task.
+  `scripts/outcome.py check FILE` (format in [outcome](references/outcome.md)). A failed
+  requirement is FAIL. Missing evidence is INCOMPLETE. FAIL dominates when both apply, and
+  the missing evidence is still listed. No unearned assertion. A state such as met, ready,
+  reviewed or passed is reported only from recorded evidence. Before relying on a provider
+  or tool, follow *Capability readiness* in acceptance by task.
 
 ## Roles
 
@@ -164,23 +167,33 @@ and claim no selection. An owner opts in once with a private policy; see
 ## Worker pool (opt-in)
 
 Default: one Claude account and fresh sessions are enough. Nothing discovers profiles or
-balances load unless the owner requests it under explicit routing authority.
-`scripts/worker_pool.py` is the helper for this; run
+balances load unless the owner requests it under explicit routing authority. A stored
+owner preference counts as the owner's opt-in. An owner-configured private pool file
+`~/.config/sdlc/claude-pool.json` is standing routing consent within the profiles and cap
+it lists. `scripts/worker_pool.py` is the helper for this. Run
 `python3 <this skill directory>/scripts/worker_pool.py --help` for its commands. See the [pool guide](references/worker-pool.md).
-An owner-configured private pool is standing routing consent within its stated scope.
-Use `plan FILE --configured --claude /absolute/path/to/claude` for suitable new work.
 Keep ordinary single-profile behavior when no pool is configured or requested. An
 invalid configuration never authorizes other profiles.
 
-- Honor an existing approved pool routing first and use only the profiles it lists.
-- Discover local Claude profiles only on that owner request. Discovery never logs in,
-  changes billing or reads or reports credentials. It never runs on installation, update
-  or in the background.
-- For approved parallel work, invoke the planner within the approved list. It
-  assigns new tasks only and never switches a running task to another profile.
-- Run *Capability readiness* (acceptance by task) for each assigned profile before
-  dispatch. Then actually dispatch each assignment in its own disjoint worktree. A plan is
-  not a dispatch, and an assignment never started is reported as not run.
+- Honor an existing approved pool routing first. Use owner-approved profiles only, the
+  ones that routing or the pool file lists.
+- Discover local Claude profiles only on that owner request. Discovery never logs in
+  unprompted, changes billing or reads or reports credentials. It never runs on
+  installation, update or in the background, or during unrelated read-only work.
+- New work eligible for parallelism follows these steps in order.
+  1. Run *Capability readiness* (acceptance by task) on each owner-approved profile
+     before any assignment. Sign-in or auth status alone is not readiness.
+  2. Invoke the planner within the approved list. With the pool file configured use
+     `plan FILE --configured --claude /absolute/path/to/claude`. Without that file, use
+     only the owner's explicit routing labels as `--allow LABEL`. Give the plan the
+     recent benign task references per profile and per pending task, so every
+     assignment rests on a readiness check of the capability that task needs. The
+     planner assigns new tasks only and never switches a running task to another
+     profile.
+  3. Repeat *Capability readiness* for any assigned profile whose reference is stale,
+     before dispatch. Then actually dispatch each assignment in its own disjoint
+     worktree. A plan is not a dispatch, and an assignment never started is reported as
+     not run.
 - Record observations per profile (readiness, assignment, outcome), every unknown or
   blocked profile with its reason, and the limits that applied. Unknown stays unknown, and
   a blocked profile is never reported as used.

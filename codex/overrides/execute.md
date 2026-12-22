@@ -32,11 +32,18 @@ Turn the requested goal into dependency-safe tasks and carry it through verifica
 5. Keep coupled work sequential. Parallel coding requires disjoint write scopes
    and separate Git worktrees. Create isolation before spawning; the launcher's
    schema, not a Claude `isolation` example, determines available parameters.
-   Before dispatching Claude workers, honor an existing approved pool routing. For parallel work
-   with explicit routing authority (including a configured owner pool), invoke the
-   $sdlc-delivery `scripts/worker_pool.py` planner within that approved list (see its
-   `--help` and *Worker pool*). Run *Capability readiness* per assigned profile, then
-   actually dispatch each new task in its own disjoint worktree and record
+   Before dispatching Claude workers, honor an existing approved pool routing with
+   owner-approved profiles only. New work eligible for parallelism uses local Claude
+   profiles when the owner configured the private pool file
+   `~/.config/sdlc/claude-pool.json` (a stored owner preference counts as the owner's
+   opt-in) or grants explicit routing authority. Run *Capability readiness* on each
+   approved profile before any assignment, since sign-in or auth status alone is not
+   readiness. Then invoke the $sdlc-delivery `scripts/worker_pool.py` planner within that
+   approved list with `plan FILE --configured`, or without that file with the owner's
+   explicit routing labels as `--allow LABEL`, and give it the recent benign task
+   references per profile and per pending task (see its `--help` and *Worker pool*).
+   Repeat readiness for any assigned profile whose reference is stale before dispatch,
+   then actually dispatch each new task in its own disjoint worktree and record
    observations, unknown or blocked profiles and limits. Never switch a running task,
    log in or change billing.
 6. Use the session's collaboration tools for spawning, messaging and waiting.
@@ -65,8 +72,8 @@ Turn the requested goal into dependency-safe tasks and carry it through verifica
    `references/acceptance-by-task.md`.
 8. Once acceptance and required gates are met, a substantial goal claims its full
    outcome only after its completion record passes the delivery skill's
-   `scripts/outcome.py check FILE`; report FAIL for failed criteria and INCOMPLETE for missing evidence. Simple lookups need
-   no record. Report completed outputs, actual validation and unresolved gaps; do not
+   `scripts/outcome.py check FILE`. Report FAIL for failed criteria and INCOMPLETE for
+   missing evidence, and FAIL dominates when both apply. Simple lookups need no record. Report completed outputs, actual validation and unresolved gaps; do not
    add work to fill time. If a task fails, log its evidence and block dependents;
    continue independent work.
 

@@ -70,21 +70,33 @@ passes a container check and fails the outcome.
   sees the request and the raw output first, so the producer's summary cannot anchor it.
 - Unknown requirements stay unresolved. Record them, ask when material, and never fill
   them with a guess reported as met.
+- Manual evidence records a reference to what was examined and the observation made
+  there. A passing machine check alone never shows that a qualitative requirement is met.
+  Evidence covers everything the criterion claims, so a criterion about every scene needs
+  every scene checked, not a sample.
 - Every percentage states its denominator (for example 18 of 20 sources checked, 90%).
   A rate without the count it is taken from is not evidence.
-- Every warning gets a disposition (fixed, accepted with reason, out of scope or
-  unresolved) before closure. An unexamined warning is a gap, not a pass.
+- Every warning gets a disposition before closure, recorded in its disposition field as
+  `fixed`, `accepted` (with the reason), `out_of_scope` or `unresolved`. The disposition
+  field is read as written and never inferred from the resolution text. An `unresolved`
+  or missing disposition keeps the outcome INCOMPLETE. An unexamined warning is a gap, not
+  a pass.
 - Human taste, preference and satisfaction stay explicitly unknown until the person
   judges them. Report them as unknown, never inferred from the producer's own view.
 - For subjective or large output (a long document, many generated items), check a
-  representative slice in full and name the slice and its share of the whole.
+  representative slice in full and name the slice and its share of the whole. A slice
+  supports a claim about that slice only, never a criterion stated for every item.
+- No unearned assertion. Report a requirement as met, a profile as ready or a check as
+  passed only when recorded evidence shows it. Anything else stays unknown or INCOMPLETE.
 - An actual FAIL stays FAIL and is never downgraded to INCOMPLETE. INCOMPLETE means
-  evidence is missing. When both apply, report both.
+  evidence is missing. When both apply, the verdict is FAIL and the missing evidence is
+  still listed.
 
 Substantial deliveries end with a completion record checked by
 `scripts/outcome.py check FILE` before a full outcome is claimed (fields and format in
 [outcome.md](outcome.md)). A simple lookup or one-line answer needs no record. When the
-check is unavailable or invalid, evidence is INCOMPLETE. A known failure stays FAIL.
+check is unavailable or the record is invalid, evidence is INCOMPLETE unless a known
+failure makes it FAIL.
 
 ## Capability readiness
 
@@ -92,8 +104,16 @@ Before relying on a provider, profile or tool for a material capability, run a r
 readiness check per profile per material capability. That means an actual runtime init
 followed by a benign tool task that exercises the capability (for example reading one
 known file, or a no-op query). Opening a session, logging in or `--help` alone is not
-readiness. One eligible profile is enough.
+readiness. Sign-in or auth status alone is not readiness. One eligible profile is enough.
 
+- Use owner-approved profiles only, as listed by an existing approved routing, a
+  configured owner pool file or the owner's explicit routing labels.
+- Readiness comes before any assignment. A pool planner receives the recent benign task
+  references per profile and per pending task, so each assignment rests on a check of the
+  capability that task needs.
+- A readiness reference is stale when it predates the current wave, or when the session,
+  auth state, an availability hold or the task's needed capability has changed since it
+  ran. Check a stale reference again before dispatch.
 - Record what ran and its result for each profile and capability checked.
 - When a native capability is unavailable, an explicit procedural fallback is acceptable
   only with evidence that it actually produced the needed result, and it is reported as a

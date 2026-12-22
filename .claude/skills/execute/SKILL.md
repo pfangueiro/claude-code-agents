@@ -119,7 +119,7 @@ Process batches in order. Within each batch, maximize parallelism.
 - For risky/experimental implementation tasks, pass the `Agent` tool's own `isolation: "worktree"` parameter — it gives that agent a temporary git worktree so it works on an isolated copy of the repo. This is a parameter of the `Agent` launcher, **not** `EnterWorktree`: `EnterWorktree` is explicit-instruction-only, session-scoped, and cannot be entered twice, so it is never the isolation mechanism for a batch
 - For long-running monitoring, use CronCreate instead of manual polling loops
 - **Model and effort** — omit the `Agent` `model` parameter by default (the agent definition or session model applies). Pass a model only from a PLAN_READY selection of the delivery skill's `scripts/model_policy.py` for this task's declared risk class on the `claude-agent` surface (owner policy active). A fork ignores `model`, and a role default that wins or an effort the surface cannot set makes the request INCOMPLETE, never reported as selected. One choice per coherent slice; see the delivery skill's `references/model-policy.md`
-- **Worker pool** — by default dispatch inside this session. Honor an existing approved pool routing if one is present. When the owner requests parallelism across local Claude profiles under explicit routing authority, invoke the delivery skill's `scripts/worker_pool.py` planner within that approved list (see its `--help` and the delivery skill's *Worker pool*). Run *Capability readiness* per assigned profile, then actually dispatch each new task in its own disjoint worktree and record observations, unknown or blocked profiles and limits. Never switch a running task, log in or change billing
+- **Worker pool** — by default dispatch inside this session. Honor an existing approved pool routing if one is present, with owner-approved profiles only. New work eligible for parallelism uses local Claude profiles when the owner configured the private pool file `~/.config/sdlc/claude-pool.json` (a stored owner preference counts as the owner's opt-in) or requests parallelism under explicit routing authority. Run *Capability readiness* on each approved profile before any assignment, since sign-in or auth status alone is not readiness. Then invoke the delivery skill's `scripts/worker_pool.py` planner within that approved list with `plan FILE --configured`, or without that file with the owner's explicit routing labels as `--allow LABEL`, and give it the recent benign task references per profile and per pending task (see its `--help` and the delivery skill's *Worker pool*). Repeat readiness for any assigned profile whose reference is stale before dispatch, then actually dispatch each new task in its own disjoint worktree and record observations, unknown or blocked profiles and limits. Never switch a running task, log in or change billing
 - Always read a file before editing it
 - After code changes, run the checks the plan assigns to the task for its affected behavior; do not repeat a check another task already ran at the same input — cite its receipt
 
@@ -138,13 +138,13 @@ After all batches complete, verify the overall goal with an INDEPENDENT check �
 
 ### Phase 6: REPORT
 
-Summarize execution results. A substantial goal reports its full outcome only after its completion record passes the delivery skill's `scripts/outcome.py check FILE` (format in its `references/outcome.md`); report known failures as FAIL and missing evidence as INCOMPLETE. Simple lookups need no record.
+Summarize execution results. A substantial goal reports its full outcome only after its completion record passes the delivery skill's `scripts/outcome.py check FILE` (format in its `references/outcome.md`). Report known failures as FAIL and missing evidence as INCOMPLETE, and FAIL dominates when both apply. Simple lookups need no record.
 
 ```
 ## Execution Report
 
 **Goal:** <original goal>
-**Outcome check:** <outcome.py check result, or INCOMPLETE and why>
+**Outcome check:** <outcome.py check verdict (PASS, FAIL or INCOMPLETE), or INCOMPLETE and why it did not run>
 **Tasks:** <completed>/<total> completed
 **Batches:** <N> batches, <M> parallel launches
 
