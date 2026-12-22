@@ -163,8 +163,8 @@ def load_manifest(home: Path) -> dict:
     if not path.exists():
         return {'files': {}, 'dirs': []}
     meta = strict_json(path, 'profile')
-    if (not isinstance(meta, dict) or meta.get('version') != 1 or not isinstance(meta.get('files'), dict)
-            or not isinstance(meta.get('dirs'), list)):
+    if (not isinstance(meta, dict) or type(meta.get('version')) is not int or meta['version'] != 1
+            or not isinstance(meta.get('files'), dict) or not isinstance(meta.get('dirs'), list)):
         raise InstallError('invalid profile manifest')
     for rel, checksum in meta['files'].items():
         if not managed(rel) or not isinstance(checksum, str) or not re.fullmatch('[0-9a-f]{64}', checksum):

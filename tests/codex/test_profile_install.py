@@ -474,12 +474,20 @@ class ProfileBesideDelivery(Fixture):
         original = manifest_path.read_text()
         cases = {'unreadable delivery manifest': '{',
                  'invalid delivery manifest': '[]',
-                 'duplicate key in delivery manifest': original.replace('"version": 1', '"version": 1, "version": 1', 1)}
+                 'duplicate key in delivery manifest': original.replace('"version": 1', '"version": 1, "version": 1', 1),
+                 'invalid delivery manifest$': original.replace('"version": 1', '"version": true', 1)}
         for message, text in cases.items():
             with self.subTest(message):
                 manifest_path.write_text(text)
                 with self.assertRaisesRegex(profile.InstallError, message):
                     self.run_mode('dry_run')
+        manifest_path.write_text(original)
+        profile_path = self.home / profile.MANIFEST
+        profile_path.parent.mkdir(exist_ok=True)
+        profile_path.write_text(json.dumps({'version': True, 'files': {}, 'dirs': []}))
+        with self.assertRaisesRegex(profile.InstallError, 'invalid profile manifest$'):
+            self.run_mode('dry_run')
+        profile_path.unlink()
         manifest_path.unlink()
         with self.assertRaisesRegex(profile.InstallError, 'delivery marker without a delivery manifest'):
             self.run_mode('check')
@@ -496,13 +504,37 @@ class ProfileBesideDelivery(Fixture):
         home = self.tmp / 'profile-first'
         home.mkdir()
         profile.run(home, self.source, 'apply')
-        with self.assertRaisesRegex(profile.InstallError, 'foreign file not owned by the delivery manifest'):
-            profile.delivery.run(home, self.source)
-        profile.delivery.run(home, self.source, baseline=self.v1)
         before = snapshot(home)
-        with self.assertRaisesRegex(profile.InstallError, 'profile and delivery manifests overlap'):
-            profile.run(home, self.source, 'apply')
+        # Identical bytes and a valid baseline are still no license to adopt profile-owned files.
+        for options in ({}, {'baseline': self.v1}, {'baseline': self.v1, 'check': True},
+                        {'baseline': self.v1, 'dry_run': True}):
+            with self.subTest(options=options), \
+                    self.assertRaisesRegex(profile.InstallError, 'profile and delivery manifests overlap'):
+                profile.delivery.run(home, self.source, **options)
         self.assertEqual(snapshot(home), before)
+        # Overlap left behind by an earlier delivery installer stays refused by both installers.
+        with patch.object(profile.delivery, 'profile_claims', return_value=(set(), set())):
+            profile.delivery.run(home, self.source, baseline=self.v1)
+        before = snapshot(home)
+        for mode in ('check', 'dry_run', 'apply'):
+            with self.assertRaisesRegex(profile.InstallError, 'profile and delivery manifests overlap'):
+                profile.run(home, self.source, mode)
+        for options in ({}, {'check': True}, {'uninstall': True}):
+            with self.assertRaisesRegex(profile.InstallError, 'profile and delivery manifests overlap'):
+                profile.delivery.run(home, self.source, **options)
+        self.assertEqual(snapshot(home), before)
+
+    def test_new_delivery_resources_install_beside_a_complementary_profile(self):
+        self.run_mode('apply')
+        self.write(self.source, {'.claude/skills/delivery/references/new.md': b'new\n'})
+        self.commit('new delivery resource')
+        changes = profile.delivery.run(self.home, self.source)[0]
+        self.assertIn('skills/delivery/references/new.md', changes)
+        self.assertNotIn('skills/delivery/references/new.md',
+                         json.loads((self.home / profile.MANIFEST).read_text())['files'])
+        self.run_mode('apply')
+        self.assertEqual(self.run_mode('check')[0], [])
+        self.assertEqual(profile.delivery.run(self.home, self.source, check=True)[0], [])
 
     def test_cli_reports_verified_delivery_exclusion(self):
         applied = self.cli('--claude-home', str(self.home), '--apply')

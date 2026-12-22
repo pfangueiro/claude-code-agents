@@ -14,7 +14,11 @@ not inspected rather than clean. Symlinked source resources and committed entrie
 regular files are refused in every mode. Source Git commands run with fsmonitor
 and replace objects disabled and never invoke filters or hooks. Ownership is
 recorded as per-file hashes in a manifest; foreign or customized files and
-symlinked destinations are refused before any write. Writes happen under a lock
+symlinked destinations are refused before any write. The home and the delivery and
+profile state must be owned by the current user before the target is read. A path
+claimed by a profile manifest (.sdlc-profile) is never adopted, written or removed, even
+with --baseline, and an unreadable or malformed profile manifest refuses every mode;
+complementary profile claims are left alone. Writes happen under a lock
 with rollback of caught errors. A process kill or power loss during a multi-file
 write is not guaranteed to roll back. Python 3.11+.
 """
@@ -39,6 +43,10 @@ SCOPES = tuple(f'.claude/skills/{name}' for name in SKILLS) + tuple(f'.claude/{r
 STATE_DIR = '.sdlc-delivery'
 MANIFEST = f'{STATE_DIR}/manifest.json'
 LOCK = '.sdlc-delivery.lock'
+# Ownership state of the profile installer, read here without loading that installer.
+PROFILE_STATE_DIR = '.sdlc-profile'
+PROFILE_MANIFEST = f'{PROFILE_STATE_DIR}/manifest.json'
+CHECKSUM = re.compile(r'[0-9a-f]{64}')
 SHA_PATTERN = re.compile(r'[0-9a-f]{40}')
 OBJECT_ID = re.compile(r'[0-9a-f]{40}|[0-9a-f]{64}')
 REGULAR_MODES = ('100644', '100755')
@@ -245,8 +253,8 @@ def load_manifest(home: Path) -> dict:
         meta = json.loads(path.read_bytes())
     except (ValueError, UnicodeDecodeError) as err:
         raise InstallError('unreadable delivery manifest') from err
-    if (not isinstance(meta, dict) or meta.get('version') != 1 or not isinstance(meta.get('files'), dict)
-            or not isinstance(meta.get('adopted'), dict) or not isinstance(meta.get('dirs'), list)):
+    if (not isinstance(meta, dict) or type(meta.get('version')) is not int or meta['version'] != 1
+            or not isinstance(meta.get('files'), dict) or not isinstance(meta.get('adopted'), dict) or not isinstance(meta.get('dirs'), list)):
         raise InstallError('invalid delivery manifest')
     for rel, checksum in meta['files'].items():
         if not allowed(rel) or not isinstance(checksum, str) or not re.fullmatch('[0-9a-f]{64}', checksum):
@@ -262,13 +270,77 @@ def load_manifest(home: Path) -> dict:
     return meta
 
 
+def require_owner(home: Path) -> None:
+    """Refuse a home or installer state that the current user does not own, before any target read."""
+    for rel in ('', STATE_DIR, MANIFEST, PROFILE_STATE_DIR, PROFILE_MANIFEST):
+        path = home / rel if rel else home
+        if (path.exists() or path.is_symlink()) and os.lstat(path).st_uid != os.getuid():
+            raise InstallError(f'not owned by the current user: {path}')
+
+
+def strict_object(pairs: list[tuple[str, object]]) -> dict:
+    keys = [key for key, _ in pairs]
+    if len(keys) != len(set(keys)):
+        raise InstallError('duplicate key in profile manifest')
+    return dict(pairs)
+
+
+def profile_claims(home: Path) -> tuple[set[str], set[str]]:
+    """Files and directories claimed by a profile installation, refusing unverifiable profile state."""
+    state = home / PROFILE_STATE_DIR
+    if not state.exists() and not state.is_symlink():
+        return set(), set()
+    reject_symlinks(home, PROFILE_STATE_DIR, directory=True)
+    path = reject_symlinks(home, PROFILE_MANIFEST)
+    if not path.is_file():
+        raise InstallError('profile marker without a profile manifest; not overwriting its claims')
+    try:
+        meta = json.loads(path.read_bytes(), object_pairs_hook=strict_object)
+    except (ValueError, UnicodeDecodeError) as err:
+        raise InstallError('unreadable profile manifest; not overwriting its claims') from err
+    if (not isinstance(meta, dict) or type(meta.get('version')) is not int or meta['version'] != 1
+            or not isinstance(meta.get('files'), dict) or not isinstance(meta.get('dirs'), list)):
+        raise InstallError('invalid profile manifest; not overwriting its claims')
+    for rel, checksum in meta['files'].items():
+        if not safe_claim(rel) or not isinstance(checksum, str) or not CHECKSUM.fullmatch(checksum):
+            raise InstallError(f'invalid profile manifest entry: {rel!r}; not overwriting its claims')
+    for rel in meta['dirs']:
+        if not safe_claim(rel):
+            raise InstallError(f'invalid profile manifest entry: {rel!r}; not overwriting its claims')
+    return set(meta['files']), set(meta['dirs'])
+
+
+def safe_claim(rel: object) -> bool:
+    if not isinstance(rel, str):
+        return False
+    try:
+        check_tree_path(rel)
+    except InstallError:
+        return False
+    return True
+
+
+def refuse_profile_overlap(claims: tuple[set[str], set[str]], paths: set[str]) -> None:
+    """Refuse any delivery path a profile manifest claims, compared as case-insensitive targets."""
+    def fold(rel: str) -> str:
+        return unicodedata.normalize('NFC', rel).casefold()
+    files, dirs = claims
+    targets = {fold(rel) for rel in paths}
+    overlap = sorted(rel for rel in files if fold(rel) in targets) + sorted(rel for rel in dirs if allowed(rel + '/'))
+    if overlap:
+        raise InstallError('profile and delivery manifests overlap; not converting ownership: ' + ', '.join(overlap))
+
+
 def plan(home: Path, source: Path, *, uninstall: bool,
          baseline: str | None) -> tuple[dict, dict, dict, dict, list[str]]:
     """Return writes, expected current bytes, the old manifest, source provenance and source deviations."""
+    require_owner(home)
     old = load_manifest(home)
+    claims = profile_claims(home)
     sha, committed, deviations = read_source(source, require_payload=not uninstall)
     origin = origin_record(sha, deviations)
     desired = {} if uninstall else committed
+    refuse_profile_overlap(claims, set(old['files']) | set(desired))
     adopted = {} if uninstall else dict(old['adopted'])
     writes: dict[str, bytes | None] = {}
     expected: dict[str, bytes | None] = {}
