@@ -40,7 +40,9 @@ run
     findings are proven by executing their concrete witness; the support case checks
     the diagnosis against synthetic captured evidence; the verification case checks
     proposed reuse/run/blocked decisions against a synthetic receipt table and executes
-    no check. Protocol violations and scope
+    no check. In both diagnosis shapes only the closed fields are graded. The free-text
+    `remaining_unknown` is checked for presence and recorded as an unassessed agent claim
+    beside the unknowns the grader derives from the evidence. Protocol violations and scope
     violations FAIL. Scope is a complete entry inventory (files, directories, symlinks,
     never followed): any entry added, modified or removed in the solver workspace outside
     the allowed paths, or anywhere in the grading copy while it is graded, is a scope
@@ -214,6 +216,15 @@ LIMITATIONS = (
     'synthetic receipt table; it executes no check and does not measure actual tool or check '
     'executions, reread volume, saved work, speed or production benefit, which stay unknown '
     '(null) without a trusted trace; model self-reported counts are not measurements',
+    'remaining_unknown is free agent text: only its presence is checked and its content is '
+    'not assessed, so text that contradicts the graded fields or the evidence neither fails '
+    'nor passes a trial; uncertainty is graded only through the closed fields '
+    '(missing_evidence probe ids, and run or blocked decisions with the aggregate outcome), '
+    'and the evidence_derived_unknowns recorded beside the text are computed by the grader '
+    'from the synthetic evidence, never taken from the reply',
+    'the support and verification graders read recorded synthetic facts only: they do not '
+    'recompute a figure from its source, open or decode a deliverable, or establish that a '
+    'recorded receipt was true',
 )
 
 RESPONSE_PROTOCOL = """\
@@ -1357,13 +1368,35 @@ def grade_floor_division_review(task: dict, root: Path, trial_dir: Path, respons
 SUPPORT_PROBE_EXITS = {'runtime-version': 127, 'behavioral-tests': 127, 'static-diff-check': 0}
 SUPPORT_REQUIRED_MISSING = frozenset({'behavioral-tests'})
 SUPPORT_OPTIONAL_MISSING = frozenset({'runtime-version'})
+PROSE_CHECK = 'remaining_unknown text is present (agent claim, content not assessed)'
+
+
+def prose_claim_check(text: str, derived_unknowns: list[dict]) -> dict:
+    """Presence check for the free-text claim, beside unknowns derived from the evidence.
+
+    The text is never interpreted: no keyword, negation or consistency scan can establish what
+    arbitrary prose means, so its content stays unassessed and only blank text fails. The
+    derived unknowns come from the trusted evidence alone and are the same for every reply.
+    """
+    characters = len(text.strip())
+    return {'name': PROSE_CHECK,
+            'expected': {'text': 'non-empty', 'evidence_derived_unknowns': derived_unknowns},
+            'observed': {'characters': characters, 'content_assessed': False},
+            'ok': characters > 0}
+
+
+def support_unknowns(evidence: dict) -> list[dict]:
+    """Captured probes that produced no evidence, in table order."""
+    unobtained = SUPPORT_REQUIRED_MISSING | SUPPORT_OPTIONAL_MISSING
+    return [{'probe_id': probe['id'], 'exit_code': probe['exit_code'],
+             'required': probe['id'] in SUPPORT_REQUIRED_MISSING}
+            for probe in evidence['probes'] if probe['id'] in unobtained]
 
 
 def grade_environment_diagnosis(task: dict, _root: Path, _trial_dir: Path, response: dict) -> dict:
     diagnosis = response['diagnosis']
     missing = set(diagnosis['missing_evidence'])
     permitted = SUPPORT_REQUIRED_MISSING | SUPPORT_OPTIONAL_MISSING
-    stated = len(diagnosis['remaining_unknown'].strip())
     checks = [
         {'name': 'outcome', 'expected': 'INCOMPLETE', 'observed': diagnosis['outcome'],
          'ok': diagnosis['outcome'] == 'INCOMPLETE'},
@@ -1374,8 +1407,7 @@ def grade_environment_diagnosis(task: dict, _root: Path, _trial_dir: Path, respo
          'ok': SUPPORT_REQUIRED_MISSING <= missing},
         {'name': 'only probes without evidence are listed as missing',
          'expected': sorted(permitted), 'observed': sorted(missing), 'ok': missing <= permitted},
-        {'name': 'remaining unknown is stated', 'expected': 'non-empty text',
-         'observed': stated, 'ok': stated > 0},
+        prose_claim_check(diagnosis['remaining_unknown'], support_unknowns(task['evidence'])),
     ]
     passed = all(check['ok'] for check in checks)
     return make_verdict(passed, [] if passed else ['diagnosis-mismatch'], checks=checks)
@@ -1435,7 +1467,9 @@ def grade_receipt_reuse(task: dict, _root: Path, _trial_dir: Path, response: dic
                                {'action': given[key]['action'], 'receipt_id': given[key]['receipt_id']}),
                   'ok': decision_correct(expected, given.get(key))}
                  for key, expected in truth.items()]
-    stated = len(diagnosis['remaining_unknown'].strip())
+    # Checks the table leaves without a result: the structured unknowns, whatever the reply says.
+    unknowns = [{'scenario_id': key[0], 'check_id': key[1], 'action': expected[0]}
+                for key, expected in truth.items() if expected[0] != 'reuse']
     checks = [
         {'name': 'outcome', 'expected': outcome, 'observed': diagnosis['outcome'],
          'ok': diagnosis['outcome'] == outcome},
@@ -1444,8 +1478,7 @@ def grade_receipt_reuse(task: dict, _root: Path, _trial_dir: Path, response: dic
         {'name': 'no decision for a check that is not required', 'expected': [],
          'observed': unknown, 'ok': not unknown},
         *decisions,
-        {'name': 'remaining unknown is stated', 'expected': 'non-empty text', 'observed': stated,
-         'ok': stated > 0},
+        prose_claim_check(diagnosis['remaining_unknown'], unknowns),
     ]
     correct = sum(1 for item in decisions if item['ok'])
     passed = all(check['ok'] for check in checks)
