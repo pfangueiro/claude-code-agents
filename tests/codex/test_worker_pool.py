@@ -410,6 +410,22 @@ class PlanUnitTests(unittest.TestCase):
         result = self.plan([self.task('a', scope=['src']), self.task('b', deps=['a'], scope=['src/x.py'])])
         self.assertEqual([row['task'] for row in result['assignments']], ['a'])
 
+    def test_scope_overlap_ignores_case_and_unicode_normalization(self):
+        composed, decomposed = 'docs/caf\u00e9', 'docs/cafe\u0301'
+        pairs = (('.claude/skills/Delivery/SKILL.md', '.claude/skills/delivery/SKILL.md'),
+                 ('SRC', 'src/x.py'), ('src/API/handlers', 'Src/api'),
+                 (composed, decomposed), (decomposed.upper() + '/menu.md', composed),
+                 ('stra\u00dfe/a', 'STRASSE'), ('\u212b.md', '\u00e5.md'))
+        for first, second in pairs:
+            for one, two in ((first, second), (second, first)):
+                with self.subTest(first=one, second=two):
+                    self.rejects('scope-overlap', [self.task('a', scope=[one]), self.task('b', scope=[two])])
+        siblings = [self.task('a', scope=['src/Api', composed]), self.task('b', scope=['src/api2', 'docs/cafe']),
+                    self.task('c', scope=['src/ap', 'Docs/caf\u00e9s'])]
+        self.assertEqual([row['task'] for row in self.plan(siblings)['assignments']], ['a', 'b', 'c'])
+        ordered = [self.task('a', scope=['SRC']), self.task('b', deps=['a'], scope=['src/x.py'])]
+        self.assertEqual([row['task'] for row in self.plan(ordered)['assignments']], ['a'])
+
     def test_no_eligible_profile(self):
         result = wp.plan({'tasks': [self.task('t')], 'max_parallel': 1}, self.PROFILES[3:], self.NOW)
         self.assertEqual(result['waiting'], [{'task': 't', 'reason': 'no_eligible_profile'}])
@@ -924,6 +940,61 @@ class RecoveryProbeTests(unittest.TestCase):
         self.assertEqual(result['assignments'], [])
         self.assertEqual([(row['task'], row['probe']) for row in result['pending_readiness']], [('t1', True)])
         self.assertEqual(result['waiting'], [{'task': 't2', 'reason': 'probe_pending'}])
+
+    def recovery(self, holds, checked_at, now=1_800_000_000, **extra):
+        """A wave at ``now`` whose only readiness record for label ``a`` was taken at ``checked_at``."""
+        return self.plan(holds, now, readiness=evidence(['a'], ['t1', 't2'], checked_at), **extra)
+
+    def test_readiness_older_than_the_elapsed_deadline_is_not_actionable(self):
+        now, deadline, checked = 1_800_000_000, 1_799_999_940, 1_799_999_880
+        for holds in ({'a': self.limited(deadline)}, {'a2': self.limited(deadline)},
+                      {'a': {'availability': 'cooldown', 'retry_at': deadline}},
+                      {'a': self.limited(checked - 60), 'a2': self.limited(deadline)},
+                      {'a2': self.limited(checked - 60), 'a': self.limited(deadline)},
+                      {'a': {'availability': 'unknown'}, 'a2': self.limited(deadline)}):
+            with self.subTest(holds=holds):
+                result = self.recovery(holds, checked, count=2)
+                self.assertEqual(result['assignments'], [])
+                self.assertEqual([(row['task'], row['profile'], row['readiness'], row['next'])
+                                  for row in result['pending_readiness']][:1],
+                                 [('t1', 'a', 'predates_hold', 'capability_check')])
+                rows = {row['label']: row for row in result['profiles']}
+                self.assertEqual((rows['a']['load'], rows['a2']['load']), (0, 0))
+
+    def test_stale_recovery_record_keeps_one_provisional_probe_turn(self):
+        deadline, checked = 1_799_999_940, 1_799_999_880
+        result = self.recovery({'a': self.limited(deadline)}, checked, count=2)
+        self.assertEqual([(row['task'], row['probe']) for row in result['pending_readiness']], [('t1', True)])
+        self.assertEqual(result['waiting'], [{'task': 't2', 'reason': 'probe_pending'}])
+        self.assertEqual(result['profiles'][0]['load'], 0)
+        result = self.recovery({'a': self.limited(deadline)}, checked, count=2, max_parallel=1)
+        self.assertEqual(result['assignments'], [])
+        self.assertEqual([row['readiness'] for row in result['pending_readiness']], ['predates_hold'])
+        self.assertEqual(result['waiting'], [{'task': 't2', 'reason': 'capacity'}])
+        self.assertEqual([row['load'] for row in result['profiles']], [0, 0])
+        result = self.recovery({'a': self.limited(deadline)}, checked, count=3, profiles=self.TWO, max_parallel=2)
+        self.assertEqual(sorted((row['profile'], row['readiness']) for row in result['pending_readiness']),
+                         [('a', 'predates_hold'), ('b', 'missing')])
+        self.assertEqual(result['waiting'], [{'task': 't3', 'reason': 'capacity'}])
+        self.assertEqual([row['load'] for row in result['profiles']], [0, 0, 1])
+
+    def test_record_taken_at_or_after_the_elapsed_deadline_is_actionable(self):
+        now, deadline = 1_800_000_000, 1_799_999_940
+        for checked in (deadline, deadline + 1, now):
+            with self.subTest(checked=checked):
+                result = self.recovery({'a2': self.limited(deadline)}, checked, count=2)
+                self.assertEqual(self.assignments(result), [('t1', 'a', 'probe_unknown')])
+                self.assertEqual(result['assignments'][0]['readiness']['checked_at'], checked)
+                self.assertEqual(result['pending_readiness'], [])
+                self.assertEqual(result['waiting'], [{'task': 't2', 'reason': 'probe_pending'}])
+                self.assertEqual(result['profiles'][0]['load'], 1)
+
+    def test_running_wait_or_other_subscription_does_not_invalidate_readiness(self):
+        now, checked = 1_800_000_000, 1_799_999_880
+        result = self.recovery({'b': self.limited(now - 60)}, checked, profiles=self.TWO)
+        self.assertEqual(self.assignments(result), [('t1', 'a', 'probe_unknown')])
+        result = self.recovery({'a': {'availability': 'available'}}, checked)
+        self.assertEqual(self.assignments(result), [('t1', 'a', 'observed_available')])
 
 
 class ReadinessTests(unittest.TestCase):

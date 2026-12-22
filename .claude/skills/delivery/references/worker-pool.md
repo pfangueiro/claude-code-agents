@@ -152,6 +152,12 @@ planning time does not count.
   `active_load` takes another slot. Without the `readiness` entry `ui` is listed under
   `pending_readiness` instead and nothing is actionable.
 - `write_scope` entries are relative paths. Tasks that could run together must not overlap.
+  A scope overlaps an equal path and anything under it, compared one path component at a
+  time after Unicode normalization and case folding. `src/Api` and `SRC/api/x.py` overlap,
+  and so do a composed and a decomposed spelling of the same name, because a
+  case-insensitive filesystem stores them as one path. This is a text comparison and no
+  filesystem is read. Siblings such as `src/api` and `src/api2` stay separate, and tasks
+  ordered by a dependency may share a scope.
 - `holds` records observed availability per label. Unknown quota is reported as `unknown`,
   never as free.
 - `retry_at` is the deadline of a `rate_limited` or `cooldown` hold in epoch seconds. The
@@ -180,6 +186,10 @@ planning time does not count.
   that subscription until the probe task finishes, then record its result as the new hold
   (for example `available`, or a new `rate_limited` with its `retry_at`) and plan again. A
   subscription without an elapsed deadline keeps ordinary distribution.
+- A readiness check taken before the latest elapsed `retry_at` of the subscription, on any
+  of its labels, was observed before or during the hold and says nothing about the recovered
+  state. It does not count (`predates_hold`). The probe task stays in `pending_readiness`
+  until a record with a `checked_at` at or after that deadline is supplied.
 - `readiness` holds evidence per label from a real benign task run on that exact label, not
   on an alias. `tasks` lists the wave task ids the check covers, `checked_at` is its epoch
   time, `reference` points to the run record and `observation` states what completed. Both
@@ -195,8 +205,11 @@ always `none`.
 
 Only `assignments` are actionable. A task routed to a label without usable evidence is
 listed in `pending_readiness` with the same fields, `next` set to `capability_check` and
-`readiness` naming the gap (`missing`, `stale`, `future`, `wrong_task` or `blank`). It still
-takes its slot and its probe turn, so a later plan never overfills the wave.
+`readiness` naming the gap (`missing`, `stale`, `future`, `predates_hold`, `wrong_task` or
+`blank`). It still takes its slot and its probe turn, so a later plan never overfills the
+wave. A `predates_hold` entry is provisional. It keeps the slot against `max_parallel` and
+the single probe turn of its subscription, and it is left out of the reported profile
+`load` because nothing was launched for it.
 
 ## Running the wave
 

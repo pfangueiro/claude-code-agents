@@ -64,11 +64,15 @@ plan FILE
                     ids it covers, checked_at is epoch seconds no later than now and at most
                     READINESS_MAX_AGE old, reference and observation are nonblank and method
                     is capability_check (default) or fallback. A task routed to a label without
-                    such evidence goes to pending_readiness, never to assignments.
+                    such evidence goes to pending_readiness, never to assignments. A check
+                    taken before the latest elapsed retry_at of the subscription (any alias)
+                    predates the recovery and does not count (``predates_hold``).
     Unknown keys, unknown dependencies, cycles, NaN or Infinity, out-of-range numbers, more
     than MAX_TASKS tasks, dependency chains longer than MAX_DEPTH, a running, attempted or
     completed task whose dependency is not completed and overlapping write scopes of tasks
-    that could run concurrently are rejected. Labels and limits fit controller policy ids
+    that could run concurrently are rejected. Scopes are compared per path component after
+    Unicode normalization and case folding, so names that differ only by case or by
+    composed and decomposed characters overlap. No filesystem is consulted. Labels and limits fit controller policy ids
     and its 16-profile, 16-parallel bounds. One profile per distinct subscription is eligible;
     ties keep owner (--allow or configured) order via controller_routing.choose_profile.
     The plan is validated before any configuration read or probe. Output assigns task id
@@ -78,6 +82,8 @@ plan FILE
 A logged-in auth status is not readiness. Only an assignment backed by fresh readiness
 evidence bound to its task is actionable. A pending_readiness entry still takes its slot
 and names the label to check (next ``capability_check``). Run that check, then plan again.
+An entry that predates a recovery is provisional. It keeps the slot and the single probe
+turn of its subscription and is not counted in the reported profile load.
 
 Exit 0 with JSON on stdout, 2 with an error code on stderr.
 """
@@ -94,6 +100,7 @@ import stat
 import subprocess
 import sys
 import time
+import unicodedata
 from pathlib import Path
 
 RUNTIME_DIR = Path(__file__).resolve().parent
@@ -482,8 +489,24 @@ def _ancestors(tasks: dict) -> dict:
     return done
 
 
+def _scope_key(path: str) -> tuple:
+    """Path components compared the way a case-insensitive, normalizing filesystem would:
+    canonical caseless form (NFD, case fold) composed to NFC. Purely textual."""
+    return tuple(unicodedata.normalize('NFC', unicodedata.normalize('NFD', part).casefold())
+                 for part in path.split('/'))
+
+
 def _overlaps(first: list[str], second: list[str]) -> bool:
-    return any(_inside(a, b) or _inside(b, a) for a in first for b in second)
+    """True when a scope equals or contains another by whole components. Conservative:
+    names that differ only by case or Unicode normalization count as the same path."""
+    keys = [_scope_key(path) for path in second]
+    for path in first:
+        one = _scope_key(path)
+        for two in keys:
+            shared = min(len(one), len(two))
+            if one[:shared] == two[:shared]:
+                return True
+    return False
 
 
 def _validate(document) -> dict:
@@ -554,9 +577,12 @@ def _readiness(raw) -> dict:
     return raw
 
 
-def _readiness_state(evidence: dict | None, task_id: str, now: int) -> str:
+def _readiness_state(evidence: dict | None, task_id: str, now: int,
+                     elapsed: int | float | None = None) -> str:
     """``ready`` only for evidence bound to ``task_id`` with nonblank reference and
-    observation, checked no later than ``now`` and at most READINESS_MAX_AGE before it."""
+    observation, checked no later than ``now`` and at most READINESS_MAX_AGE before it.
+    ``elapsed`` is the latest elapsed hold deadline of the subscription. A check taken
+    before it says nothing about the recovered state."""
     if evidence is None:
         return 'missing'
     if not (evidence['reference'].strip() and evidence['observation'].strip()):
@@ -565,6 +591,8 @@ def _readiness_state(evidence: dict | None, task_id: str, now: int) -> str:
         return 'future'
     if now - evidence['checked_at'] > READINESS_MAX_AGE:
         return 'stale'
+    if elapsed is not None and evidence['checked_at'] < elapsed:
+        return 'predates_hold'
     return 'ready' if task_id in evidence['tasks'] else 'wrong_task'
 
 
@@ -616,6 +644,14 @@ def _merged(holds: list[dict], now: int) -> dict:
     known = [hold['utilization'] for hold in holds if hold.get('utilization') is not None]
     observation['quota_utilization'] = max(known) if known else None
     return observation
+
+
+def _elapsed_deadline(holds: list[dict], now: int) -> int | float | None:
+    """Latest known deadline of a rate_limited or cooldown hold that has passed, over every
+    label of one subscription. None when no supplied deadline has elapsed."""
+    passed = [hold['retry_at'] for hold in holds
+              if hold['availability'] in WAITS and hold.get('retry_at') is not None and hold['retry_at'] <= now]
+    return max(passed) if passed else None
 
 
 def _eligibility(profiles: list[dict], blocked: set) -> tuple[list[dict], dict]:
@@ -680,6 +716,7 @@ def plan(document, profiles: list[dict], now: int, cap: int | None = None) -> di
     for label, hold in spec['holds'].items():
         grouped.setdefault(canonical(label), []).append(hold)
     observations = {target: _merged(holds, now) for target, holds in grouped.items()}
+    elapsed = {target: _elapsed_deadline(holds, now) for target, holds in grouped.items()}
     active = [{'id': idx, 'profile_id': canonical(task['profile']), 'role': 'implement', 'state': 'launched'}
               for idx, task in enumerate(t for t in tasks.values() if t['status'] == 'running')]
     for label, count in spec['active_load'].items():
@@ -725,17 +762,21 @@ def plan(document, profiles: list[dict], now: int, cap: int | None = None) -> di
         entry = {'task': task_id, 'profile': label, 'directory': directories[label],
                  'reason': decision.reason, 'probe': is_probe}
         evidence = spec['readiness'].get(label)
-        state = _readiness_state(evidence, task_id, now)
+        state = _readiness_state(evidence, task_id, now, elapsed.get(label))
         if state == 'ready':
             entry['readiness'] = {'method': evidence.get('method', READINESS_METHODS[0]),
                                   'checked_at': evidence['checked_at']}
             assignments.append(entry)
         else:
             pending.append({**entry, 'readiness': state, 'next': 'capability_check'})
-        active.append({'id': len(active), 'profile_id': label, 'role': 'implement', 'state': 'launched'})
+        # A record that predates the recovery is provisional. It holds its slot and probe turn
+        # for the cap without being reported as launched load.
+        active.append({'id': len(active), 'profile_id': label, 'role': 'implement',
+                       'state': 'reserved' if state == 'predates_hold' else 'launched'})
     for row in report:
         _report_state(row, observations.get(canonical(row['label'])), now)
-        row['load'] = sum(entry['profile_id'] == row['label'] for entry in active)
+        row['load'] = sum(entry['profile_id'] == row['label'] and entry['state'] == 'launched'
+                          for entry in active)
     return {'schema': SCHEMA, 'execution': 'none', 'now': now, 'max_parallel': spec['max_parallel'],
             'assignments': assignments, 'pending_readiness': pending, 'waiting': waiting, 'held': held,
             'running': [task_id for task_id, task in tasks.items() if task['status'] == 'running'],
