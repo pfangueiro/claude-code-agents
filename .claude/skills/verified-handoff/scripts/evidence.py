@@ -328,19 +328,41 @@ def source_state(root: Path, paths: list[str]) -> dict:
 
 # ---------------------------------------------------------------- run
 
-def resolve_executable(name: str, cwd: Path) -> Path:
+def search_path(cwd: Path) -> str | None:
+    """The inherited PATH with relative (and empty) entries anchored at the command cwd,
+    where the child resolves them; None keeps shutil.which's platform default."""
+    raw = os.environ.get('PATH')
+    if not raw:
+        return raw
+    return os.pathsep.join(entry if os.path.isabs(entry) else str(cwd / entry)
+                           for entry in raw.split(os.pathsep))
+
+
+def resolve_launch(name: str, cwd: Path) -> tuple[Path, Path]:
+    """Return (launch path, canonical path).
+
+    The launch path is absolute but keeps the caller's spelling, including symlink
+    aliases: programs such as virtual-environment interpreters identify themselves by
+    the path they were executed through. The canonical path is what gets recorded and
+    hashed.
+    """
     if '/' in name:
         candidate = Path(name) if os.path.isabs(name) else cwd / name
     else:
-        located = shutil.which(name)
+        located = shutil.which(name, path=search_path(cwd))
         if located is None:
             raise Refusal('executable-not-found')
-        candidate = Path(located)
+        candidate = cwd / located
     if not candidate.is_file():
         raise Refusal('executable-not-found')
     if not os.access(candidate, os.X_OK):
         raise Refusal('executable-not-executable')
-    return candidate.resolve()
+    return candidate, candidate.resolve()
+
+
+def resolve_executable(name: str, cwd: Path) -> Path:
+    """Preserve the adapter lookup API for callers requiring a canonical path."""
+    return resolve_launch(name, cwd)[1]
 
 
 def group_alive(pgid: int) -> bool:
@@ -530,12 +552,12 @@ def run_check(args: argparse.Namespace, *, supervisor=None) -> int:
     try:
         mode, before, after_fn = prepare_input(args, cwd, out_dir)
         receipt['input'] = {'before': before}
-        executable = resolve_executable(argv[0], cwd)
-        receipt['command']['resolvedExecutable'] = str(executable)
-        receipt['command']['executableSha256'] = sha256_file(executable)
+        launch, canonical = resolve_launch(argv[0], cwd)
+        receipt['command']['resolvedExecutable'] = str(canonical)
+        receipt['command']['executableSha256'] = sha256_file(canonical)
         started = time.monotonic()
         run = supervise if supervisor is None else supervisor
-        child = run(argv, executable, cwd, out_dir, args.timeout)
+        child = run(argv, launch, cwd, out_dir, args.timeout)
     except Refusal as refusal:
         receipt.update(endedAt=utc_now(), child={'launched': False},
                        gate={'outcome': 'refused', 'reasons': [refusal.code]})

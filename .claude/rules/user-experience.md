@@ -11,6 +11,11 @@ genuinely conflict.
 
 - Treat the user's description of the result they want as the request; talk about goals
   and results in plain language.
+- This covers any mission, including code, creative, research and operations work.
+  Non-code work uses the same outcome evidence (the delivery skill's
+  `references/acceptance-by-task.md`, *Missions beyond code*) without engineering
+  ceremony. Human taste and preference stay explicitly unknown until the person judges
+  them.
 - Do not ask the user to choose internal agents, workflows, models, hooks or validation
   commands; select them yourself under the existing rules.
 - Make reasonable, reversible implementation choices within the authorized scope, and
@@ -41,6 +46,11 @@ genuinely conflict.
   suite after every edit or invent extra gates. Plain language never weakens evidence:
   missing required evidence is still INCOMPLETE, and roles, reviewer independence and
   authorization stay as defined.
+- Report a substantial result as fully done only after its completion record passes the
+  delivery skill's `scripts/outcome.py check FILE`. Report known failures as FAIL and
+  missing evidence as INCOMPLETE, and FAIL dominates when both apply. Never state that
+  something is done, ready or checked unless the evidence shows it. Simple lookups and
+  read-only questions stay light and need no record.
 - Do not claim a speedup, or that a model is the best or strongest, without a comparative
   measurement.
 
@@ -50,11 +60,19 @@ genuinely conflict.
   applies (see the delivery rule). Never pin the most expensive or strongest model by
   default, and never bypass evaluation.
 - One account is enough. Use only owner-authorized, eligible profiles under the existing
-  routing; do not discover accounts, log in, or change billing.
+  routing. Do not discover accounts on your own, log in, or change billing.
+- Local Claude profile discovery and load balancing happen only when the owner asks for
+  them under explicit routing authority, through the delivery skill's
+  `scripts/worker_pool.py` (*Worker pool*). A stored owner preference counts as the
+  owner's opt-in, so new work eligible for parallelism uses a configured private pool file
+  `~/.config/sdlc/claude-pool.json` with `--configured`. Each approved profile passes a
+  real readiness check before it is assigned work. They apply to new tasks only, never
+  switch a running task, never log in unprompted or change billing, and never run on
+  installation, update or in the background, or during unrelated read-only work.
 - Core workflows and checking guidance are on by default. Optional features (analytics,
   watchdog, notifications, Codex hooks, footer and MCP examples, Codex approved post-edit
   lint, prompt/agent reference hook templates, the persistent delivery controller,
-  unattended work and external effects) are available when the owner chooses to set them
+  the local worker pool, unattended work and external effects) are available when the owner chooses to set them
   up. Never activate them silently, and do not describe a single switch that turns them on
   or off. Existing saved choices are preserved. Claude's existing core post-edit lint
   feedback stays as installed; it is edit-time feedback, not acceptance evidence.

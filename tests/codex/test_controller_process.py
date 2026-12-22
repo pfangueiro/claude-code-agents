@@ -155,6 +155,23 @@ def alive(pid: int) -> bool:
     return True
 
 
+@contextlib.contextmanager
+def identity_observed_after_exit(module, owned):
+    """Force the STOP race ordering where request_stop() observes identity only after the
+    owned bootstrap honored the durable STOP and exited. STOP itself is published unchanged."""
+    real_stop, real_identify = module.request_stop, module.identify
+
+    def identify(identity):
+        owned._popen.wait(timeout=15)
+        return real_identify(identity)
+
+    def stop(attempt):
+        with mock.patch.object(module, 'identify', side_effect=identify):
+            return real_stop(attempt)
+    with mock.patch.object(module, 'request_stop', side_effect=stop):
+        yield
+
+
 class LifecycleTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -263,6 +280,15 @@ class LifecycleTest(unittest.TestCase):
                     time.sleep(0.05)
             return real_classify(dir_fd, attempt_path)
         return mock.patch.object(cp, '_classify', side_effect=classify)
+
+    def assert_stop_honored(self, status, record):
+        """STOP is durable before identity is observed, so an owned bootstrap may honor it and
+        exit first. 'not-owned' is accepted only beside the exit evidence of that file stop."""
+        self.assertIn(status, ('owned', 'not-owned'))
+        self.assertEqual((record['termination'], record['stopSource']), ('stopped', 'file'))
+        self.assertEqual(record['signalsSent'][:1], ['SIGTERM'])
+        self.assertIs(record['executionSuccess'], False)
+        self.assertIn('termination-stopped', record['reasons'])
 
     def assert_code(self, code, func, *args, **kwargs):
         with self.assertRaises(cp.ProcessError) as ctx:
@@ -505,15 +531,46 @@ class LifecycleTest(unittest.TestCase):
                                      term_grace_seconds=1.0)
         self.wait_path(ready)
         started = time.monotonic()
-        self.assertEqual(owned.request_stop(), 'owned')
+        status = owned.request_stop()
+        self.assertEqual(os.stat(attempt / 'stop.request').st_mode & 0o777, 0o600)
+        self.wait_state(owned, {'exited'}, timeout=15)
+        self.assertLess(time.monotonic() - started, 6.0)
+        self.assert_stop_honored(status, owned.finalize())
+
+    def test_stop_honored_before_identity_is_observed_is_proven_by_exit_evidence(self):
+        ready = self.base / 'ready'
+        attempt, owned = self.launch('stop-race-1', [self.helper('sleeper.py', SLEEPER), str(ready)],
+                                     term_grace_seconds=1.0)
+        self.wait_path(ready)
+        started = time.monotonic()
+        with identity_observed_after_exit(cp, owned):
+            status = owned.request_stop()
+        self.assertEqual(status, 'not-owned')  # the forced ordering really ran
         self.assertEqual(os.stat(attempt / 'stop.request').st_mode & 0o777, 0o600)
         self.wait_state(owned, {'exited'}, timeout=15)
         self.assertLess(time.monotonic() - started, 6.0)
         record = owned.finalize()
-        self.assertEqual((record['termination'], record['stopSource']), ('stopped', 'file'))
-        self.assertEqual(record['signalsSent'][0], 'SIGTERM')
-        self.assertIs(record['executionSuccess'], False)
-        self.assertIn('termination-stopped', record['reasons'])
+        self.assert_stop_honored(status, record)
+        for other in ('unknown', 'not-spawned'):
+            with self.subTest(status=other), self.assertRaises(AssertionError):
+                self.assert_stop_honored(other, record)
+        mutations = {'termination': 'exited', 'stopSource': None, 'signalsSent': [],
+                     'executionSuccess': True, 'reasons': []}
+        for key, value in mutations.items():
+            with self.subTest(field=key), self.assertRaises(AssertionError):
+                self.assert_stop_honored(status, {**record, key: value})
+
+    def test_not_owned_after_natural_exit_is_never_a_honored_stop(self):
+        attempt, owned = self.launch('stop-late-1', ['-c', 'pass'])
+        self.wait_state(owned, {'exited'})
+        status = owned.request_stop()
+        self.assertEqual(status, 'not-owned')
+        self.assertTrue((attempt / 'stop.request').exists())
+        record = owned.finalize()
+        self.assertEqual((record['termination'], record['stopSource']), ('exited', None))
+        for answer in ('owned', 'not-owned'):
+            with self.subTest(status=answer), self.assertRaises(AssertionError):
+                self.assert_stop_honored(answer, record)
 
     def test_timeout_escalates_to_kill_of_own_group(self):
         ready = self.base / 'ready'

@@ -99,6 +99,13 @@ never create, adopt or modify it, and a fresh host stays on inheritance until it
 one. Updating the delivery guidance changes the persistent controller's runtime digest, so an
 existing controller holds until you reconcile explicitly (step 8 of the upgrade procedure).
 
+**Optional worker pool planning.** `delivery/scripts/worker_pool.py` (both editions) can
+look for profile directories offline, probe sign-in only for the directories on your own
+allowlist, and plan a first wave of tasks by dependency and load. It executes nothing and
+guarantees no usage or quota. It stays unused until you opt in, and nothing lists your
+accounts at startup or during installation. See the
+[worker pool reference](.claude/skills/delivery/references/worker-pool.md).
+
 ## Codex user-global installation
 
 Use Python 3.11+ and the same Python environment for later updates/checks:
@@ -373,6 +380,36 @@ installer on your schedule — it is not background self-heal):
 17 * * * * cd /path/to/claude-code-agents && ./install.sh --update >/dev/null 2>&1
 ```
 
+## Alternate Claude profile homes
+
+For optional discovery, a private allowlist and balanced assignment of new work, see
+[the worker pool guide](.claude/skills/delivery/references/worker-pool.md). Install and
+check the workflows separately on each authorized profile.
+
+`./install.sh` always targets `~/.claude`. To give another Claude profile home that you
+already own the same committed framework content, use `scripts/install-profile.py`
+(Python 3.11+). It acts only on the absolute home you name and never searches for others:
+
+```bash
+PROFILE=/absolute/path/to/profile-home
+python3 scripts/install-profile.py --claude-home "$PROFILE" --dry-run   # list changes, write nothing
+python3 scripts/install-profile.py --claude-home "$PROFILE" --apply     # write after review
+python3 scripts/install-profile.py --claude-home "$PROFILE" --check     # nonzero on drift
+```
+
+- **What it writes.** Committed skills, agents, commands, rules and `lib` files, recorded
+  by hash in that home's own `.sdlc-profile/manifest.json`. It writes no settings, hooks,
+  logins or credentials, and does not make the profile signed in or ready to run models.
+- **Real homes only.** The path must be absolute and a real directory you own. Use it for
+  alternate homes, not as a replacement for the default broad install.
+- **Delivery-only profiles first.** If the home already has `.sdlc-delivery/manifest.json`,
+  bring that up to date before the profile install: run
+  `python3 scripts/install-delivery.py --claude-home "$PROFILE" --dry-run`, then the update
+  without `--dry-run`, then `--check`. The two manifests never own the same file.
+- **Updates are per profile.** Neither `./install.sh`, `./framework update` nor a `git pull`
+  updates these homes. After pulling and reviewing a commit, repeat `--dry-run`, `--apply`
+  and `--check` for each profile you keep.
+
 ## Upgrading an existing installation
 
 Updating is **explicit**. Nothing pulls, installs or repairs in the background: the SessionStart check and the opt-in watchdog only **report** drift to `framework-health.jsonl`. For the observers, settings-sync-wipe recovery and snapshot restore commands, see **[SELF-HEALING.md](./SELF-HEALING.md)**.
@@ -384,6 +421,8 @@ plan_dir=$(mktemp -d)                                  # new owner-only folder o
 ./framework update plan --out "$plan_dir/plan.json"    # read-only; review what it lists
 ./framework update apply --plan "$plan_dir/plan.json"  # only after you agree with the plan
 ```
+
+After `git pull --ff-only` and your review of the new commit, the shorter path is `./framework update sync` to preview and then `./framework update sync --yes` to apply. It makes a private temporary plan and runs the same guarded `apply`, takes the same `--home`, `--source` and `--edition` options, and never runs by itself after a pull ([sync details](docs/FRAMEWORK-CONTROL.md#update-an-existing-installation)). Alternate profile homes are updated separately, one by one ([Alternate Claude profile homes](#alternate-claude-profile-homes)).
 
 Add `--edition claude` or `--edition codex` to `plan` to restrict it; a Codex-only update never runs the Claude installer. `apply` refuses before running any checkout code if the checkout moved off the planned commit, refuses any other difference from the plan, backs up and verifies every affected file, and keeps a private operation log. It never rewrites your settings, `CLAUDE.md`, Codex configuration, accounts or optional choices. Details, refusals and limits: [docs/FRAMEWORK-CONTROL.md](docs/FRAMEWORK-CONTROL.md#update-an-existing-installation). The manual procedure below remains available as the dangerous alternative: its broad `./install.sh --update` step still replaces same-name files with no backup.
 

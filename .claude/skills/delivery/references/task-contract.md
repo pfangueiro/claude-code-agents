@@ -8,6 +8,18 @@ omit empty sections rather than writing placeholders.
 One per delivery, amended in place.
 
 - **Outcome:** the observable result that counts as done.
+- **Intent:** what was asked, in the requester's terms, and the plausible substitutions it
+  rules out (acceptance by task, *Missions beyond code*).
+- **Unknowns:** requirements and taste judgments not yet resolved. They stay unknown until
+  resolved and are never reported as met.
+- **Readiness:** per profile and material capability, the benign task that ran and its
+  result (acceptance by task, *Capability readiness*).
+- **Worker pool:** inherited single account, or the approved routing source with
+  discovered profiles, assignments, unknown or blocked profiles and the limits applied
+  (SKILL.md *Worker pool*).
+- **Completion record:** for substantial work, the record file and the result of
+  `scripts/outcome.py check FILE`. Retain FAIL for failed criteria and INCOMPLETE for missing evidence.
+  Simple lookups need none.
 - **Input revision:** the requirements and instructions version this delivery serves.
 - **Premise:** facts verified in source, with file and line.
 - **Base identity:** repository, branch, exact SHA, toolchain versions, dirty state.
@@ -82,3 +94,6 @@ check; a receipt is never copied, edited or relabelled to another input.
 - Remaining blockers: gate, owner, next executable step.
 - Limitations and integration dependencies.
 - Material decisions: state and evidence refs for each.
+- Outcome evidence: completion record check result, warnings with their dispositions,
+  every percentage with its denominator, and unknowns including taste.
+- Worker pool, when used: observations per profile, unknown or blocked profiles and limits.

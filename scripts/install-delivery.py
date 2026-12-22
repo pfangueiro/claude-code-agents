@@ -14,7 +14,13 @@ not inspected rather than clean. Symlinked source resources and committed entrie
 regular files are refused in every mode. Source Git commands run with fsmonitor
 and replace objects disabled and never invoke filters or hooks. Ownership is
 recorded as per-file hashes in a manifest; foreign or customized files and
-symlinked destinations are refused before any write. Writes happen under a lock
+symlinked destinations are refused before any write. The home and the delivery and
+profile state must be owned by the current user before the target is read. A path
+claimed by a profile manifest (.sdlc-profile) is never adopted, written or removed, even
+with --baseline, and an unreadable or malformed profile manifest refuses every mode.
+Claims are compared after NFC normalization and case folding, and a file or directory
+claim on, above or inside a delivery-owned path refuses every mode, except the shared
+skills, rules and commands directories; complementary profile claims are left alone. Writes happen under a lock
 with rollback of caught errors. A process kill or power loss during a multi-file
 write is not guaranteed to roll back. Python 3.11+.
 """
@@ -27,6 +33,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -38,9 +45,15 @@ SCOPES = tuple(f'.claude/skills/{name}' for name in SKILLS) + tuple(f'.claude/{r
 STATE_DIR = '.sdlc-delivery'
 MANIFEST = f'{STATE_DIR}/manifest.json'
 LOCK = '.sdlc-delivery.lock'
+# Ownership state of the profile installer, read here without loading that installer.
+PROFILE_STATE_DIR = '.sdlc-profile'
+PROFILE_MANIFEST = f'{PROFILE_STATE_DIR}/manifest.json'
+CHECKSUM = re.compile(r'[0-9a-f]{64}')
 SHA_PATTERN = re.compile(r'[0-9a-f]{40}')
 OBJECT_ID = re.compile(r'[0-9a-f]{40}|[0-9a-f]{64}')
 REGULAR_MODES = ('100644', '100755')
+# File modes an opt-in transaction caller may request: owner read-write, plus owner execute.
+OWNER_MODES = (0o600, 0o700)
 # Inherited variables that would point Git at another repository, index or object store.
 REDIRECT_ENV = ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_COMMON_DIR',
                 'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_NAMESPACE', 'GIT_REPLACE_REF_BASE')
@@ -242,8 +255,8 @@ def load_manifest(home: Path) -> dict:
         meta = json.loads(path.read_bytes())
     except (ValueError, UnicodeDecodeError) as err:
         raise InstallError('unreadable delivery manifest') from err
-    if (not isinstance(meta, dict) or meta.get('version') != 1 or not isinstance(meta.get('files'), dict)
-            or not isinstance(meta.get('adopted'), dict) or not isinstance(meta.get('dirs'), list)):
+    if (not isinstance(meta, dict) or type(meta.get('version')) is not int or meta['version'] != 1
+            or not isinstance(meta.get('files'), dict) or not isinstance(meta.get('adopted'), dict) or not isinstance(meta.get('dirs'), list)):
         raise InstallError('invalid delivery manifest')
     for rel, checksum in meta['files'].items():
         if not allowed(rel) or not isinstance(checksum, str) or not re.fullmatch('[0-9a-f]{64}', checksum):
@@ -259,13 +272,94 @@ def load_manifest(home: Path) -> dict:
     return meta
 
 
+def require_owner(home: Path) -> None:
+    """Refuse a home or installer state that the current user does not own, before any target read."""
+    for rel in ('', STATE_DIR, MANIFEST, PROFILE_STATE_DIR, PROFILE_MANIFEST):
+        path = home / rel if rel else home
+        if (path.exists() or path.is_symlink()) and os.lstat(path).st_uid != os.getuid():
+            raise InstallError(f'not owned by the current user: {path}')
+
+
+def strict_object(pairs: list[tuple[str, object]]) -> dict:
+    keys = [key for key, _ in pairs]
+    if len(keys) != len(set(keys)):
+        raise InstallError('duplicate key in profile manifest')
+    return dict(pairs)
+
+
+def profile_claims(home: Path) -> tuple[set[str], set[str]]:
+    """Files and directories claimed by a profile installation, refusing unverifiable profile state."""
+    state = home / PROFILE_STATE_DIR
+    if not state.exists() and not state.is_symlink():
+        return set(), set()
+    reject_symlinks(home, PROFILE_STATE_DIR, directory=True)
+    path = reject_symlinks(home, PROFILE_MANIFEST)
+    if not path.is_file():
+        raise InstallError('profile marker without a profile manifest; not overwriting its claims')
+    try:
+        meta = json.loads(path.read_bytes(), object_pairs_hook=strict_object)
+    except (ValueError, UnicodeDecodeError) as err:
+        raise InstallError('unreadable profile manifest; not overwriting its claims') from err
+    if (not isinstance(meta, dict) or type(meta.get('version')) is not int or meta['version'] != 1
+            or not isinstance(meta.get('files'), dict) or not isinstance(meta.get('dirs'), list)):
+        raise InstallError('invalid profile manifest; not overwriting its claims')
+    for rel, checksum in meta['files'].items():
+        if not safe_claim(rel) or not isinstance(checksum, str) or not CHECKSUM.fullmatch(checksum):
+            raise InstallError(f'invalid profile manifest entry: {rel!r}; not overwriting its claims')
+    for rel in meta['dirs']:
+        if not safe_claim(rel):
+            raise InstallError(f'invalid profile manifest entry: {rel!r}; not overwriting its claims')
+    return set(meta['files']), set(meta['dirs'])
+
+
+def safe_claim(rel: object) -> bool:
+    if not isinstance(rel, str):
+        return False
+    try:
+        check_tree_path(rel)
+    except InstallError:
+        return False
+    return True
+
+
+def fold(rel: str) -> str:
+    """Compare paths as one target on case-insensitive or normalizing filesystems."""
+    return unicodedata.normalize('NFC', rel).casefold()
+
+
+SHARED_DIRS = frozenset(fold(rel) for rel in ('skills', 'rules', 'commands'))
+OWNED_ROOTS = frozenset(fold(rel) for rel in SINGLE_FILES + tuple(f'skills/{name}' for name in SKILLS))
+
+
+def claim_conflicts(rel: str, targets: set[str], *, directory: bool) -> bool:
+    """A claim conflicts when it is, contains or lies inside a delivery-owned target or root."""
+    key = fold(rel)
+    if directory and key in SHARED_DIRS:
+        return False
+    inside_owned = any(key == root or key.startswith(root + '/') for root in OWNED_ROOTS)
+    return inside_owned or any(key == target or target.startswith(key + '/') for target in targets)
+
+
+def refuse_profile_overlap(claims: tuple[set[str], set[str]], paths: set[str]) -> None:
+    """Refuse any delivery path or owned root a profile manifest claims, compared as folded targets."""
+    files, dirs = claims
+    targets = {fold(rel) for rel in paths}
+    overlap = (sorted(rel for rel in files if claim_conflicts(rel, targets, directory=False))
+               + sorted(rel for rel in dirs if claim_conflicts(rel, targets, directory=True)))
+    if overlap:
+        raise InstallError('profile and delivery manifests overlap; not converting ownership: ' + ', '.join(overlap))
+
+
 def plan(home: Path, source: Path, *, uninstall: bool,
          baseline: str | None) -> tuple[dict, dict, dict, dict, list[str]]:
     """Return writes, expected current bytes, the old manifest, source provenance and source deviations."""
+    require_owner(home)
     old = load_manifest(home)
+    claims = profile_claims(home)
     sha, committed, deviations = read_source(source, require_payload=not uninstall)
     origin = origin_record(sha, deviations)
     desired = {} if uninstall else committed
+    refuse_profile_overlap(claims, set(old['files']) | set(desired))
     adopted = {} if uninstall else dict(old['adopted'])
     writes: dict[str, bytes | None] = {}
     expected: dict[str, bytes | None] = {}
@@ -316,9 +410,22 @@ def created_parents(home: Path, rel: str) -> list[str]:
     return parents
 
 
+def check_modes(writes: dict[str, bytes | None], modes: dict[str, int]) -> None:
+    """Allow only owner-only modes, and only for paths this transaction writes."""
+    for rel, mode in modes.items():
+        if writes.get(rel) is None or mode not in OWNER_MODES:
+            raise InstallError(f'refusing file mode {mode:#o} for {rel}')
+
+
 def transaction(home: Path, writes: dict[str, bytes | None], expected: dict[str, bytes | None],
-                prune_dirs: list[str]) -> None:
-    """Recheck under a lock, apply every write and roll back all of them on a caught error."""
+                prune_dirs: list[str], *, modes: dict[str, int] | None = None) -> None:
+    """Recheck under a lock, apply every write and roll back all of them on a caught error.
+
+    With modes (opt-in), written files get the given owner-only mode and a caught error also
+    restores each replaced file's previous mode. Without it the write mode stays mkstemp's 0600.
+    """
+    if modes is not None:
+        check_modes(writes, modes)
     lock = home / LOCK
     try:
         fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
@@ -326,6 +433,7 @@ def transaction(home: Path, writes: dict[str, bytes | None], expected: dict[str,
         raise InstallError(f'another install holds {lock}; investigate before removing it') from err
     applied: list[str] = []
     made: list[Path] = []
+    prior_modes: dict[str, int] = {}
     try:
         for rel, before in expected.items():
             path = reject_symlinks(home, rel)
@@ -334,6 +442,8 @@ def transaction(home: Path, writes: dict[str, bytes | None], expected: dict[str,
         # The manifest is written last so a failure never records unapplied ownership.
         for rel in sorted(writes, key=lambda item: item == MANIFEST):
             path = reject_symlinks(home, rel)
+            if modes is not None and path.exists():
+                prior_modes[rel] = stat.S_IMODE(path.lstat().st_mode)
             applied.append(rel)
             if writes[rel] is None:
                 path.unlink(missing_ok=True)
@@ -342,14 +452,20 @@ def transaction(home: Path, writes: dict[str, bytes | None], expected: dict[str,
                 if (parent == home or home in parent.parents) and not parent.exists():
                     parent.mkdir()
                     made.append(parent)
-            atomic_write(path, writes[rel])
+            if modes is None:
+                atomic_write(path, writes[rel])
+            else:
+                atomic_write(path, writes[rel], mode=modes.get(rel))
     except BaseException:
         for rel in reversed(applied):
             path, before = home / rel, expected[rel]
             if before is None:
                 path.unlink(missing_ok=True)
-            elif not path.exists() or path.read_bytes() != before:
-                atomic_write(path, before)
+            elif changed_since(path, before, prior_modes.get(rel)):
+                if rel in prior_modes:
+                    atomic_write(path, before, mode=prior_modes[rel])
+                else:
+                    atomic_write(path, before)
         for parent in reversed(made):
             remove_empty(parent)
         raise
@@ -360,6 +476,13 @@ def transaction(home: Path, writes: dict[str, bytes | None], expected: dict[str,
         remove_empty(home / rel)
 
 
+def changed_since(path: Path, before: bytes, mode: int | None) -> bool:
+    """True when rollback must rewrite path, comparing the mode only when one was recorded."""
+    if not path.exists() or path.read_bytes() != before:
+        return True
+    return mode is not None and stat.S_IMODE(path.lstat().st_mode) != mode
+
+
 def remove_empty(path: Path) -> None:
     try:
         path.rmdir()
@@ -367,11 +490,14 @@ def remove_empty(path: Path) -> None:
         pass  # Non-empty or already gone: the owner's files stay in place.
 
 
-def atomic_write(path: Path, data: bytes) -> None:
+def atomic_write(path: Path, data: bytes, mode: int | None = None) -> None:
+    """Replace path atomically. mkstemp creates 0600; a given mode is set on the private temp file first."""
     fd, name = tempfile.mkstemp(prefix='.sdlc-delivery-', dir=path.parent)
     try:
         with os.fdopen(fd, 'wb') as stream:
             stream.write(data)
+            if mode is not None:
+                os.fchmod(stream.fileno(), mode)
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(name, path)

@@ -30,6 +30,17 @@ AGENTS.md and relevant source before relying on these notes.
   nothing written). Upgrade order is delivery first, broad `--update` second, Codex
   separately (INSTALL.md). Recovery proves the bytes against HEAD and never edits or
   deletes the manifest.
+- Alternate Claude profile homes: `scripts/install-profile.py --claude-home ABSOLUTE
+  --dry-run|--apply|--check` writes committed skills, agents, commands, rules and lib into a
+  real owned home with its own `.sdlc-profile/manifest.json` (no settings, hooks or logins).
+  A home with a delivery manifest is brought current with `install-delivery.py` dry-run,
+  update and `--check` first, and the two manifests never overlap. No profile discovery, and
+  each profile is updated explicitly. The default broad install stays separate. Canonical
+  steps in INSTALL.md *Alternate Claude profile homes*.
+- `./framework update sync` previews and `sync --yes` applies an existing install update
+  (private temporary plan, then the ordinary guarded apply, same `--home`, `--source`,
+  `--edition`). Never automatic after `git pull --ff-only`. Plan and apply stay documented.
+  Canonical detail in `docs/FRAMEWORK-CONTROL.md`.
 - The broad Claude `install.sh` owns by basename. It replaces same-name personal files,
   takes no backup, and replaces `.permissions`, `.attribution`, `.statusLine` and framework
   hook bindings on drift. `.env` is add-only and `CLAUDE.md` is seed-only.
@@ -149,6 +160,24 @@ AGENTS.md and relevant source before relying on these notes.
   digests (no Git SHA field). Provider runs are opt-in, never automatic in CI or the
   ordinary gate (offline fake-adapter tests run in CI); process separation is not an OS sandbox; raw results
   stay private; a pilot is not efficacy proof. Inventory counts are unchanged.
+  Support and verification grading reports deterministic unknowns and flags free prose
+  content as unassessed without changing verdicts (cross-domain examples are test-only).
+- `verified-handoff/scripts/evidence.py` v1 keeps a symlink alias (including a virtual
+  environment interpreter) and resolves relative PATH entries in the command cwd. No v1
+  schema change.
+- `delivery/scripts/outcome.py check FILE` with `delivery/references/outcome.md` checks a
+  substantial mission outcome before claims (criteria, counterexamples, anchored evidence
+  and independent assessment each, explicit warning disposition, capability observation,
+  no guessed percentages). Structure only, not semantic truth. Simple read-only questions
+  stay direct.
+- Opt-in `delivery/scripts/worker_pool.py` (both editions, guide
+  `delivery/references/worker-pool.md`): offline directory discovery, sign-in probe per owner
+  allowlist, dependency and load balancing that plans a first wave. No executor or usage
+  guarantee, and accounts are never enumerated at startup or install. Controller interfaces
+  are unchanged. Editing delivery resources the controller digests needs explicit
+  `reconcile`.
+- STOP tests accept a real supervised child that exited before ownership was observed only
+  with final stopped-by-file evidence. Test-only, no runtime change.
 - `deep-read` and `investigate` (and their shadowing `codex/overrides/` bodies, so both
   editions) carry a shared evidence-reporting convention: label findings observed (source
   inspection vs an actual runtime capture — a source read is not proof the runtime path

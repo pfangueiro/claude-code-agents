@@ -36,13 +36,20 @@ mode. `--strict` treats warnings as failures only within this requested gate.
    execution; never relabel an unavailable required check to make the gate green.
    Include argv, input identity, receipt/log location, actual counts where available,
    and environmental limitations. A skipped required check remains incomplete.
+   Give every warning a disposition (fixed, accepted with reason, out of scope or
+   unresolved) before closure; with `--strict` a warning is a failure. Every
+   percentage states its denominator. A check that only finds the container (a file
+   exists or parses) does not show the content is right.
 6. Overall **FAIL** when an applicable check actually fails; otherwise **INCOMPLETE**
    when required evidence is absent, unavailable, interrupted or unverified;
    otherwise **PASS** only for the declared completed scope. Unknown requirements
    also make the gate INCOMPLETE. Verify the required receipt manifest before PASS.
-   Report failure and missing evidence together when both exist. No successful
-   metric can cancel a blocking failure. PASS does not authorize a commit, review,
-   merge or deployment and does not certify untested behavior.
+   Report failure and missing evidence together when both exist. An actual FAIL is
+   never downgraded to INCOMPLETE. No successful metric can cancel a blocking failure.
+   PASS does not authorize a commit, review, merge or deployment and does not certify
+   untested behavior. Gate PASS is one input to a full completion claim. Substantial
+   work in any domain also needs its completion record to pass the delivery skill's
+   `scripts/outcome.py check FILE` (`references/acceptance-by-task.md`).
 7. After explicit fixes, inspect the diff for scope drift and rerun affected checks
    against the new input. Prior receipts do not cover changed bytes. Preserve earlier
    failures; report repaired and as-found outcomes separately.

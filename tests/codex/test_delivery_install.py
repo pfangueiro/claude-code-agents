@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -328,6 +329,125 @@ class DeliveryInstall(unittest.TestCase):
             with self.subTest(rel=rel), self.assertRaises(installer.InstallError):
                 self.install(uninstall=True)
             self.assertEqual(snapshot(self.home), before)
+
+    MODES = ({}, {'dry_run': True}, {'check': True}, {'uninstall': True})
+
+    def test_target_not_owned_by_current_user_is_refused_before_reads_or_writes(self):
+        before = self.personalize()
+        with patch.object(installer.os, 'getuid', return_value=os.getuid() + 1), \
+                patch.object(installer, 'load_manifest', side_effect=AssertionError('target read')):
+            for options in self.MODES:
+                with self.subTest(options=options), \
+                        self.assertRaisesRegex(installer.InstallError, 'not owned by the current user'):
+                    self.install(**options)
+            with self.assertRaisesRegex(installer.InstallError, 'not owned by the current user'):
+                installer.plan(self.home, self.source, uninstall=False, baseline=None)
+        self.assertEqual(snapshot(self.home), before)
+        self.install()
+        (self.home / installer.PROFILE_STATE_DIR).mkdir()
+        (self.home / installer.PROFILE_MANIFEST).write_text(json.dumps({'version': 1, 'files': {}, 'dirs': []}))
+        self.install(check=True)
+        installed = snapshot(self.home)
+        real_lstat = os.lstat
+        for state in (installer.STATE_DIR, installer.MANIFEST, installer.PROFILE_STATE_DIR,
+                      installer.PROFILE_MANIFEST):
+            foreign = str(self.home / state)
+
+            def foreign_owner(path, *args, **kwargs):
+                result = real_lstat(path, *args, **kwargs)
+                if os.fspath(path) == foreign:
+                    values = list(result)
+                    values[stat.ST_UID] = os.getuid() + 1
+                    return os.stat_result(values)
+                return result
+            with self.subTest(state=state), patch.object(installer.os, 'lstat', foreign_owner):
+                for options in self.MODES:
+                    with self.assertRaisesRegex(installer.InstallError, f'not owned by the current user.*{state}'):
+                        self.install(**options)
+            self.assertEqual(snapshot(self.home), installed)
+
+    def profile_manifest(self, files, dirs=()):
+        return json.dumps({'version': 1, 'source_sha': self.head, 'consumed_source_dirty': False,
+                           'files': {rel: hashlib.sha256(data).hexdigest() for rel, data in files.items()},
+                           'dirs': list(dirs)}, indent=2, sort_keys=True) + '\n'
+
+    def test_profile_claims_are_never_adopted_or_overwritten(self):
+        # A profile-first home holds the baseline bytes under profile ownership.
+        self.write(self.home, {'commands/commit-pr.md': OLD_COMMAND})
+        self.personalize()
+        state = self.home / installer.PROFILE_STATE_DIR
+        state.mkdir()
+        manifest = state / 'manifest.json'
+        for claims, dirs in (({'commands/commit-pr.md': OLD_COMMAND}, ()),
+                             ({'Commands/Commit-PR.md': OLD_COMMAND}, ()),
+                             ({'skills/personal/SKILL.md': b'personal skill'}, ('skills/delivery',)),
+                             # Case-insensitive filesystems map these onto the same delivery targets.
+                             ({}, ('skills/Delivery',)),
+                             ({}, ('Skills/DELIVERY/references',)),
+                             ({}, ('Rules/Delivery.md',)),
+                             ({'skills/Delivery': b'file where a directory belongs'}, ()),
+                             ({'SKILLS/delivery/extra.md': b'child of a delivery skill'}, ()),
+                             ({'skills/repo-context/SKILL.md'.upper(): b'x'}, ())):
+            manifest.write_text(self.profile_manifest(claims, dirs))
+            before = snapshot(self.home)
+            for options in ({'baseline': self.baseline}, {'baseline': self.baseline, 'check': True},
+                            {'baseline': self.baseline, 'dry_run': True}, {}):
+                with self.subTest(claims=claims, dirs=dirs, options=options), \
+                        self.assertRaisesRegex(installer.InstallError, 'profile and delivery manifests overlap'):
+                    self.install(**options)
+            self.assertEqual(snapshot(self.home), before)
+        valid = self.profile_manifest({'commands/commit-pr.md': OLD_COMMAND})
+        malformed = {'unreadable profile manifest': '{', 'invalid profile manifest': '[]',
+                     'duplicate key in profile manifest': valid.replace('"version": 1', '"version": 1, "version": 1'),
+                     'invalid profile manifest entry': valid.replace(hashlib.sha256(OLD_COMMAND).hexdigest(), 'x'),
+                     "invalid profile manifest entry: 'commands/commit-pr.md'": valid.replace(
+                         f'"{hashlib.sha256(OLD_COMMAND).hexdigest()}"', 'null'),
+                     'invalid profile manifest; not overwriting': valid.replace('"version": 1', '"version": true'),
+                     "invalid profile manifest entry: 'skills/x/\\.\\./": json.dumps(
+                         {'version': 1, 'files': {'skills/x/../delivery/SKILL.md': '0' * 64}, 'dirs': []})}
+        for message, text in malformed.items():
+            manifest.write_text(text)
+            before = snapshot(self.home)
+            for options in ({'baseline': self.baseline}, {'check': True}, {'dry_run': True}, {'uninstall': True}):
+                with self.subTest(message=message, options=options), \
+                        self.assertRaisesRegex(installer.InstallError, message):
+                    self.install(**options)
+            self.assertEqual(snapshot(self.home), before)
+        manifest.unlink()
+        outside = self.tmp / 'outside-manifest.json'
+        outside.write_text(valid.replace('commands/commit-pr.md', 'rules/personal.md'))
+        for prepare, message in ((lambda: None, 'profile marker without a profile manifest'),
+                                 (lambda: manifest.symlink_to(outside), 'symlink')):
+            prepare()
+            before = snapshot(self.home)
+            with self.subTest(message=message), self.assertRaisesRegex(installer.InstallError, message):
+                self.install(baseline=self.baseline)
+            self.assertEqual(snapshot(self.home), before)
+        self.assertEqual((self.home / 'commands/commit-pr.md').read_bytes(), OLD_COMMAND)
+
+    def test_complementary_profile_is_preserved_and_later_claims_block_updates(self):
+        self.personalize()
+        (self.home / installer.PROFILE_STATE_DIR).mkdir()
+        profile_files = {'skills/personal/SKILL.md': b'personal skill', 'rules/personal.md': b'personal rule'}
+        manifest = self.home / installer.PROFILE_MANIFEST
+        # Shared top-level directories are complementary in any case form, as are similar names.
+        manifest.write_text(self.profile_manifest(profile_files, (
+            'skills', 'Skills', 'RULES', 'commands', 'skills/personal', 'skills/delivery-notes', 'rules/delivery')))
+        self.install()
+        self.install(check=True)
+        for rel, data in profile_files.items():
+            self.assertEqual((self.home / rel).read_bytes(), data)
+        # A new delivery resource that no profile claims is still installed.
+        self.write(self.source, {'.claude/skills/delivery/references/new.md': b'new resource\n'})
+        self.commit('new delivery resource')
+        self.assertIn('skills/delivery/references/new.md', self.install())
+        manifest.write_text(self.profile_manifest(dict(profile_files, **{'rules/delivery.md': b'x'})))
+        before = snapshot(self.home)
+        for options in self.MODES:
+            with self.subTest(options=options), \
+                    self.assertRaisesRegex(installer.InstallError, 'overlap.*rules/delivery.md'):
+                self.install(**options)
+        self.assertEqual(snapshot(self.home), before)
 
     def committed(self, rel):
         return subprocess.run(['git', '-C', str(self.source), 'show', f'HEAD:.claude/{rel}'],

@@ -33,6 +33,25 @@ These rules guide verification within your authorized scope — expected practic
 - State the basis of every quantitative claim: what was run, how many times, against what baseline. "Faster" without a before/after is an opinion.
 - Don't claim more precision than the method supports — round to what the measurement can actually resolve.
 
+## Outcome evidence in every domain
+
+- These apply before any full completion claim for substantial work in any domain (code,
+  creative, research, operations). The canonical detail is the delivery skill's
+  `references/acceptance-by-task.md` (*Missions beyond code*). Simple lookups and
+  read-only questions stay light.
+- Check the content, not merely the container. A file that exists or parses is not the
+  outcome; open, read, play or render it.
+- For subjective or large output, check a representative slice and say which slice.
+- Record an independent verdict before reading the producer's claims.
+- Unknown requirements and human taste stay unknown until resolved, never reported as met.
+- Every warning gets a disposition before closure (fixed, accepted with reason, out of
+  scope or unresolved).
+- Every percentage states its denominator.
+- An actual FAIL stays FAIL and is never downgraded to INCOMPLETE. INCOMPLETE is for
+  evidence that is missing.
+- A substantial outcome is claimed in full only after its completion record passes the
+  delivery skill's `scripts/outcome.py check FILE`.
+
 ## Required scope and evidence gaps
 
 - Predeclare required checks against the actual task and project policy. Use the

@@ -129,6 +129,16 @@ input, and the new head needs current evidence and a verdict covering its delta
   Codex review of the integrated candidate. Worktrees are removed only by an explicit
   `cleanup-workspaces` under STOP. No skill, command or agent count changes. See
   [docs/PERSISTENT-DELIVERY.md](docs/PERSISTENT-DELIVERY.md).
+- **Outcome check before claims.** For a substantial mission, `delivery/scripts/outcome.py
+  check FILE` checks that the written outcome names its criteria, counterexamples, anchored
+  evidence and an independent assessment for each, a disposition for every warning, and the
+  capabilities actually observed, with no guessed percentages. It checks structure, not
+  whether the claims are true. Simple read-only questions are answered directly. Details
+  in `delivery/references/outcome.md`.
+- **Optional worker pool planning.** `delivery/scripts/worker_pool.py` finds profile
+  directories offline, probes sign-in only for an owner allowlist, and plans a first wave
+  by dependency and load. It executes nothing and guarantees no usage. Owners opt in
+  explicitly, and nothing enumerates accounts at startup. See [profile discovery and load balancing](.claude/skills/delivery/references/worker-pool.md).
 - **Optional references.** `delivery` ships task-specific acceptance guidance and
   optional repository-measurement limits; `verified-handoff` ships an opt-in
   agent-guidance evaluation that compares baseline and candidate instruction files on a
@@ -381,7 +391,11 @@ then compares them with this checkout. `./framework settings` shows optional ext
 to change each one and saves display preferences only when you pass a settings option.
 `./framework update` runs the safe updater for an existing installation (a read-only plan,
 then an explicit apply with a verified backup; it never pulls source or rewrites your
-settings). You can simply ask the agent to "update the installed framework and preserve my
+settings). After `git pull --ff-only` and a review of the new commit,
+`./framework update sync` previews and `./framework update sync --yes` applies through the
+same guarded steps. Nothing runs it automatically after a pull. Alternate Claude profile
+homes use `scripts/install-profile.py`, one explicit update per profile
+([INSTALL.md](INSTALL.md#alternate-claude-profile-homes)). You can simply ask the agent to "update the installed framework and preserve my
 settings". Fresh installs still use `./install.sh` and `./install-codex.sh`. It is not
 installed on your PATH: from other folders run the installed helper
 `python3 ~/.claude/lib/framework_settings.py` (or `python3 ~/.codex/framework/settings.py`).

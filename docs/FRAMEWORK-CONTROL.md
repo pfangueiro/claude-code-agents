@@ -17,6 +17,8 @@ changes models, approval or sandbox policy, hook trust, accounts or native confi
 ./framework settings --acknowledge claude.analytics
 ./framework settings --review       # guided; interactive terminal only
 ./framework update --help           # the safe updater's own commands and options
+./framework update sync             # preview an update to this checkout's commit
+./framework update sync --yes       # apply that update after you reviewed the preview
 ```
 
 From any other folder, run the installed helper. It offers `status` and `settings` only; it
@@ -151,6 +153,27 @@ checkout to it as a separate step (the updater never pulls), then plan and apply
 nothing from private configuration, caches, accounts or controller state into it or to
 another machine.
 
+**Short path after a pull: `sync`.** Once the checkout is at a reviewed, trusted commit,
+two commands replace the manual plan and apply steps below:
+
+```bash
+./framework update sync          # preview only, changes nothing in your installation
+./framework update sync --yes    # recompute and apply the current plan
+```
+
+Without `--yes`, `sync` shows the plan and writes nothing to your installation. With
+`--yes` it writes the plan to a new private temporary location and then runs the ordinary
+guarded `apply` on it, with the same checks, backup, operation log and refusals described
+below. It accepts the same `--home`, `--source` and `--edition` options as `plan`. Each invocation creates a new plan. To bind an approval to an earlier preview, keep the
+plan file and use `apply --plan`. A pull never runs the updater. Review
+the preview before adding `--yes`. The explicit `plan` and `apply --plan` steps stay
+available when you want to keep the plan file or review it at leisure.
+
+Alternate Claude profiles installed with `scripts/install-profile.py` are not part of a
+sync. Update each one explicitly as described in
+[INSTALL.md](../INSTALL.md#alternate-claude-profile-homes). The updater never searches for
+other profiles.
+
 **2. Plan (read-only).**
 
 ```bash
@@ -239,7 +262,10 @@ dangerous manual alternative; use it only through the procedure in INSTALL.md.
   only existing user-global installs in `<home>/.claude` and `<home>/.codex` (your home, or
   `--home PATH`): Codex project installs and a custom `CODEX_HOME` are refused, and a
   `CLAUDE_CONFIG_DIR` naming another folder is reported and never updated. Check the target
-  the plan names before applying.
+  the plan names before applying. Alternate Claude profile homes are updated only by their
+  own explicit `scripts/install-profile.py` run, one profile at a time.
+- `sync --yes` is a convenience, not a new trust decision. It applies whatever the
+  checked-out commit contains, so confirm that commit was reviewed and its CI passed first.
 - Updating does not check that hooks are trusted, that you are signed in, that models run
   or that MCP servers connect. No speedup, quality gain or runtime parity is claimed.
 - Locks and freshness checks are cooperative. They do not stop another program you run

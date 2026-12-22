@@ -71,6 +71,9 @@ hash-owned planner, keeps your recorded hook choice and your text outside the ma
 `AGENTS.md` block, refuses a manifest whose hook choice contradicts its file list, backs up
 affected files and never runs the Claude installer, pulls source or grants hook trust.
 Project installs and a custom `CODEX_HOME` are refused; use `./install-codex.sh` there.
+After pulling and reviewing a commit, `./framework update sync --edition codex` previews
+and adding `--yes` applies through the same guarded apply. It never runs by itself after a
+pull ([details](../docs/FRAMEWORK-CONTROL.md#update-an-existing-installation)).
 
 Files with foreign ownership, user modifications, ambiguous instruction markers or
 symlink destinations cause a nonzero failure before target file writes. Updates and
@@ -121,6 +124,11 @@ evidence is INCOMPLETE rather than PASS. `$sdlc-delivery` also ships
 candidate instruction comparison through a local adapter you supply, including a read-only
 verification case that grades proposed reuse/run/blocked decisions; provider runs are
 opt-in and never automatic in ordinary delivery or CI, and it is not an OS sandbox).
+`$sdlc-delivery` also ships `scripts/outcome.py check FILE` with `references/outcome.md`
+(a structural check of a substantial mission outcome before claims, not proof that it is
+true) and the opt-in `scripts/worker_pool.py` with `references/worker-pool.md` (offline
+profile directory discovery, sign-in probes only for an owner allowlist, a first-wave plan
+by dependency and load, no executor and no usage guarantee, no account listing at startup).
 These are workflow procedures: loading one runs nothing, and no watcher, daemon,
 auto-merge, scheduler or hook trust is added. Project instructions supply the base
 branch, required checks and release policy.

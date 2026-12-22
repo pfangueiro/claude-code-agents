@@ -1108,5 +1108,120 @@ class ManifestBoundaryTests(Sandbox):
                          (2, {'outcome': 'manifest-invalid', 'reason': 'manifest-unreadable', 'checkIndex': None}))
 
 
+SELF_NAMING_SCRIPT = '#!/bin/sh\nprintf "%s\\n" "$0"\n'
+
+
+class ExecutableLaunchTests(Sandbox):
+    """The child is launched by the path the caller named, resolved from the command cwd,
+    while the receipt records the canonical executable and its hash. A shebang script
+    prints the exact path the kernel executed as $0, which identifies the launch path."""
+
+    def setUp(self):
+        super().setUp()
+        self.tree = self.tmp / 'tree'
+        (self.tree / 'bin').mkdir(parents=True)
+        self.real = self.write_tool(self.tree / 'bin' / 'evidence-real-tool', SELF_NAMING_SCRIPT)
+        self.alias = self.tree / 'bin' / 'evidence-alias-tool'
+        self.alias.symlink_to('evidence-real-tool')
+        # The recorder's own working directory holds decoys that must never be launched.
+        self.elsewhere = self.tmp / 'elsewhere'
+        (self.elsewhere / 'bin').mkdir(parents=True)
+        for name in ('evidence-alias-tool', 'evidence-decoy-only'):
+            self.write_tool(self.elsewhere / 'bin' / name, '#!/bin/sh\necho DECOY\n')
+
+    @staticmethod
+    def write_tool(path: Path, body: str) -> Path:
+        path.write_text(body)
+        path.chmod(0o755)
+        return path
+
+    def record(self, label: str, command: list[str], *, path_prefix: str | None = None):
+        env = dict(self.env)
+        if path_prefix is not None:
+            env['PATH'] = path_prefix + os.pathsep + env['PATH']
+        out = self.evidence_root / label
+        args = [sys.executable, str(EVIDENCE), 'run', '--cwd', str(self.tree), '--out-dir', str(out),
+                '--label', label, '--source-only', 'launch fixture', '--', *command]
+        proc = subprocess.run(args, env=env, cwd=self.elsewhere, capture_output=True, text=True,
+                              timeout=120)
+        receipt = json.loads((out / 'result.json').read_text())
+        stdout = (out / 'stdout.log').read_text() if (out / 'stdout.log').exists() else None
+        return proc.returncode, receipt, stdout
+
+    def assert_launched(self, receipt: dict, stdout: str, launched: Path, named: str):
+        self.assertEqual(receipt['gate'], {'outcome': 'pass', 'reasons': []})
+        self.assertEqual(stdout, f'{launched}\n')
+        self.assertEqual(receipt['command']['executable'], named)
+        self.assertEqual(receipt['command']['resolvedExecutable'], str(self.real.resolve()))
+        self.assertEqual(receipt['command']['executableSha256'],
+                         hashlib.sha256(self.real.read_bytes()).hexdigest())
+
+    def test_regular_executable_launch_is_unchanged(self):
+        # Negative control: without an alias the launch path and canonical path coincide.
+        code, receipt, stdout = self.record('regular', [str(self.real)])
+        self.assertEqual(code, 0, receipt)
+        self.assert_launched(receipt, stdout, self.real, str(self.real))
+
+    def test_symlink_alias_is_launched_by_its_own_path(self):
+        code, receipt, stdout = self.record('alias', [str(self.alias)])
+        self.assertEqual(code, 0, receipt)
+        self.assert_launched(receipt, stdout, self.alias, str(self.alias))
+
+    def test_relative_executable_name_is_taken_from_the_command_cwd(self):
+        code, receipt, stdout = self.record('relative', ['bin/evidence-alias-tool'])
+        self.assertEqual(code, 0, receipt)
+        self.assert_launched(receipt, stdout, self.alias, 'bin/evidence-alias-tool')
+
+    def test_relative_path_entries_are_searched_from_the_command_cwd(self):
+        for label, prefix, launched in (('path-relative', 'bin', self.alias),
+                                        ('path-empty', '', self.tree / 'evidence-alias-tool')):
+            with self.subTest(entry=prefix):
+                if launched.parent == self.tree:
+                    launched.symlink_to('bin/evidence-real-tool')
+                code, receipt, stdout = self.record(label, ['evidence-alias-tool'], path_prefix=prefix)
+                self.assertEqual(code, 0, receipt)
+                self.assert_launched(receipt, stdout, launched, 'evidence-alias-tool')
+        # Negative control: a tool reachable only from the recorder's own cwd is not found.
+        code, receipt, stdout = self.record('decoy', ['evidence-decoy-only'], path_prefix='bin')
+        self.assertEqual(code, 3)
+        self.assertEqual(receipt['gate'], {'outcome': 'refused', 'reasons': ['executable-not-found']})
+        self.assertIsNone(stdout)
+
+    def test_supervisor_receives_the_absolute_unresolved_launch_path(self):
+        module, seen = load_evidence_module(), []
+
+        def supervisor(argv, executable, cwd, out_dir, timeout):
+            seen.append((list(argv), executable, cwd))
+            for name in module.LOG_NAMES:
+                (out_dir / name).write_bytes(b'')
+            return {'launched': True, 'pid': 1, 'timedOut': False, 'exitCode': 0, 'signal': None,
+                    'descendantsObservedAfterExit': False, 'descendantsOutlivedDeadline': False,
+                    'groupEmptyAtReceipt': True, 'signalsSent': []}
+
+        args = module.argparse.Namespace(
+            label='seam', source_only='launch fixture', timeout=30.0, expected_sha=None,
+            cwd=str(self.tree), out_dir=str(self.evidence_root / 'seam'),
+            command=['--', 'bin/evidence-alias-tool', '-x'])
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(module.run_check(args, supervisor=supervisor), module.EXIT_PASS)
+        self.assertEqual(seen, [(['bin/evidence-alias-tool', '-x'], self.alias, self.tree)])
+        receipt = json.loads((self.evidence_root / 'seam' / 'result.json').read_text())
+        self.assertEqual(receipt['command']['resolvedExecutable'], str(self.real.resolve()))
+
+    def test_virtualenv_interpreter_keeps_its_environment(self):
+        venv = self.tmp / 'venv'
+        made = subprocess.run([sys.executable, '-m', 'venv', '--without-pip', '--symlinks', str(venv)],
+                              capture_output=True, timeout=120)
+        if made.returncode != 0:
+            self.skipTest('venv module unavailable')
+        python = venv / 'bin' / 'python'
+        code, receipt, stdout = self.record(
+            'venv', [str(python), '-c', 'import sys; print(sys.prefix)'])
+        self.assertEqual(code, 0, receipt)
+        self.assertEqual(os.path.realpath(stdout.strip()), str(venv))
+        self.assertEqual(receipt['command']['resolvedExecutable'], str(python.resolve()))
+        self.assertNotEqual(receipt['command']['resolvedExecutable'], str(python))
+
+
 if __name__ == '__main__':
     unittest.main()
