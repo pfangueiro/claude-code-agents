@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -40,6 +41,11 @@ PERSONAL = {'settings.json': b'{"model": "personal"}\n', 'CLAUDE.md': b'Personal
 def snapshot(root):
     return {p.relative_to(root).as_posix(): (p.read_bytes() if p.is_file() else None)
             for p in sorted(root.rglob('*')) if not p.is_symlink()}
+
+
+def file_modes(root):
+    return {p.relative_to(root).as_posix(): stat.S_IMODE(p.lstat().st_mode)
+            for p in sorted(root.rglob('*')) if p.is_file() and not p.is_symlink()}
 
 
 class Fixture(unittest.TestCase):
@@ -185,11 +191,11 @@ class ProfileInstall(Fixture):
         real_write = profile.delivery.atomic_write
         calls = []
 
-        def fail_third(path, data):
+        def fail_third(path, data, mode=None):
             calls.append(path)
             if len(calls) == 3:
                 raise OSError('simulated disk failure')
-            real_write(path, data)
+            real_write(path, data, mode=mode)
 
         before = snapshot(self.home)
         with patch.object(profile.delivery, 'atomic_write', fail_third):
@@ -230,9 +236,9 @@ class ProfileInstall(Fixture):
         real_write = profile.delivery.atomic_write
         order = []
 
-        def record(path, data):
+        def record(path, data, mode=None):
             order.append(path.relative_to(self.home).as_posix())
-            real_write(path, data)
+            real_write(path, data, mode=mode)
 
         with patch.object(profile.delivery, 'atomic_write', record):
             self.run_mode('apply')
@@ -270,6 +276,129 @@ class ProfileInstall(Fixture):
         self.assertEqual(self.run_mode('check')[0], [])
 
 
+TOOL = 'skills/alpha/scripts/run.py'
+
+
+class ProfileModesAndOwner(Fixture):
+    """Tracked 100755 entries get owner-only execute, read from the commit, never the working tree."""
+
+    def setUp(self):
+        super().setUp()
+        self.git('config', 'core.fileMode', 'false')
+        self.write(self.source, {f'.claude/{TOOL}': b'#!/usr/bin/env python3\nprint("run")\n'})
+        self.git('add', '-A')
+        self.git('update-index', '--chmod=+x', f'.claude/{TOOL}')
+        self.v1 = self.commit('executable tool')
+        # A working-tree execute bit on a tracked 100644 file must not leak into the install.
+        (self.source / '.claude/lib/util.py').chmod(0o755)
+        self.assertEqual((self.source / f'.claude/{TOOL}').stat().st_mode & 0o111, 0)
+
+    def test_tracked_executables_get_owner_only_execute_and_nothing_broader(self):
+        self.run_mode('apply')
+        modes = file_modes(self.home)
+        self.assertEqual(modes[TOOL], 0o700)
+        self.assertEqual(modes['lib/util.py'], 0o600)
+        for rel in json.loads((self.home / profile.MANIFEST).read_text())['files']:
+            self.assertEqual(modes[rel] & 0o077, 0, rel)
+        for rel, data in PERSONAL.items():
+            self.assertEqual((self.home / rel).read_bytes(), data)
+        self.assertEqual(self.run_mode('check')[0], [])
+
+    def test_check_detects_mode_drift_and_same_file_upgrade_repairs_only_the_mode(self):
+        self.run_mode('apply')
+        manifest = (self.home / profile.MANIFEST).read_bytes()
+        tool_bytes = (self.home / TOOL).read_bytes()
+        (self.home / TOOL).chmod(0o600)  # an install written before modes were honoured
+        with self.assertRaisesRegex(profile.Incomplete, f'profile drift: {TOOL}$'):
+            self.run_mode('check')
+        self.assertEqual(self.run_mode('dry_run')[0], [TOOL])
+        self.assertEqual(self.run_mode('apply')[0], [TOOL])
+        self.assertEqual(file_modes(self.home)[TOOL], 0o700)
+        self.assertEqual((self.home / TOOL).read_bytes(), tool_bytes)
+        self.assertEqual((self.home / profile.MANIFEST).read_bytes(), manifest)
+        self.assertEqual(self.run_mode('check')[0], [])
+        (self.home / 'lib/util.py').chmod(0o700)
+        with self.assertRaisesRegex(profile.Incomplete, 'profile drift: lib/util.py$'):
+            self.run_mode('check')
+        self.run_mode('apply')
+        self.assertEqual(file_modes(self.home)['lib/util.py'], 0o600)
+        self.git('update-index', '--chmod=-x', f'.claude/{TOOL}')
+        self.commit('tool no longer executable')
+        with self.assertRaisesRegex(profile.Incomplete, f'profile drift: {profile.MANIFEST}, {TOOL}$'):
+            self.run_mode('check')
+        self.run_mode('apply')
+        self.assertEqual(file_modes(self.home)[TOOL], 0o600)
+        self.assertEqual(self.run_mode('check')[0], [])
+
+    def test_caught_failure_restores_previous_modes(self):
+        self.run_mode('apply')
+        installed, modes = snapshot(self.home), file_modes(self.home)
+        real_write = profile.delivery.atomic_write
+
+        def fail_on_manifest(path, data, mode=None):
+            if path.name == 'manifest.json':
+                raise OSError('simulated disk failure')
+            real_write(path, data, mode=mode)
+
+        self.write(self.source, {f'.claude/{TOOL}': b'#!/usr/bin/env python3\nprint("v2")\n',
+                                 '.claude/rules/rule.md': b'rule v2\n'})
+        self.commit('v2')
+        with patch.object(profile.delivery, 'atomic_write', fail_on_manifest):
+            with self.assertRaisesRegex(OSError, 'simulated'):
+                self.run_mode('apply')
+        self.assertEqual((snapshot(self.home), file_modes(self.home)), (installed, modes))
+        self.run_mode('apply')
+        upgraded = snapshot(self.home)
+        (self.home / TOOL).chmod(0o600)
+
+        def replace_then_fail(path, data, mode=None):
+            real_write(path, data, mode=mode)
+            if path.name == 'run.py' and mode == 0o700:
+                raise OSError('simulated failure after replace')
+
+        with patch.object(profile.delivery, 'atomic_write', replace_then_fail):
+            with self.assertRaisesRegex(OSError, 'after replace'):
+                self.run_mode('apply')
+        self.assertEqual(snapshot(self.home), upgraded)
+        self.assertEqual(file_modes(self.home)[TOOL], 0o600)
+        self.assertFalse((self.home / profile.delivery.LOCK).exists())
+
+    def test_home_or_state_owned_by_another_user_is_refused_before_writes(self):
+        before = snapshot(self.home)
+        with patch.object(profile.os, 'getuid', return_value=os.getuid() + 1):
+            for mode in ('check', 'dry_run', 'apply'):
+                with self.assertRaisesRegex(profile.InstallError, 'not owned by the current user'):
+                    self.run_mode(mode)
+        self.assertEqual(snapshot(self.home), before)
+        self.run_mode('apply')
+        real_lstat = os.lstat
+        state = str(self.home / profile.STATE_DIR)
+
+        def foreign_state(path, *args, **kwargs):
+            result = real_lstat(path, *args, **kwargs)
+            if os.fspath(path) == state:
+                values = list(result)
+                values[stat.ST_UID] = os.getuid() + 1
+                return os.stat_result(values)
+            return result
+
+        installed = snapshot(self.home)
+        with patch.object(profile.os, 'lstat', foreign_state):
+            with self.assertRaisesRegex(profile.InstallError, 'not owned by the current user.*sdlc-profile'):
+                self.run_mode('apply')
+        self.assertEqual(snapshot(self.home), installed)
+
+    def test_shared_transaction_refuses_arbitrary_modes_and_keeps_its_default(self):
+        writes, expected = {'rules/new.md': b'x\n'}, {'rules/new.md': None}
+        for modes in ({'rules/new.md': 0o755}, {'rules/new.md': 0o4700}, {'rules/other.md': 0o700}):
+            with self.subTest(modes=modes):
+                with self.assertRaisesRegex(profile.InstallError, 'refusing file mode'):
+                    profile.delivery.transaction(self.home, writes, expected, [], modes=modes)
+                self.assertFalse((self.home / 'rules/new.md').exists())
+        profile.delivery.transaction(self.home, writes, expected, [])
+        self.assertEqual(file_modes(self.home)['rules/new.md'], 0o600)
+
+
 DELIVERY_SOURCE = {
     '.claude/skills/delivery/SKILL.md': b'---\nname: delivery\n---\n',
     '.claude/skills/delivery/scripts/tool.py': b'print("tool")\n',
@@ -287,7 +416,11 @@ class ProfileBesideDelivery(Fixture):
     def setUp(self):
         super().setUp()
         self.write(self.source, DELIVERY_SOURCE)
+        (self.source / '.claude/skills/delivery/scripts/tool.py').chmod(0o755)
+        self.git('add', '-A')
+        self.git('update-index', '--chmod=+x', '.claude/skills/delivery/scripts/tool.py')
         self.v1 = self.commit('delivery')
+        self.assertIn('100755', self.git('ls-tree', 'HEAD', '.claude/skills/delivery/scripts/tool.py'))
         profile.delivery.run(self.home, self.source)
 
     def delivery_bytes(self):
@@ -295,9 +428,13 @@ class ProfileBesideDelivery(Fixture):
 
     def test_clean_delivery_paths_are_verified_and_excluded(self):
         delivery_before = self.delivery_bytes()
+        modes_before = {rel: mode for rel, mode in file_modes(self.home).items() if rel in DELIVERY_PATHS}
         changes = self.run_mode('apply')[0]
         self.assertFalse(set(DELIVERY_PATHS) & set(changes))
         self.assertEqual(self.delivery_bytes(), delivery_before)
+        # The tracked-executable delivery helper keeps the delivery installer's mode; it is run via python3.
+        self.assertEqual({rel: mode for rel, mode in file_modes(self.home).items() if rel in DELIVERY_PATHS},
+                         modes_before)
         manifest = json.loads((self.home / profile.MANIFEST).read_text())
         self.assertFalse(set(DELIVERY_PATHS) & set(manifest['files']))
         self.assertFalse([rel for rel in manifest['dirs'] if rel.startswith('skills/delivery')])
@@ -321,10 +458,10 @@ class ProfileBesideDelivery(Fixture):
         self.assertEqual(snapshot(self.home), before)
 
     def test_delivery_changed_under_the_shared_lock_is_refused(self):
-        writes, expected, prune, _, _ = profile.plan(self.home, self.source)
+        writes, expected, prune, _, _, modes = profile.plan(self.home, self.source)
         (self.home / 'skills/delivery/SKILL.md').write_bytes(b'changed concurrently\n')
         with self.assertRaisesRegex(profile.InstallError, 'concurrent modification: skills/delivery/SKILL.md'):
-            profile.delivery.transaction(self.home, writes, expected, prune)
+            profile.delivery.transaction(self.home, writes, expected, prune, modes=modes)
         self.assertFalse((self.home / profile.MANIFEST).exists())
         (self.home / 'skills/delivery/SKILL.md').write_bytes(DELIVERY_SOURCE['.claude/skills/delivery/SKILL.md'])
         (self.home / profile.delivery.LOCK).write_bytes(b'')

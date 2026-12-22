@@ -20,9 +20,13 @@ first with install-delivery.py --claude-home. Ownership is never converted or de
 
 Settings, hooks, credentials, CLAUDE.md and accounts are never read or written. Safe Git
 reading, path checks, the shared delivery lock, atomic writes and rollback are reused from
-install-delivery.py, and the profile manifest is written last. Passing --check proves only
-that the managed files on disk match this commit. It does not prove that a session has loaded
-them, so the runtime skill inventory stays a separate check. Python 3.11+.
+install-delivery.py, and the profile manifest is written last. The home and any profile state
+must be owned by the current user. Files committed as 100755 are installed 0700 and all other
+managed files 0600, taken from the commit tree and never from working-tree modes, and a caught
+rollback restores previous modes. Delivery-owned files keep the delivery installer's modes, as
+their commands are run with python3. Passing --check proves only that the managed files on
+disk match this commit, including the owner execute bit. It does not prove that a session has
+loaded them, so the runtime skill inventory stays a separate check. Python 3.11+.
 
 Example:
   python3 -B scripts/install-profile.py --claude-home /abs/path/to/alt-home --dry-run
@@ -37,6 +41,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import sys
 
 _spec = importlib.util.spec_from_file_location('sdlc_profile_delivery', Path(__file__).with_name('install-delivery.py'))
@@ -96,7 +101,14 @@ def source_deviations(source: Path, files: dict[str, bytes]) -> list[str]:
     return deviations
 
 
-def read_source(source: Path) -> tuple[str, dict[str, bytes], list[str]]:
+def executable_entries(source: Path, sha: str) -> set[str]:
+    """Claude-home paths committed as 100755 in the commit tree; working-tree modes are never read."""
+    listing = delivery.git(source, 'ls-tree', '-r', '-z', '--full-tree', sha, '--', *SCOPES, binary=True)
+    records = (record.partition(b'\t') for record in filter(None, listing.split(b'\0')))
+    return {raw.decode().removeprefix('.claude/') for meta, _, raw in records if meta.startswith(b'100755 ')}
+
+
+def read_source(source: Path) -> tuple[str, dict[str, bytes], list[str], set[str]]:
     toplevel = delivery.git(source, 'rev-parse', '--show-toplevel')
     if not toplevel or not Path(toplevel).samefile(source):
         raise InstallError('--source must be the top level of a non-bare Git work tree')
@@ -110,7 +122,7 @@ def read_source(source: Path) -> tuple[str, dict[str, bytes], list[str]]:
         raise InstallError('missing committed source resources: ' + (', '.join(missing) or 'none found'))
     blobs = delivery.read_blobs(source, list(entries.values()))
     files = {rel: blobs[oid] for rel, oid in entries.items()}
-    return sha, files, source_deviations(source, files)
+    return sha, files, source_deviations(source, files), executable_entries(source, sha) & set(files)
 
 
 def resolve_home(raw: Path) -> Path:
@@ -124,6 +136,13 @@ def resolve_home(raw: Path) -> Path:
         if (home / marker).exists() or (home / marker).is_symlink():
             raise InstallError(f'home has another installer ownership marker ({marker}); not mixing ownership')
     return home
+
+
+def require_owner(home: Path) -> None:
+    """Refuse a home or profile state that the current user does not own."""
+    for path in (home, home / STATE_DIR, home / MANIFEST):
+        if (path.exists() or path.is_symlink()) and os.lstat(path).st_uid != os.getuid():
+            raise InstallError(f'not owned by the current user: {path}')
 
 
 def strict_json(path: Path, label: str) -> object:
@@ -218,13 +237,20 @@ def reserve_delivery(home: Path, meta: dict, old: dict, desired: dict[str, bytes
     return reserved
 
 
-def plan(home: Path, source: Path) -> tuple[dict, dict, list[str], str, list[str]]:
-    """Return writes, expected current bytes, directories to prune, source SHA and source deviations.
+def mode_drift(path: Path, executable: bool) -> bool:
+    """True when the owner execute bit of an installed file differs from its committed mode."""
+    return bool(stat.S_IMODE(path.lstat().st_mode) & stat.S_IXUSR) != executable
+
+
+def plan(home: Path, source: Path) -> tuple[dict, dict, list[str], str, list[str], dict[str, int]]:
+    """Return writes, expected current bytes, directories to prune, source SHA, source deviations and modes.
 
     Expected bytes include verified delivery-owned paths, so the transaction rechecks them under the lock.
+    A same-bytes file whose owner execute bit differs from the commit is rewritten with the right mode.
     """
+    require_owner(home)
     old = load_manifest(home)
-    sha, desired, deviations = read_source(source)
+    sha, desired, deviations, executables = read_source(source)
     delivery_meta = clean_delivery(home, source, sha)
     reserved = reserve_delivery(home, delivery_meta, old, desired) if delivery_meta else {}
     foreign = foreign_in_skill_dirs(home, desired, old['files'])
@@ -240,7 +266,8 @@ def plan(home: Path, source: Path) -> tuple[dict, dict, list[str], str, list[str
             raise InstallError(f'foreign file not owned by the profile manifest: {rel}')
         if current is not None and delivery.digest(current) != old['files'][rel]:
             raise InstallError(f'locally modified managed file: {rel}')
-        if current != desired.get(rel):
+        if current != desired.get(rel) or (current is not None and rel in desired
+                                           and mode_drift(path, rel in executables)):
             writes[rel] = desired.get(rel)
     created = {parent for rel, data in writes.items() if data is not None for parent in created_parents(home, rel)}
     needed = {parent.as_posix() for rel in desired for parent in Path(rel).parents if parent != Path('.')}
@@ -254,7 +281,9 @@ def plan(home: Path, source: Path) -> tuple[dict, dict, list[str], str, list[str
     expected[MANIFEST] = manifest_path.read_bytes() if manifest_path.exists() else None
     if manifest != expected[MANIFEST]:
         writes[MANIFEST] = manifest
-    return writes, expected, prune, sha, deviations
+    modes = {rel: 0o700 if rel in executables else 0o600 for rel, data in writes.items()
+             if data is not None and rel in desired}
+    return writes, expected, prune, sha, deviations, modes
 
 
 def created_parents(home: Path, rel: str) -> list[str]:
@@ -264,7 +293,7 @@ def created_parents(home: Path, rel: str) -> list[str]:
 
 def run(home: Path, source: Path, mode: str) -> tuple[list[str], str, list[str], list[str]]:
     """Return changed paths, source SHA, source deviations and the verified delivery-owned paths left alone."""
-    writes, expected, prune, sha, deviations = plan(home, source.absolute())
+    writes, expected, prune, sha, deviations, modes = plan(home, source.absolute())
     changes = sorted(writes)
     # Only a verified clean delivery install puts its manifest in expected, and overlap was refused.
     excluded = (sorted(rel for rel in expected if delivery.allowed(rel))
@@ -279,7 +308,7 @@ def run(home: Path, source: Path, mode: str) -> tuple[list[str], str, list[str],
     if MANIFEST in writes and list(writes)[-1] != MANIFEST:
         raise InstallError('internal ordering error: the profile manifest must be the last write')
     # transaction() sorts with a stable key that only matches the delivery manifest, so this order is kept.
-    delivery.transaction(home, writes, expected, prune)
+    delivery.transaction(home, writes, expected, prune, modes=modes)
     return changes, sha, deviations, excluded
 
 

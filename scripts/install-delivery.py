@@ -27,6 +27,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -41,6 +42,8 @@ LOCK = '.sdlc-delivery.lock'
 SHA_PATTERN = re.compile(r'[0-9a-f]{40}')
 OBJECT_ID = re.compile(r'[0-9a-f]{40}|[0-9a-f]{64}')
 REGULAR_MODES = ('100644', '100755')
+# File modes an opt-in transaction caller may request: owner read-write, plus owner execute.
+OWNER_MODES = (0o600, 0o700)
 # Inherited variables that would point Git at another repository, index or object store.
 REDIRECT_ENV = ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_COMMON_DIR',
                 'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_NAMESPACE', 'GIT_REPLACE_REF_BASE')
@@ -316,9 +319,22 @@ def created_parents(home: Path, rel: str) -> list[str]:
     return parents
 
 
+def check_modes(writes: dict[str, bytes | None], modes: dict[str, int]) -> None:
+    """Allow only owner-only modes, and only for paths this transaction writes."""
+    for rel, mode in modes.items():
+        if writes.get(rel) is None or mode not in OWNER_MODES:
+            raise InstallError(f'refusing file mode {mode:#o} for {rel}')
+
+
 def transaction(home: Path, writes: dict[str, bytes | None], expected: dict[str, bytes | None],
-                prune_dirs: list[str]) -> None:
-    """Recheck under a lock, apply every write and roll back all of them on a caught error."""
+                prune_dirs: list[str], *, modes: dict[str, int] | None = None) -> None:
+    """Recheck under a lock, apply every write and roll back all of them on a caught error.
+
+    With modes (opt-in), written files get the given owner-only mode and a caught error also
+    restores each replaced file's previous mode. Without it the write mode stays mkstemp's 0600.
+    """
+    if modes is not None:
+        check_modes(writes, modes)
     lock = home / LOCK
     try:
         fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
@@ -326,6 +342,7 @@ def transaction(home: Path, writes: dict[str, bytes | None], expected: dict[str,
         raise InstallError(f'another install holds {lock}; investigate before removing it') from err
     applied: list[str] = []
     made: list[Path] = []
+    prior_modes: dict[str, int] = {}
     try:
         for rel, before in expected.items():
             path = reject_symlinks(home, rel)
@@ -334,6 +351,8 @@ def transaction(home: Path, writes: dict[str, bytes | None], expected: dict[str,
         # The manifest is written last so a failure never records unapplied ownership.
         for rel in sorted(writes, key=lambda item: item == MANIFEST):
             path = reject_symlinks(home, rel)
+            if modes is not None and path.exists():
+                prior_modes[rel] = stat.S_IMODE(path.lstat().st_mode)
             applied.append(rel)
             if writes[rel] is None:
                 path.unlink(missing_ok=True)
@@ -342,14 +361,20 @@ def transaction(home: Path, writes: dict[str, bytes | None], expected: dict[str,
                 if (parent == home or home in parent.parents) and not parent.exists():
                     parent.mkdir()
                     made.append(parent)
-            atomic_write(path, writes[rel])
+            if modes is None:
+                atomic_write(path, writes[rel])
+            else:
+                atomic_write(path, writes[rel], mode=modes.get(rel))
     except BaseException:
         for rel in reversed(applied):
             path, before = home / rel, expected[rel]
             if before is None:
                 path.unlink(missing_ok=True)
-            elif not path.exists() or path.read_bytes() != before:
-                atomic_write(path, before)
+            elif changed_since(path, before, prior_modes.get(rel)):
+                if rel in prior_modes:
+                    atomic_write(path, before, mode=prior_modes[rel])
+                else:
+                    atomic_write(path, before)
         for parent in reversed(made):
             remove_empty(parent)
         raise
@@ -360,6 +385,13 @@ def transaction(home: Path, writes: dict[str, bytes | None], expected: dict[str,
         remove_empty(home / rel)
 
 
+def changed_since(path: Path, before: bytes, mode: int | None) -> bool:
+    """True when rollback must rewrite path, comparing the mode only when one was recorded."""
+    if not path.exists() or path.read_bytes() != before:
+        return True
+    return mode is not None and stat.S_IMODE(path.lstat().st_mode) != mode
+
+
 def remove_empty(path: Path) -> None:
     try:
         path.rmdir()
@@ -367,11 +399,14 @@ def remove_empty(path: Path) -> None:
         pass  # Non-empty or already gone: the owner's files stay in place.
 
 
-def atomic_write(path: Path, data: bytes) -> None:
+def atomic_write(path: Path, data: bytes, mode: int | None = None) -> None:
+    """Replace path atomically. mkstemp creates 0600; a given mode is set on the private temp file first."""
     fd, name = tempfile.mkstemp(prefix='.sdlc-delivery-', dir=path.parent)
     try:
         with os.fdopen(fd, 'wb') as stream:
             stream.write(data)
+            if mode is not None:
+                os.fchmod(stream.fileno(), mode)
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(name, path)
