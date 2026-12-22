@@ -35,9 +35,12 @@ probe (``--probe`` and ``plan``), for each allowed label only, in owner order
     CLI reports logged out without it on macOS). No inherited USER, API key or token
     passes. The executable must be
     absolute and outside the current directory and every profile. An answer counts only
-    when its ``configDirectory`` resolves to the queried directory. Identity (``orgId``
-    plus ``accountUuid``, else ``email``) groups aliases in memory only; output names
-    subscription groups by ordinal (s1, s2) and never prints, logs or stores identity.
+    when its ``configDirectory`` resolves to the queried directory. Identity groups aliases
+    in memory only. Within one ``orgId`` a matching nonblank ``accountUuid`` or a matching
+    trimmed, lowercased ``email`` joins two profiles, transitively. A group holding two
+    different account ids is reported ``identity_ambiguous`` and never assigned or counted.
+    Output names subscription groups by ordinal (s1, s2) and never prints, logs or stores
+    identity.
 plan FILE
     JSON object with keys
       tasks         list of {id, status, depends_on, write_scope, profile?, outcome?}
@@ -53,6 +56,15 @@ plan FILE
                     of labels that share a subscription merge to the most restrictive one in
                     any order (auth or permission hold, then the latest or unbounded deadline,
                     then unknown or elapsed, then available) with the highest utilization.
+                    A subscription whose wait elapsed gets one probe task per wave across its
+                    aliases and none while work is active on it. Further tasks wait with
+                    ``probe_pending`` until the caller records the probe result.
+      readiness     optional {label: {tasks, checked_at, reference, observation, method?}}
+                    evidence of a real benign task on that exact label. tasks lists the task
+                    ids it covers, checked_at is epoch seconds no later than now and at most
+                    READINESS_MAX_AGE old, reference and observation are nonblank and method
+                    is capability_check (default) or fallback. A task routed to a label without
+                    such evidence goes to pending_readiness, never to assignments.
     Unknown keys, unknown dependencies, cycles, NaN or Infinity, out-of-range numbers, more
     than MAX_TASKS tasks, dependency chains longer than MAX_DEPTH, a running, attempted or
     completed task whose dependency is not completed and overlapping write scopes of tasks
@@ -63,8 +75,9 @@ plan FILE
     -> profile label and validated directory; it executes nothing. The caller supplies the
     running and attempted tasks and other active load of the current wave.
 
-A logged-in auth status is not readiness. Confirm a real session start and a benign task
-on the assigned profile before giving it work.
+A logged-in auth status is not readiness. Only an assignment backed by fresh readiness
+evidence bound to its task is actionable. A pending_readiness entry still takes its slot
+and names the label to check (next ``capability_check``). Run that check, then plan again.
 
 Exit 0 with JSON on stdout, 2 with an error code on stderr.
 """
@@ -125,8 +138,14 @@ MAX_SCOPES = 16
 MAX_SCOPE_CHARS = 1024
 STATUSES = ('pending', 'running', 'completed', 'attempted')
 TASK_KEYS = frozenset({'id', 'status', 'depends_on', 'write_scope', 'profile', 'outcome'})
-PLAN_KEYS = frozenset({'tasks', 'max_parallel', 'active_load', 'blocked', 'holds'})
+PLAN_KEYS = frozenset({'tasks', 'max_parallel', 'active_load', 'blocked', 'holds', 'readiness'})
 HOLD_KEYS = frozenset({'availability', 'retry_at', 'utilization'})
+READINESS_KEYS = frozenset({'tasks', 'checked_at', 'reference', 'observation', 'method'})
+READINESS_REQUIRED = READINESS_KEYS - {'method'}
+READINESS_METHODS = ('capability_check', 'fallback')
+READINESS_MAX_AGE = 900  # seconds a readiness check stays fresh
+MAX_REFERENCE_CHARS = 256
+MAX_OBSERVATION_CHARS = 1024
 WAITS = ('rate_limited', 'cooldown')  # availabilities that block until a deadline
 CONFIG_PARTS = ('.config', 'sdlc', 'claude-pool.json')
 CONFIG_KEYS = frozenset({'version', 'profiles', 'max_parallel'})
@@ -225,12 +244,58 @@ def read_status(returncode: int, stdout: bytes, directory: str) -> tuple:
         return 'logged_out', None, None
     if returncode != 0:
         return 'unknown', 'exit_status', None
-    org, uuid, email = data.get('orgId'), data.get('accountUuid'), data.get('email')
-    user = ('uuid', uuid) if isinstance(uuid, str) and uuid else (
-        ('email', email.lower()) if isinstance(email, str) and email else None)
-    if not (isinstance(org, str) and org and user):
+    org, uuid, email = (_identity_part(data.get(key)) for key in ('orgId', 'accountUuid', 'email'))
+    email = email and email.lower()
+    if not (org and (uuid or email)):
         return 'logged_in', 'identity_unknown', None
-    return 'logged_in', None, (org, *user)
+    return 'logged_in', None, (org, uuid, email)
+
+
+def _identity_part(value) -> str | None:
+    """A stripped nonblank string, else None. Blank or non-string values never match."""
+    return (value.strip() or None) if isinstance(value, str) else None
+
+
+def _subscriptions(identities: list) -> list:
+    """Ordinal group (s1, s2 ...) per identity, numbered in the given order. Within one
+    organization a matching account id or a matching normalized email joins two identities,
+    transitively. A group that holds two different account ids is ambiguous and yields
+    ``'ambiguous'`` for every member instead of being split, so one subscription is never
+    counted twice. A None identity stays None."""
+    parent = list(range(len(identities)))
+
+    def root(idx: int) -> int:
+        while parent[idx] != idx:
+            parent[idx] = parent[parent[idx]]
+            idx = parent[idx]
+        return idx
+
+    first: dict[tuple, int] = {}
+    for idx, identity in enumerate(identities):
+        if identity is None:
+            continue
+        org, uuid, email = identity
+        for key in (('uuid', org, uuid), ('email', org, email)):
+            if key[2] is None:
+                continue
+            if key in first:
+                parent[root(idx)] = root(first[key])
+            else:
+                first[key] = idx
+    accounts: dict[int, set] = {}
+    for idx, identity in enumerate(identities):
+        if identity is not None and identity[1] is not None:
+            accounts.setdefault(root(idx), set()).add(identity[1])
+    names: dict[int, str] = {}
+    groups = []
+    for idx, identity in enumerate(identities):
+        if identity is None:
+            groups.append(None)
+        elif len(accounts.get(root(idx), ())) > 1:
+            groups.append('ambiguous')
+        else:
+            groups.append(names.setdefault(root(idx), 's%d' % (len(names) + 1)))
+    return groups
 
 
 def probe(claude: str, directory: str, home: str, timeout: float = TIMEOUT) -> tuple:
@@ -266,19 +331,23 @@ def _probe_rows(candidates: list[dict], allow: list[str], claude: str | None, ho
     """Rows in owner order. Only allowed labels are probed, and only when ``claude`` is set."""
     by_label = {row['label']: row for row in candidates}
     order = allow + [label for label in by_label if label not in allow]
-    groups: dict[tuple, str] = {}
-    rows = []
+    rows, identities = [], []
     for label in order:
         row = {'label': label, 'directory': by_label[label]['directory'],
                'allowed': label in allow, 'status': 'unprobed'}
+        identity = None
         if claude is not None and row['allowed']:
             status, reason, identity = probe(claude, row['directory'], home, timeout)
             row['status'] = status
             if reason:
                 row['reason'] = reason
-            if identity is not None:
-                row['subscription'] = groups.setdefault(identity, 's%d' % (len(groups) + 1))
         rows.append(row)
+        identities.append(identity)
+    for row, group in zip(rows, _subscriptions(identities)):
+        if group == 'ambiguous':
+            row['reason'] = 'identity_ambiguous'
+        elif group is not None:
+            row['subscription'] = group
     return rows
 
 
@@ -458,7 +527,45 @@ def _validate(document) -> dict:
                                    and 0 < retry <= routing.MAX_EPOCH), 'invalid-hold')
         _require(utilization is None or (type(utilization) in (int, float) and math.isfinite(utilization)
                                          and 0 <= utilization <= routing.MAX_EXACT_INT), 'invalid-hold')
-    return {'tasks': tasks, 'max_parallel': cap, 'active_load': load, 'blocked': set(blocked), 'holds': holds}
+    readiness = _readiness(document.get('readiness', {}))
+    return {'tasks': tasks, 'max_parallel': cap, 'active_load': load, 'blocked': set(blocked), 'holds': holds,
+            'readiness': readiness}
+
+
+def _readiness(raw) -> dict:
+    """Readiness evidence per label, well formed or PoolError. Freshness, blank text and the
+    task binding are judged per assignment, never here."""
+    _require(isinstance(raw, dict) and len(raw) <= MAX_PROFILES, 'invalid-readiness')
+    _labels(raw, 'invalid-readiness')
+    for evidence in raw.values():
+        _require(isinstance(evidence, dict) and READINESS_REQUIRED <= set(evidence) <= READINESS_KEYS,
+                 'invalid-readiness')
+        tasks, checked = evidence['tasks'], evidence['checked_at']
+        _require(type(tasks) is list and len(tasks) <= MAX_TASKS
+                 and all(isinstance(task_id, str) and TASK_ID.fullmatch(task_id) for task_id in tasks),
+                 'invalid-readiness')
+        _require(type(checked) in (int, float) and math.isfinite(checked) and 0 < checked <= routing.MAX_EPOCH,
+                 'invalid-readiness')
+        for key, limit in (('reference', MAX_REFERENCE_CHARS), ('observation', MAX_OBSERVATION_CHARS)):
+            text = evidence[key]
+            _require(isinstance(text, str) and len(text) <= limit and '\0' not in text, 'invalid-readiness')
+        method = evidence.get('method', READINESS_METHODS[0])
+        _require(isinstance(method, str) and method in READINESS_METHODS, 'invalid-readiness')
+    return raw
+
+
+def _readiness_state(evidence: dict | None, task_id: str, now: int) -> str:
+    """``ready`` only for evidence bound to ``task_id`` with nonblank reference and
+    observation, checked no later than ``now`` and at most READINESS_MAX_AGE before it."""
+    if evidence is None:
+        return 'missing'
+    if not (evidence['reference'].strip() and evidence['observation'].strip()):
+        return 'blank'
+    if evidence['checked_at'] > now:
+        return 'future'
+    if now - evidence['checked_at'] > READINESS_MAX_AGE:
+        return 'stale'
+    return 'ready' if task_id in evidence['tasks'] else 'wrong_task'
 
 
 def _deadline(hold: dict, now: int) -> int | float:
@@ -578,10 +685,11 @@ def plan(document, profiles: list[dict], now: int, cap: int | None = None) -> di
     for label, count in spec['active_load'].items():
         active += [{'id': len(active), 'profile_id': canonical(label), 'role': 'implement',
                     'state': 'launched'} for _ in range(count)]
-    policy = {'profiles': [{'id': row['label'], 'provider': 'claude', 'roles': ['implement']} for row in eligible],
-              'auto_route': True, 'execution_enabled': True, 'max_parallel': spec['max_parallel']}
     directories = {row['label']: row['directory'] for row in eligible}
-    assignments, waiting = [], []
+    # A subscription whose wait elapsed gets one probe task per wave, none while work is active on it.
+    recovering = {row['label'] for row in eligible if _recovering(observations.get(row['label']), now)}
+    locked = {label for label in recovering if any(entry['profile_id'] == label for entry in active)}
+    assignments, pending, waiting = [], [], []
     held = [{'task': task_id, 'outcome': task['outcome'], 'reason': 'attempted_not_rescheduled'}
             for task_id, task in tasks.items() if task['status'] == 'attempted']
     for task_id, task in tasks.items():
@@ -593,24 +701,51 @@ def plan(document, profiles: list[dict], now: int, cap: int | None = None) -> di
         if not eligible:
             waiting.append({'task': task_id, 'reason': 'no_eligible_profile'})
             continue
+        open_rows = [row for row in eligible if row['label'] not in locked]
+        if not open_rows:
+            full = len(active) >= spec['max_parallel']
+            waiting.append({'task': task_id, 'reason': 'capacity' if full else 'probe_pending'})
+            continue
+        policy = {'profiles': [{'id': row['label'], 'provider': 'claude', 'roles': ['implement']}
+                               for row in open_rows],
+                  'auto_route': True, 'execution_enabled': True, 'max_parallel': spec['max_parallel']}
         decision = routing.choose_profile(policy, 'implement', observations, active, now)
         if decision.profile_id is None:
             entry = {'task': task_id, 'reason': decision.reason}
-            if decision.wait_until is not None:
+            if locked and decision.reason != 'capacity':
+                entry['reason'] = 'probe_pending'
+            elif decision.wait_until is not None:
                 entry['wait_until'] = decision.wait_until
             waiting.append(entry)
             continue
-        assignments.append({'task': task_id, 'profile': decision.profile_id,
-                            'directory': directories[decision.profile_id], 'reason': decision.reason})
-        active.append({'id': len(active), 'profile_id': decision.profile_id, 'role': 'implement',
-                       'state': 'launched'})
+        label = decision.profile_id
+        is_probe = label in recovering
+        if is_probe:
+            locked.add(label)
+        entry = {'task': task_id, 'profile': label, 'directory': directories[label],
+                 'reason': decision.reason, 'probe': is_probe}
+        evidence = spec['readiness'].get(label)
+        state = _readiness_state(evidence, task_id, now)
+        if state == 'ready':
+            entry['readiness'] = {'method': evidence.get('method', READINESS_METHODS[0]),
+                                  'checked_at': evidence['checked_at']}
+            assignments.append(entry)
+        else:
+            pending.append({**entry, 'readiness': state, 'next': 'capability_check'})
+        active.append({'id': len(active), 'profile_id': label, 'role': 'implement', 'state': 'launched'})
     for row in report:
         _report_state(row, observations.get(canonical(row['label'])), now)
         row['load'] = sum(entry['profile_id'] == row['label'] for entry in active)
     return {'schema': SCHEMA, 'execution': 'none', 'now': now, 'max_parallel': spec['max_parallel'],
-            'assignments': assignments, 'waiting': waiting, 'held': held,
+            'assignments': assignments, 'pending_readiness': pending, 'waiting': waiting, 'held': held,
             'running': [task_id for task_id, task in tasks.items() if task['status'] == 'running'],
             'profiles': report}
+
+
+def _recovering(observation: dict | None, now: int) -> bool:
+    """A rate_limited or cooldown wait whose deadline has elapsed, so only a probe may run."""
+    return (observation is not None and observation['availability'] in WAITS
+            and _deadline(observation, now) <= now)
 
 
 def _no_constant(name):

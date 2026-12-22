@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -46,6 +47,20 @@ def status(config_dir, logged_in=True, org='org-1', user='user-1', email=EMAIL, 
             'orgId': org, 'accountUuid': user, 'email': email, 'orgName': 'Example Org'}
     body.update(extra)
     return {key: value for key, value in body.items() if value is not None}
+
+
+def evidence(labels, task_ids, checked_at, **override):
+    """Valid readiness evidence per label, bound to ``task_ids``, for tests about other rules."""
+    body = {'tasks': list(task_ids), 'checked_at': checked_at, 'reference': 'readiness-check-1',
+            'observation': 'benign read-only task completed'}
+    body.update(override)
+    return {label: dict(body) for label in labels}
+
+
+def ready(document, labels, checked_at):
+    """``document`` with valid readiness for every task on every label unless already given."""
+    ids = [task['id'] for task in document.get('tasks', []) if isinstance(task, dict)]
+    return {**document, 'readiness': document.get('readiness', evidence(labels, ids, checked_at))}
 
 
 class Home(unittest.TestCase):
@@ -245,13 +260,15 @@ class PlanUnitTests(unittest.TestCase):
         {'label': 'x', 'directory': '/p/x', 'status': 'unknown', 'reason': 'timeout'},
         {'label': 'n', 'directory': '/p/n', 'status': 'logged_in', 'reason': 'identity_unknown'},
     ]
+    LABELS = ('a', 'b', 'a2', 'x', 'n')
     NOW = 1_800_000_000
 
     def task(self, task_id, status='pending', deps=(), scope=(), **extra):
         return dict(id=task_id, status=status, depends_on=list(deps), write_scope=list(scope), **extra)
 
     def plan(self, tasks, max_parallel=4, **extra):
-        return wp.plan(dict(tasks=tasks, max_parallel=max_parallel, **extra), self.PROFILES, self.NOW)
+        document = ready(dict(tasks=tasks, max_parallel=max_parallel, **extra), self.LABELS, self.NOW)
+        return wp.plan(document, self.PROFILES, self.NOW)
 
     def rejects(self, code, tasks, **extra):
         with self.assertRaises(wp.PoolError) as caught:
@@ -379,11 +396,13 @@ class PlanUnitTests(unittest.TestCase):
 
     def test_cap_limits_a_larger_requested_wave(self):
         tasks = [self.task(name, scope=[name]) for name in ('t1', 't2', 't3')]
-        result = wp.plan(dict(tasks=tasks, max_parallel=8), self.PROFILES, self.NOW, cap=2)
+        result = wp.plan(ready(dict(tasks=tasks, max_parallel=8), self.LABELS, self.NOW),
+                         self.PROFILES, self.NOW, cap=2)
         self.assertEqual(result['max_parallel'], 2)
         self.assertEqual([row['task'] for row in result['assignments']], ['t1', 't2'])
         self.assertEqual(result['waiting'], [{'task': 't3', 'reason': 'capacity'}])
-        result = wp.plan(dict(tasks=tasks, max_parallel=1), self.PROFILES, self.NOW, cap=2)
+        result = wp.plan(ready(dict(tasks=tasks, max_parallel=1), self.LABELS, self.NOW),
+                         self.PROFILES, self.NOW, cap=2)
         self.assertEqual(result['max_parallel'], 1)
         self.assertEqual(len(result['assignments']), 1)
 
@@ -404,10 +423,11 @@ class HoldMergeTests(unittest.TestCase):
     TWO = ONE + [{'label': 'b', 'directory': '/p/b', 'status': 'logged_in', 'subscription': 's2'}]
     NOW = 1000
 
-    def plan(self, holds, now=NOW, profiles=None, count=1):
-        tasks = [{'id': 't%d' % idx, 'status': 'pending', 'depends_on': [], 'write_scope': ['s%d' % idx]}
-                 for idx in range(1, count + 1)]
-        return wp.plan({'tasks': tasks, 'max_parallel': 4, 'holds': holds}, profiles or self.ONE, now)
+    def plan(self, holds, now=NOW, profiles=None, count=1, tasks=(), **extra):
+        tasks = list(tasks) + [{'id': 't%d' % idx, 'status': 'pending', 'depends_on': [],
+                                'write_scope': ['s%d' % idx]} for idx in range(1, count + 1)]
+        document = ready({'tasks': tasks, 'max_parallel': 4, 'holds': holds, **extra}, ('a', 'a2', 'b'), now)
+        return wp.plan(document, profiles or self.ONE, now)
 
     @staticmethod
     def orders(first, second):
@@ -575,10 +595,11 @@ class PlanCliTests(Home):
         self.profile('team', status(self.home / '.claude-team', org='org-2'))
         self.profile('dup', status(self.home / '.claude-dup', org='org-2'))
         document = self.root / 'plan.json'
-        document.write_text(json.dumps({'max_parallel': 2, 'tasks': [
+        document.write_text(json.dumps(ready({'max_parallel': 2, 'tasks': [
             {'id': 'one', 'status': 'pending', 'depends_on': [], 'write_scope': ['a']},
             {'id': 'two', 'status': 'pending', 'depends_on': [], 'write_scope': ['b']},
-            {'id': 'three', 'status': 'pending', 'depends_on': [], 'write_scope': ['c']}]}))
+            {'id': 'three', 'status': 'pending', 'depends_on': [], 'write_scope': ['c']}]},
+            ('team', 'default'), int(time.time()))))
         report, done = self.run_json('plan', str(document), '--claude', str(self.claude),
                                      '--allow', 'team', '--allow', 'dup', '--allow', 'default')
         self.assertEqual([(row['task'], row['profile'], row['directory']) for row in report['assignments']],
@@ -646,7 +667,9 @@ class ConfiguredTests(Home):
         document = self.root / 'plan.json'
         tasks = [{'id': 't%d' % idx, 'status': 'pending', 'depends_on': [], 'write_scope': ['s%d' % idx]}
                  for idx in range(1, count + 1)]
-        document.write_text(json.dumps(dict(max_parallel=max_parallel, tasks=tasks, **extra)))
+        body = ready(dict(max_parallel=max_parallel, tasks=tasks, **extra), ('work', 'default', 'other'),
+                     int(time.time()))
+        document.write_text(json.dumps(body))
         return document
 
     def probed(self):
@@ -788,6 +811,250 @@ class ConfiguredTests(Home):
         report, _ = self.run_json('plan', str(self.write_plan(max_parallel=3)), '--claude', str(self.claude),
                                   '--allow', 'other', '--allow', 'work', '--allow', 'default')
         self.assertEqual([row['profile'] for row in report['assignments']], ['other', 'work', 'default'])
+
+
+class IdentityTests(Home):
+    """Aliases group by organization plus a matching account id or normalized email, and the
+    grouping is transitive. The native CLI always returns orgId and email, often no accountUuid."""
+
+    def probe_all(self, *labels):
+        args = ['discover', '--probe', '--claude', str(self.claude)]
+        for label in labels:
+            args += ['--allow', label]
+        report, done = self.run_json(*args)
+        return {row['label']: row for row in report['profiles']}, report['counts'], done
+
+    def test_same_org_and_email_with_and_without_account_id_is_one_subscription(self):
+        self.profile('with', status(self.home / '.claude-with', user='user-1'))
+        self.profile('without', status(self.home / '.claude-without', user=None))
+        self.profile('blank', status(self.home / '.claude-blank', user='  ', email=' Person@Example.INVALID '))
+        rows, counts, done = self.probe_all('with', 'without', 'blank')
+        self.assertEqual({rows[label]['subscription'] for label in rows}, {'s1'})
+        self.assertEqual(counts['distinct_subscriptions'], 1)
+        self.assertNotIn(EMAIL, done.stdout + done.stderr)
+
+    def test_email_only_answers_group_like_the_native_cli(self):
+        self.profile('one', status(self.home / '.claude-one', user=None))
+        self.profile('two', status(self.home / '.claude-two', user=None, email=EMAIL.upper()))
+        self.profile('other', status(self.home / '.claude-other', user=None, email='other@example.invalid'))
+        self.profile('elsewhere', status(self.home / '.claude-elsewhere', org='org-2', user=None))
+        rows, counts, _ = self.probe_all('one', 'two', 'other', 'elsewhere')
+        self.assertEqual([rows[label]['subscription'] for label in ('one', 'two', 'other', 'elsewhere')],
+                         ['s1', 's1', 's2', 's3'])
+        self.assertEqual(counts['distinct_subscriptions'], 3)
+
+    def test_grouping_is_transitive_across_account_id_and_email(self):
+        self.profile('a', status(self.home / '.claude-a', user='user-1', email='first@example.invalid'))
+        self.profile('b', status(self.home / '.claude-b', user='user-1', email='second@example.invalid'))
+        self.profile('c', status(self.home / '.claude-c', user=None, email='second@example.invalid'))
+        rows, counts, _ = self.probe_all('c', 'a', 'b')
+        self.assertEqual({rows[label]['subscription'] for label in rows}, {'s1'})
+        self.assertEqual(counts['distinct_subscriptions'], 1)
+
+    def test_conflicting_account_ids_for_one_email_are_dropped_not_counted(self):
+        self.profile('a', status(self.home / '.claude-a', user='user-1'))
+        self.profile('b', status(self.home / '.claude-b', user='user-2'))
+        self.profile('c', status(self.home / '.claude-c', user=None))
+        self.profile('d', status(self.home / '.claude-d', org='org-2'))
+        rows, counts, _ = self.probe_all('a', 'b', 'c', 'd')
+        for label in ('a', 'b', 'c'):
+            self.assertEqual((rows[label]['status'], rows[label]['reason']), ('logged_in', 'identity_ambiguous'))
+            self.assertNotIn('subscription', rows[label])
+        self.assertEqual(rows['d']['subscription'], 's1')
+        self.assertIsNone(counts['distinct_subscriptions'])
+        self.assertEqual(counts['distinct_subscriptions_at_least'], 1)
+
+    def test_blocking_one_label_blocks_its_email_alias(self):
+        self.profile('a', status(self.home / '.claude-a', user='user-1'))
+        self.profile('b', status(self.home / '.claude-b', user=None))
+        document = self.root / 'plan.json'
+        document.write_text(json.dumps(ready({'max_parallel': 2, 'blocked': ['a'], 'tasks': [
+            {'id': 't1', 'status': 'pending', 'depends_on': [], 'write_scope': ['x']}]},
+            ('a', 'b'), int(time.time()))))
+        report, _ = self.run_json('plan', str(document), '--claude', str(self.claude), '--allow', 'b',
+                                  '--allow', 'a')
+        self.assertEqual(report['assignments'], [])
+        self.assertEqual(report['waiting'], [{'task': 't1', 'reason': 'no_eligible_profile'}])
+        self.assertEqual(report['counts']['distinct_subscriptions'], 1)
+
+
+class RecoveryProbeTests(unittest.TestCase):
+    """A subscription whose rate limit or cooldown deadline elapsed gets one probe task per
+    wave across its aliases, and none while work is already active on it."""
+    ONE, TWO, NOW = HoldMergeTests.ONE, HoldMergeTests.TWO, HoldMergeTests.NOW
+    plan, limited = HoldMergeTests.plan, HoldMergeTests.limited
+
+    def assignments(self, result):
+        return [(row['task'], row['profile'], row['reason']) for row in result['assignments']]
+
+    def test_elapsed_rate_limit_offers_one_probe_task(self):
+        for holds in ({'a': self.limited(999)}, {'a2': self.limited(999)},
+                      {'a': {'availability': 'cooldown', 'retry_at': 1}}):
+            with self.subTest(holds=holds):
+                result = self.plan(holds, count=3)
+                self.assertEqual(self.assignments(result), [('t1', 'a', 'probe_unknown')])
+                self.assertTrue(result['assignments'][0]['probe'])
+                self.assertEqual(result['waiting'], [{'task': 't2', 'reason': 'probe_pending'},
+                                                     {'task': 't3', 'reason': 'probe_pending'}])
+
+    def test_no_probe_while_work_is_active_on_the_recovering_subscription(self):
+        running = [{'id': 'r', 'status': 'running', 'profile': 'a2', 'depends_on': [], 'write_scope': ['r']}]
+        for extra in ({'tasks': running}, {'active_load': {'a2': 1}}, {'active_load': {'a': 1}}):
+            with self.subTest(extra=extra):
+                result = self.plan({'a': self.limited(999)}, count=2, **extra)
+                self.assertEqual(result['assignments'], [])
+                self.assertEqual([row['reason'] for row in result['waiting']], ['probe_pending'] * 2)
+
+    def test_other_subscriptions_keep_ordinary_distribution(self):
+        result = self.plan({'a': self.limited(999)}, profiles=self.TWO, count=4)
+        profiles = [row['profile'] for row in result['assignments']]
+        self.assertEqual(profiles.count('a'), 1)
+        self.assertEqual(profiles.count('b'), 3)
+        self.assertEqual(result['waiting'], [])
+        self.assertEqual([row['probe'] for row in result['assignments'] if row['profile'] == 'b'], [False] * 3)
+
+    def test_subscription_without_expiry_is_not_limited(self):
+        for holds in ({}, {'a': {'availability': 'unknown'}}, {'a': {'availability': 'available'}}):
+            with self.subTest(holds=holds):
+                result = self.plan(holds, count=3)
+                self.assertEqual([row['profile'] for row in result['assignments']], ['a', 'a', 'a'])
+
+    def test_probe_waiting_for_readiness_still_takes_the_probe_slot(self):
+        result = self.plan({'a': self.limited(999)}, count=2, readiness={})
+        self.assertEqual(result['assignments'], [])
+        self.assertEqual([(row['task'], row['probe']) for row in result['pending_readiness']], [('t1', True)])
+        self.assertEqual(result['waiting'], [{'task': 't2', 'reason': 'probe_pending'}])
+
+
+class ReadinessTests(unittest.TestCase):
+    """An assignment is actionable only with fresh, task-bound readiness evidence for its label."""
+    PROFILES = [{'label': 'a', 'directory': '/p/a', 'status': 'logged_in', 'subscription': 's1'},
+                {'label': 'a2', 'directory': '/p/a2', 'status': 'logged_in', 'subscription': 's1'}]
+    NOW = 1_800_000_000
+
+    def plan(self, readiness, count=1, max_parallel=4):
+        tasks = [{'id': 't%d' % idx, 'status': 'pending', 'depends_on': [], 'write_scope': ['s%d' % idx]}
+                 for idx in range(1, count + 1)]
+        document = {'tasks': tasks, 'max_parallel': max_parallel}
+        if readiness is not None:
+            document['readiness'] = readiness
+        return wp.plan(document, self.PROFILES, self.NOW)
+
+    def pending(self, result):
+        return [(row['task'], row['profile'], row['readiness']) for row in result['pending_readiness']]
+
+    def test_fresh_bound_evidence_makes_the_assignment_actionable(self):
+        for age in (0, wp.READINESS_MAX_AGE):
+            with self.subTest(age=age):
+                result = self.plan(evidence(['a'], ['t1'], self.NOW - age))
+                self.assertEqual([(row['task'], row['profile']) for row in result['assignments']], [('t1', 'a')])
+                self.assertEqual(result['assignments'][0]['readiness'],
+                                 {'method': 'capability_check', 'checked_at': self.NOW - age})
+                self.assertEqual(result['pending_readiness'], [])
+
+    def test_missing_stale_future_wrong_task_or_blank_evidence_is_not_actionable(self):
+        cases = (
+            (None, 'missing'), ({}, 'missing'),
+            (evidence(['a2'], ['t1'], self.NOW), 'missing'),
+            (evidence(['a'], ['t1'], self.NOW - wp.READINESS_MAX_AGE - 1), 'stale'),
+            (evidence(['a'], ['t1'], self.NOW + 1), 'future'),
+            (evidence(['a'], ['other'], self.NOW), 'wrong_task'),
+            (evidence(['a'], [], self.NOW), 'wrong_task'),
+            (evidence(['a'], ['t1'], self.NOW, reference=''), 'blank'),
+            (evidence(['a'], ['t1'], self.NOW, observation=' \t'), 'blank'),
+        )
+        for readiness, reason in cases:
+            with self.subTest(reason=reason, readiness=readiness):
+                result = self.plan(readiness)
+                self.assertEqual(result['assignments'], [])
+                self.assertEqual(self.pending(result), [('t1', 'a', reason)])
+                self.assertEqual(result['pending_readiness'][0]['directory'], '/p/a')
+                self.assertEqual(result['pending_readiness'][0]['next'], 'capability_check')
+                self.assertEqual(result['waiting'], [])
+
+    def test_evidence_binds_each_task_separately(self):
+        result = self.plan(evidence(['a'], ['t2'], self.NOW), count=2)
+        self.assertEqual([row['task'] for row in result['assignments']], ['t2'])
+        self.assertEqual(self.pending(result), [('t1', 'a', 'wrong_task')])
+
+    def test_pending_assignments_take_capacity(self):
+        result = self.plan(evidence(['a'], ['t2'], self.NOW), count=3, max_parallel=2)
+        self.assertEqual([row['task'] for row in result['assignments']], ['t2'])
+        self.assertEqual(self.pending(result), [('t1', 'a', 'wrong_task')])
+        self.assertEqual(result['waiting'], [{'task': 't3', 'reason': 'capacity'}])
+
+    def test_fallback_method_is_reported_as_fallback(self):
+        result = self.plan(evidence(['a'], ['t1'], self.NOW, method='fallback'))
+        self.assertEqual(result['assignments'][0]['readiness']['method'], 'fallback')
+
+    def test_free_text_evidence_is_never_echoed(self):
+        result = self.plan(evidence(['a'], ['t1'], self.NOW, reference='ref-' + SECRET, observation=SECRET))
+        self.assertNotIn(SECRET, json.dumps(result))
+
+    def test_malformed_evidence_is_rejected(self):
+        good = evidence(['a'], ['t1'], self.NOW)['a']
+        bad = ([], {'A': good}, {'a': []}, {'a': dict(good, extra=1)},
+               {'a': {key: value for key, value in good.items() if key != 'tasks'}},
+               {'a': dict(good, tasks='t1')}, {'a': dict(good, tasks=['bad id'])},
+               {'a': dict(good, tasks=['t1'] * (wp.MAX_TASKS + 1))},
+               {'a': dict(good, checked_at=True)}, {'a': dict(good, checked_at='1')},
+               {'a': dict(good, checked_at=float('nan'))}, {'a': dict(good, checked_at=0)},
+               {'a': dict(good, checked_at=10 ** 30)}, {'a': dict(good, reference=None)},
+               {'a': dict(good, observation=1)}, {'a': dict(good, reference='x' * 257)},
+               {'a': dict(good, observation='x' * 1025)}, {'a': dict(good, reference='a\0b')},
+               {'a': dict(good, method='trust_me')},
+               {'p%d' % idx: good for idx in range(wp.MAX_PROFILES + 1)})
+        for readiness in bad:
+            with self.subTest(readiness=readiness):
+                with self.assertRaises(wp.PoolError) as caught:
+                    self.plan(readiness)
+                self.assertEqual(caught.exception.code, 'invalid-readiness')
+
+
+class GuideExampleTests(unittest.TestCase):
+    GUIDE = ROOT / '.claude' / 'skills' / 'delivery' / 'references' / 'worker-pool.md'
+    PROFILES = [{'label': 'primary', 'directory': '/p/primary', 'status': 'logged_in', 'subscription': 's1'},
+                {'label': 'work', 'directory': '/p/work', 'status': 'logged_in', 'subscription': 's2'}]
+    NOW = 1_800_000_000
+
+    def example(self):
+        text = self.GUIDE.read_text()
+        section = text[text.index('## The wave file'):]
+        start = section.index('```json\n') + len('```json\n')
+        return json.loads(section[start:section.index('\n```', start)])
+
+    def test_wave_file_example_plans_as_documented(self):
+        document = self.example()
+        result = wp.plan(document, self.PROFILES, self.NOW, cap=2)
+        self.assertEqual([(row['task'], row['profile']) for row in result['assignments']], [('ui', 'work')])
+        self.assertEqual(result['waiting'], [{'task': 'docs', 'reason': 'capacity'},
+                                             {'task': 'release', 'reason': 'dependencies'}])
+        self.assertEqual([row['task'] for row in result['held']], ['load'])
+        del document['readiness']
+        result = wp.plan(document, self.PROFILES, self.NOW, cap=2)
+        self.assertEqual(result['assignments'], [])
+        self.assertEqual([(row['task'], row['readiness']) for row in result['pending_readiness']],
+                         [('ui', 'missing')])
+
+
+class ReadinessCliTests(Home):
+    def test_cli_accepts_readiness_and_validates_it_before_any_probe(self):
+        self.profile('work', status(self.home / '.claude-work'))
+        document = self.root / 'plan.json'
+        tasks = [{'id': 'one', 'status': 'pending', 'depends_on': [], 'write_scope': ['a']},
+                 {'id': 'two', 'status': 'pending', 'depends_on': [], 'write_scope': ['b']}]
+        document.write_text(json.dumps({'max_parallel': 2, 'tasks': tasks,
+                                        'readiness': evidence(['work'], ['one'], int(time.time()))}))
+        report, _ = self.run_json('plan', str(document), '--claude', str(self.claude), '--allow', 'work')
+        self.assertEqual([row['task'] for row in report['assignments']], ['one'])
+        self.assertEqual([(row['task'], row['readiness']) for row in report['pending_readiness']],
+                         [('two', 'wrong_task')])
+        (self.home / '.claude-work' / 'probe-record.json').unlink()
+        document.write_text(json.dumps({'max_parallel': 2, 'tasks': tasks,
+                                        'readiness': {'work': {'tasks': 'one'}}}))
+        done = self.cli('plan', str(document), '--claude', str(self.claude), '--allow', 'work')
+        self.assertEqual(done.stderr.strip(), 'worker_pool: error: invalid-readiness')
+        self.assertFalse((self.home / '.claude-work' / 'probe-record.json').exists())
 
 
 if __name__ == '__main__':

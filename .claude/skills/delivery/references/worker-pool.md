@@ -94,10 +94,16 @@ a fixed timeout and an environment of exactly `HOME`, `PATH`, `CLAUDE_CONFIG_DIR
 `USER`. `USER` is the login name of the current real user id from the OS account database.
 The caller's own `USER`, any `LOGNAME` and every API key or token variable are dropped. On
 macOS the native CLI reports a signed-in profile as logged out when `USER` is missing. An
-answer counts only when its `configDirectory` resolves to the queried directory. Profiles
-that share an organization and account (or email when no account id is returned) are
-aliases of one subscription. The same account in two organizations is two subscriptions.
-Identity stays in memory and output names groups only as `s1`, `s2` and so on.
+answer counts only when its `configDirectory` resolves to the queried directory. Within
+one organization, two profiles are aliases of one subscription when their nonblank account
+ids match or their emails match after trimming and lowercasing. Aliasing is transitive, so
+a profile that returns only an email joins the profile that returned the same email with an
+account id. The native CLI always returns an organization and an email and often no account
+id, which is enough. The same account or email in two organizations is two subscriptions.
+When one group ends up with two different account ids it is ambiguous. Its profiles are
+reported `identity_ambiguous`, are never eligible and are not counted, so a subscription is
+never counted twice. Identity stays in memory and output names groups only as `s1`, `s2`
+and so on.
 
 ## The wave file
 
@@ -121,9 +127,18 @@ attempted or completed task whose dependency is not completed (`invalid-flow`).
   ],
   "active_load": {},
   "blocked": [],
-  "holds": {"work": {"availability": "available", "utilization": 0.4}}
+  "holds": {"work": {"availability": "available", "utilization": 0.4}},
+  "readiness": {
+    "work": {"tasks": ["ui"], "checked_at": 1800000000, "reference": "readiness run 7 on work",
+             "observation": "session started and read README.md to completion",
+             "method": "capability_check"}
+  }
 }
 ```
+
+Replace `checked_at` with the epoch seconds of the actual check, for example from
+`date +%s` right after it finished. A value older than 900 seconds or later than the
+planning time does not count.
 
 - `status` is `pending`, `running` (with `profile`), `completed` or `attempted` (with
   `outcome`). Attempted tasks are held and never rescheduled. Only a pending task may have
@@ -131,10 +146,11 @@ attempted or completed task whose dependency is not completed (`invalid-flow`).
 - The caller must supply the tasks that are running and attempted in the current wave and
   any other local work in `active_load`. The planner keeps no state between runs and only
   counts what it is given.
-- With the pool file above, this wave assigns `ui` to `work`, keeps `docs` waiting for
-  capacity because `api` already uses one of the two slots, keeps `release` waiting for its
-  dependencies and holds `load`. Each `{"label": count}` entry in `active_load` takes
-  another slot.
+- With the pool file above and a fresh `checked_at`, this wave assigns `ui` to `work`,
+  keeps `docs` waiting for capacity because `api` already uses one of the two slots, keeps
+  `release` waiting for its dependencies and holds `load`. Each `{"label": count}` entry in
+  `active_load` takes another slot. Without the `readiness` entry `ui` is listed under
+  `pending_readiness` instead and nothing is actionable.
 - `write_scope` entries are relative paths. Tasks that could run together must not overlap.
 - `holds` records observed availability per label. Unknown quota is reported as `unknown`,
   never as free.
@@ -157,25 +173,47 @@ attempted or completed task whose dependency is not completed (`invalid-flow`).
   `eligible: false` with that state as its `reason`, unless `blocked` already applies.
   `quota` is `observed` only for a running `rate_limited` wait or a supplied
   `utilization`, otherwise `unknown`.
+- A subscription whose `rate_limited` or `cooldown` deadline has passed is recovering. It
+  gets exactly one task in the wave across all its labels, marked `"probe": true`, and none
+  at all while the caller reports running work or `active_load` on any of its labels. Other
+  tasks that would have gone there wait with `probe_pending`. Hold every further task for
+  that subscription until the probe task finishes, then record its result as the new hold
+  (for example `available`, or a new `rate_limited` with its `retry_at`) and plan again. A
+  subscription without an elapsed deadline keeps ordinary distribution.
+- `readiness` holds evidence per label from a real benign task run on that exact label, not
+  on an alias. `tasks` lists the wave task ids the check covers, `checked_at` is its epoch
+  time, `reference` points to the run record and `observation` states what completed. Both
+  texts must be nonblank and are never echoed. `method` is `capability_check` (default) or
+  `fallback` when a procedural fallback produced the result, and it is reported as given.
+  Malformed evidence fails the plan with `invalid-readiness` before any probe.
 
-The output lists `assignments` (task, profile, directory, reason), `waiting` (with a reason
-such as `dependencies`, `capacity` or `no_eligible_profile`), `held`, `running`, the
-per-profile report, the effective `max_parallel`, `scope` and `counts`. `execution` is
+The output lists `assignments` (task, profile, directory, reason, `probe`, and `readiness`
+with its method and `checked_at`), `pending_readiness`, `waiting` (with a reason such as
+`dependencies`, `capacity`, `probe_pending` or `no_eligible_profile`), `held`, `running`,
+the per-profile report, the effective `max_parallel`, `scope` and `counts`. `execution` is
 always `none`.
+
+Only `assignments` are actionable. A task routed to a label without usable evidence is
+listed in `pending_readiness` with the same fields, `next` set to `capability_check` and
+`readiness` naming the gap (`missing`, `stale`, `future`, `wrong_task` or `blank`). It still
+takes its slot and its probe turn, so a later plan never overfills the wave.
 
 ## Running the wave
 
 The coordinator runs each assignment in the foreground itself. The planner does not.
 
-1. Check that every assignment names a task that is still pending with completed
+1. Plan once. For each `pending_readiness` entry run *Capability readiness* on its label.
+   `auth status` reporting `loggedIn` is NOT readiness. It does not prove the session
+   starts, that quota remains or that the profile can do the work. Start a real session on
+   that profile and run one benign read-only task to completion.
+2. Add the result to `readiness` for that label, bound to the task ids it covers, and plan
+   again. A failed check is not evidence. Record it as a hold instead.
+3. Check that every assignment names a task that is still pending with completed
    dependencies, and a directory the coordinator expects.
-2. Confirm real readiness just before launch. `auth status` reporting `loggedIn` is NOT
-   readiness. It does not prove the session starts, that quota remains or that the
-   profile can do the work. Start a real session on that profile and run one benign
-   read-only task to completion first. A plan from earlier is not readiness either.
-3. Launch the task in the foreground with `CLAUDE_CONFIG_DIR` set to the assigned directory,
-   within the task's write scope and existing approvals.
-4. Record the outcome. Feed running and attempted tasks into the next wave file and plan
+4. Launch the task in the foreground with `CLAUDE_CONFIG_DIR` set to the assigned directory,
+   within the task's write scope and existing approvals. A probe task runs alone on its
+   subscription until its result is recorded.
+5. Record the outcome. Feed running and attempted tasks into the next wave file and plan
    again. Never relaunch an attempted task automatically.
 
 A signed-in profile is not proof of remaining quota, of a separate subscription beyond the
