@@ -13,8 +13,11 @@ needs a distinct ID, a success criterion, a plausible wrong counterexample, and 
 a reviewer who is not a producer, bound to the current result identity and backed by evidence.
 Machine checks are recorded apart from acceptance, so passing checks alone never pass a
 requirement, and a qualitative requirement also needs manual evidence. Each declared worker
-needs observed capabilities or an explicit fallback. Unresolved warnings, open blockers and
-missing or stale evidence cannot pass. The report holds counts only.
+needs observed capabilities or, per missing capability, a structured fallback executed on the
+current result with a reference and an observation. Each warning needs an explicit
+disposition, and only fixed, accepted or out_of_scope with non-blank text and reason closes
+it. Unresolved warnings, open blockers and missing or stale evidence cannot pass. The report
+holds counts only.
 
 Limits. This checks the consistency of a record written by people or agents. It cannot
 establish that an observation is true, that a reviewer really is independent, or that the
@@ -43,6 +46,9 @@ KINDS = ('measurable', 'qualitative')
 STATUSES = ('passed', 'failed', 'not_run')
 VERDICTS = ('met', 'not_met', 'unknown')
 EVIDENCE_TYPES = ('manual', 'probe')
+DISPOSITIONS = ('fixed', 'accepted', 'out_of_scope', 'unresolved')
+CLOSED_DISPOSITIONS = ('fixed', 'accepted', 'out_of_scope')
+FALLBACK_STATUSES = ('executed', 'proposed', 'untested', 'unavailable')
 LIMITS = ('Consistency check of a human or agent written record only. It does not establish '
           'that observations are true or that reviewers are independent in fact.')
 
@@ -152,12 +158,18 @@ def _shape(record: dict) -> None:
     for item in _objects(record, 'readiness', 'record') or []:
         _text_list(item, 'observed', 'readiness')
         fallbacks = item.get('fallbacks')
-        if fallbacks is not None and not (isinstance(fallbacks, dict) and all(
-                isinstance(value, str) for value in fallbacks.values())):
-            raise InvalidRecord('readiness.fallbacks must map capabilities to text')
+        if fallbacks is None:
+            continue
+        if not (isinstance(fallbacks, dict) and all(
+                isinstance(value, dict) for value in fallbacks.values())):
+            raise InvalidRecord('readiness.fallbacks must map each capability to an object')
+        for value in fallbacks.values():
+            _choice(value, 'status', FALLBACK_STATUSES, 'readiness.fallbacks')
+            _texts(value, ('result', 'reference', 'observation'), 'readiness.fallbacks')
     warnings = _objects(record, 'warnings', 'record') or []
     for item in warnings:
         _texts(item, ('id', 'text', 'resolution'), 'warnings')
+        _choice(item, 'disposition', DISPOSITIONS, 'warnings')
     named = [_text(item.get('id')) for item in warnings if _text(item.get('id'))]
     if len(named) != len(set(named)):
         raise InvalidRecord('warnings entries with an "id" need distinct values')
@@ -254,6 +266,12 @@ class _Review:
         return (bool(item) and item.get('status') == 'passed' and self.is_current(item)
                 and bool(_text(item.get('reference'))))
 
+    def fallback_proven(self, fallback: dict | None) -> bool:
+        """Only a fallback executed on this result, with a reference and an observation, counts."""
+        return (isinstance(fallback, dict) and fallback.get('status') == 'executed'
+                and self.is_current(fallback) and bool(_text(fallback.get('reference')))
+                and bool(_text(fallback.get('observation'))))
+
     def result_identity(self) -> None:
         if not self.result_id:
             self.missing('result-identity-missing', 'result', 'result.id names the judged result')
@@ -277,12 +295,27 @@ class _Review:
             if not isinstance(self.record.get(key), list):
                 self.missing('section-missing', key, 'state an explicit list, empty when none')
         for index, warning in enumerate(self.record.get('warnings') or []):
-            if not _text(warning.get('resolution')):
-                self.missing('warning-unresolved', _text(warning.get('id')) or f'warnings[{index}]',
-                             _text(warning.get('text')) or 'warning has no resolution')
+            self.warning(index, warning)
         blockers = self.record.get('blockers')
         for blocker in blockers if isinstance(blockers, list) else []:
             self.missing('blocker-open', 'blockers', _text(blocker) or 'unnamed blocker')
+
+    def warning(self, index: int, warning: dict) -> None:
+        """Only an explicit closing disposition with text and a reason closes a warning."""
+        disposition = warning.get('disposition')
+        if disposition is None:
+            problem = 'warning has no disposition'
+        elif disposition not in CLOSED_DISPOSITIONS:
+            problem = 'warning disposition is unresolved'
+        elif not _text(warning.get('text')):
+            problem = 'warning has no text'
+        elif not _text(warning.get('resolution')):
+            problem = f'warning disposition {disposition} gives no reason'
+        else:
+            return
+        subject = _text(warning.get('id')) or f'warnings[{index}]'
+        text = _text(warning.get('text'))
+        self.missing('warning-unresolved', subject, f'{problem} ({text})' if text else problem)
 
     def workers(self) -> None:
         declared = self.record['plan'].get('workers')
@@ -302,9 +335,11 @@ class _Review:
                 self.missing('worker-needs-missing', name,
                              'a declared worker lists the capabilities it needs')
             for need in _strings(worker.get('needs')):
-                if need not in _strings(entry.get('observed')) and not _text(fallbacks.get(need)):
+                if need not in _strings(entry.get('observed')) and not self.fallback_proven(
+                        fallbacks.get(need)):
                     self.missing('worker-not-ready', name,
-                                 f'capability "{need}" was not observed and has no fallback')
+                                 f'capability "{need}" was not observed and has no fallback '
+                                 'executed on this result with a reference and an observation')
         for name in observed:
             self.missing('worker-unplanned', name or 'readiness', 'readiness names no planned worker')
 

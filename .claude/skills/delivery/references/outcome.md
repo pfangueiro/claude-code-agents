@@ -58,7 +58,11 @@ Save this as `outcome.json` and run the command above. It prints a PASS verdict.
     {
       "worker": "editor-agent",
       "observed": ["video-render"],
-      "fallbacks": {"voice-synthesis": "Narration recorded by a person and supplied as a file"}
+      "fallbacks": {
+        "voice-synthesis": {"status": "executed", "result": "cut-3",
+                            "reference": "audio/narration-take-2.wav",
+                            "observation": "A person recorded narration for all seven scenes"}
+      }
     }
   ],
   "checks": [
@@ -100,7 +104,8 @@ Save this as `outcome.json` and run the command above. It prints a PASS verdict.
     }
   ],
   "warnings": [
-    {"text": "Render reported a dropped frame", "resolution": "Rendered again, log is clean"}
+    {"text": "Render reported a dropped frame", "disposition": "fixed",
+     "resolution": "Rendered again, log is clean"}
   ],
   "blockers": []
 }
@@ -116,16 +121,19 @@ Save this as `outcome.json` and run the command above. It prints a PASS verdict.
 | `producers` | Everyone who produced the result |
 | `plan.requirements` | Declared before the work. Each has a distinct `id`, a `criterion`, a plausible wrong `counterexample`, a `kind` of `measurable` or `qualitative` and optional planned `checks` |
 | `plan.workers` | Each worker with a non-empty list of `needs`. Write an empty list for solo work |
-| `readiness` | One entry per declared worker with the `observed` capabilities and explicit `fallbacks` by capability. Required when workers are declared |
+| `readiness` | One entry per declared worker with the `observed` capabilities and optional `fallbacks` by capability. Required when workers are declared |
+| `fallbacks` | Each needed capability that was not observed maps to an object with a `status` of `executed`, `proposed`, `untested` or `unavailable`, the `result` it ran on, a `reference` and an `observation`. Only `executed` on the current result with a non-blank reference and observation covers the capability |
 | `checks` | Machine check results with `id`, `result`, `status` of `passed`, `failed` or `not_run`, and a `reference` to the log |
 | `assessment` | One judgment per requirement with `result`, `reviewer`, `verdict` of `met`, `not_met` or `unknown`, and `evidence` |
 | `evidence` | `manual` items carry a `reference` and an `observation`. `probe` items cite the `id` of a recorded check. Optional `expected` and `observed` values come as a pair and must be equal |
-| `warnings` | Each with `text`, a non-blank `resolution` and an optional distinct `id`. Write an empty list when there are none |
+| `warnings` | Each with non-blank `text`, a `disposition` of `fixed`, `accepted`, `out_of_scope` or `unresolved`, a non-blank `resolution` giving the reason and an optional distinct `id`. Write an empty list when there are none |
 | `blockers` | Open blockers as text. Write an empty list when there are none |
 
 Text fields hold text and list fields hold lists of non-empty text. A field of another type,
 such as a single text where a list belongs, makes the record INVALID rather than an empty list.
-So do repeated readiness entries for one worker, repeated warning IDs and a result file path
+So do a fallback given as bare text instead of an object, an unknown enum value such as a
+warning `disposition` or a fallback `status` outside the four listed, repeated
+readiness entries for one worker, repeated warning IDs and a result file path
 that is absolute, climbs out of the record directory, names no file (such as `.`) or holds a
 NUL character. Numbers must be finite, so `NaN`, `Infinity` and values that overflow are
 INVALID, as is a record nested too deeply to read. Evidence should cover what the criterion
@@ -148,8 +156,9 @@ INCOMPLETE comes from any of the following.
 - A judgment without usable evidence, or a qualitative requirement backed by probes alone
 - Evidence with only one of `expected` and `observed`, or a probe whose check is not recorded, lacks a log reference or did not pass on this result
 - A planned check that is absent, not run, without a log reference or from another result
-- A declared worker without needs, without a readiness observation, or with a needed capability that has no fallback
-- An unresolved warning, an open blocker, or a missing `warnings`, `blockers`, `plan.workers` or (with declared workers) `readiness` section
+- A declared worker without needs, without a readiness observation, or with a needed capability that was not observed and whose fallback is missing, `proposed`, `untested`, `unavailable`, from another result or without a reference or observation. Fallback text is never parsed for meaning
+- A warning whose `disposition` is missing or `unresolved`, or whose `text` or `resolution` reason is blank. The disposition is read only from its field and never inferred from the `resolution` text
+- An open blocker, or a missing `warnings`, `blockers`, `plan.workers` or (with declared workers) `readiness` section
 
 Passing machine checks never satisfy a requirement on their own. The report gives counts
 and the state of each requirement. It gives no percentage or score. A planned check counts

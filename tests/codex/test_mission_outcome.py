@@ -47,6 +47,13 @@ def check(cid, status='passed'):
     return {'id': cid, 'result': RESULT, 'status': status, 'reference': f'logs/{cid}.log'}
 
 
+def fallback(**fields):
+    item = {'status': 'executed', 'result': RESULT, 'reference': 'logs/narration-take-1.txt',
+            'observation': 'a person recorded narration for all six scenes'}
+    item.update(fields)
+    return {key: value for key, value in item.items() if value is not None}
+
+
 def record(requirements, assessment, checks=(), workers=(), readiness=()):
     return {'schema': 'mission-outcome/v1', 'mission': 'synthetic mission',
             'result': {'id': RESULT}, 'producers': ['maker-a'],
@@ -141,6 +148,19 @@ class PassingMissions(OutcomeCase):
         blocks = re.findall(r'```json\n(.*?)```', REFERENCE.read_text(encoding='utf-8'), re.S)
         self.assertTrue(blocks, 'reference has no json example')
         self.check(blocks[0], PASS, 'PASS')
+
+    def test_reference_example_fallback_needs_executed_proof(self):
+        block = re.findall(r'```json\n(.*?)```', REFERENCE.read_text(encoding='utf-8'), re.S)[0]
+        example = json.loads(block)
+        fallbacks = example['readiness'][0]['fallbacks']
+        self.assertTrue(fallbacks, 'reference example shows no fallback')
+        need = next(iter(fallbacks))
+        fallbacks[need] = 'UNAVAILABLE; no fallback has been tested'
+        self.check(example, USAGE, 'INVALID')
+        for status in ('unavailable', 'untested', 'proposed'):
+            with self.subTest(status):
+                fallbacks[need] = {'status': status}
+                self.check(example, INCOMPLETE, 'INCOMPLETE', 'worker-not-ready')
 
     def test_checker_stays_offline_and_separate_from_the_controller(self):
         source = SCRIPT.read_text(encoding='utf-8')
@@ -243,11 +263,35 @@ class VideoMission(OutcomeCase):
         data['readiness'][0]['observed'] = ['video-render']
         self.check(data, INCOMPLETE, 'INCOMPLETE', 'worker-not-ready')
 
-    def test_explicit_fallback_covers_the_missing_capability(self):
+    def with_fallback(self, **fields):
         data = video()
         data['readiness'][0]['observed'] = ['video-render']
-        data['readiness'][0]['fallbacks'] = {'voice-synthesis': 'human narrator records the track'}
-        self.check(data, PASS, 'PASS')
+        data['readiness'][0]['fallbacks'] = {'voice-synthesis': fallback(**fields)}
+        return data
+
+    def test_executed_fallback_on_this_result_covers_the_missing_capability(self):
+        self.check(self.with_fallback(), PASS, 'PASS')
+
+    def test_fallback_that_was_not_executed_on_this_result_is_not_ready(self):
+        cases = {
+            'proposed': {'status': 'proposed'},
+            'untested': {'status': 'untested'},
+            'unavailable': {'status': 'unavailable'},
+            'status missing': {'status': None},
+            'stale result': {'result': 'candidate-1'},
+            'result missing': {'result': None},
+            'reference missing': {'reference': ' '},
+            'observation missing': {'observation': None},
+        }
+        for name, fields in cases.items():
+            with self.subTest(name):
+                self.check(self.with_fallback(**fields), INCOMPLETE, 'INCOMPLETE',
+                           'worker-not-ready')
+
+    def test_fallback_for_another_capability_does_not_cover_the_need(self):
+        data = self.with_fallback()
+        data['readiness'][0]['fallbacks'] = {'video-render': fallback()}
+        self.check(data, INCOMPLETE, 'INCOMPLETE', 'worker-not-ready')
 
     def test_declared_worker_without_readiness_is_incomplete(self):
         data = video()
@@ -311,7 +355,8 @@ class RecordDiscipline(OutcomeCase):
 
     def test_warnings_and_blockers(self):
         resolved = workshop()
-        resolved['warnings'] = [{'text': 'room change', 'resolution': 'new room confirmed'}]
+        resolved['warnings'] = [{'text': 'room change', 'disposition': 'fixed',
+                                 'resolution': 'new room confirmed'}]
         self.check(resolved, PASS, 'PASS')
         open_warning = workshop()
         open_warning['warnings'] = [{'text': 'speaker unconfirmed', 'resolution': None}]
@@ -377,6 +422,19 @@ class UsageAndInvalidRecords(OutcomeCase):
             'probe check number': lambda d: d['assessment'][0]['evidence'][0].update(check=1),
             'check reference object': lambda d: d['checks'][0].update(reference={'log': 'x'}),
             'warning resolution number': lambda d: d.update(warnings=[{'text': 'x', 'resolution': 1}]),
+            'fallback bare text': lambda d: d['readiness'][0].update(fallbacks={
+                'voice-synthesis': 'UNAVAILABLE; no fallback has been tested'}),
+            'fallback null': lambda d: d['readiness'][0].update(fallbacks={'voice-synthesis': None}),
+            'fallback status unknown': lambda d: d['readiness'][0].update(fallbacks={
+                'voice-synthesis': fallback(status='planned')}),
+            'fallback status text case': lambda d: d['readiness'][0].update(fallbacks={
+                'voice-synthesis': fallback(status='EXECUTED')}),
+            'fallback reference number': lambda d: d['readiness'][0].update(fallbacks={
+                'voice-synthesis': fallback(reference=3)}),
+            'fallback observation list': lambda d: d['readiness'][0].update(fallbacks={
+                'voice-synthesis': fallback(observation=['x'])}),
+            'fallback result number': lambda d: d['readiness'][0].update(fallbacks={
+                'voice-synthesis': fallback(result=2)}),
         }
         for name, mutate in cases.items():
             with self.subTest(name):
@@ -545,6 +603,59 @@ class TruthfulVerdicts(OutcomeCase):
         data['warnings'] = [{'text': ' ', 'resolution': ' '}]
         report = self.check(data, INCOMPLETE, 'INCOMPLETE', 'warning-unresolved')
         self.assertTrue(all(f['subject'] and f['detail'] for f in report['findings']))
+
+    def test_unresolved_disposition_is_not_inferred_from_free_text(self):
+        data = workshop()
+        data['warnings'] = [{'text': 'speaker unconfirmed', 'resolution': 'unresolved'}]
+        report = self.check(data, INCOMPLETE, 'INCOMPLETE', 'warning-unresolved')
+        self.assertEqual(report['counts']['warnings_unresolved'], 1)
+
+    def test_explicit_unresolved_disposition_is_incomplete(self):
+        data = workshop()
+        data['warnings'] = [{'text': 'speaker unconfirmed', 'disposition': 'unresolved',
+                             'resolution': 'still waiting for a reply'}]
+        report = self.check(data, INCOMPLETE, 'INCOMPLETE', 'warning-unresolved')
+        self.assertEqual(report['counts']['warnings_unresolved'], 1)
+
+    def test_closing_dispositions_with_reasons_pass(self):
+        for disposition in ('fixed', 'accepted', 'out_of_scope'):
+            with self.subTest(disposition):
+                data = workshop()
+                data['warnings'] = [{'text': 'speaker unconfirmed', 'disposition': disposition,
+                                     'resolution': 'speaker confirmed by email'}]
+                report = self.check(data, PASS, 'PASS')
+                self.assertEqual(report['counts']['warnings_unresolved'], 0)
+
+    def test_closing_disposition_needs_text_and_reason(self):
+        for name, warning in (
+                ('blank reason', {'text': 'room change', 'disposition': 'fixed', 'resolution': ' '}),
+                ('no reason', {'text': 'room change', 'disposition': 'accepted'}),
+                ('blank text', {'text': ' ', 'disposition': 'fixed', 'resolution': 'rebooked'}),
+                ('no text', {'disposition': 'out_of_scope', 'resolution': 'later phase'})):
+            with self.subTest(name):
+                data = workshop()
+                data['warnings'] = [warning]
+                report = self.check(data, INCOMPLETE, 'INCOMPLETE', 'warning-unresolved')
+                self.assertEqual(report['counts']['warnings_unresolved'], 1)
+
+    def test_unknown_disposition_is_invalid(self):
+        for value in ('resolved', 'Fixed', 7, ['fixed']):
+            with self.subTest(value=value):
+                data = workshop()
+                data['warnings'] = [{'text': 'room change', 'disposition': value,
+                                     'resolution': 'rebooked'}]
+                self.check(data, USAGE, 'INVALID')
+
+    def test_each_open_warning_is_counted_once(self):
+        data = workshop()
+        data['warnings'] = [
+            {'id': 'w1', 'text': 'room change', 'disposition': 'fixed', 'resolution': 'rebooked'},
+            {'id': 'w2', 'text': 'speaker unconfirmed', 'resolution': 'unresolved'},
+            {'id': 'w3', 'text': 'catering late', 'disposition': 'unresolved', 'resolution': ' '}]
+        report = self.check(data, INCOMPLETE, 'INCOMPLETE', 'warning-unresolved')
+        self.assertEqual(report['counts']['warnings_unresolved'], 2)
+        subjects = [f['subject'] for f in report['findings'] if f['code'] == 'warning-unresolved']
+        self.assertEqual(subjects, ['w2', 'w3'])
 
 
 if __name__ == '__main__':
