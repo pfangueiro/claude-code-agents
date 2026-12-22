@@ -1346,15 +1346,11 @@ class LifecycleTests(unittest.TestCase):
         self.assertTrue(wait_until(self.marker.exists))
         self.assertEqual(owned.poll().state, 'running')
         started = time.monotonic()
-        self.assertEqual(providers.request_stop(attempt), 'owned')
+        stop_status = providers.request_stop(attempt)
         self.assertEqual(run_to_settled(owned).state, 'exited')
         self.assertLess(time.monotonic() - started, 10.0)
         outcome = providers.finalize(attempt, owned)
-        exit_record = self.exit_record(attempt)
-        self.assertEqual((exit_record['termination'], exit_record['stopSource']), ('stopped', 'file'))
-        self.assertEqual(outcome.category, 'interrupted')
-        self.assertIn('termination-stopped', outcome.reasons)
-        self.assertFalse(outcome.execution_admitted)
+        self.assert_stop_honored(stop_status, self.exit_record(attempt), outcome)
 
     def test_escaped_descendant_is_reported_incomplete(self):
         escape_file = self.ws.root / 'escaped.pid'
@@ -1482,10 +1478,37 @@ class LifecycleTests(unittest.TestCase):
         self.assertTrue(wait_until(self.marker.exists))
         attached = providers.attach(attempt)
         self.assertEqual(attached.poll().state, 'running')
-        self.assertEqual(attached.request_stop(), 'owned')
+        stop_status = attached.request_stop()
         run_to_settled(attached, timeout=15.0)
         outcome = providers.finalize(attempt)
-        self.assertEqual(outcome.category, 'interrupted')
+        self.assert_stop_honored(stop_status, self.exit_record(attempt), outcome)
+
+    def test_stop_honored_before_identity_is_observed_direct_and_attached(self):
+        """Forced order on both STOP paths: the bootstrap honors the durable STOP and is reaped
+        before identity is observed. Only the final exit evidence proves the stop."""
+        env = self.ws.plan(events=claude_events()[:1], sleep=30, marker=str(self.marker))
+        for path in ('direct', 'attached'):
+            with self.subTest(path):
+                self.marker.unlink(missing_ok=True)
+                attempt = self.ws.attempt('claude')
+                launched = self.launch(attempt, env)
+                self.assertTrue(wait_until(self.marker.exists))
+                handle = providers.attach(attempt) if path == 'attached' else launched
+                self.assertEqual(handle.poll().state, 'running')
+                with identity_observed_after_exit(launched):
+                    stop_status = (handle.request_stop() if path == 'attached'
+                                   else providers.request_stop(attempt))
+                self.assertEqual(stop_status, 'not-owned')  # the forced ordering really ran
+                self.assertIsNotNone(launched._popen.returncode)  # bootstrap exited before identify
+                run_to_settled(handle, timeout=15.0)
+                outcome = providers.finalize(attempt, launched if path == 'direct' else None)
+                exit_record = self.exit_record(attempt)
+                self.assert_stop_honored(stop_status, exit_record, outcome)
+                for other in ('unknown', 'not-spawned', None):
+                    with self.subTest(status=other), self.assertRaises(AssertionError):
+                        self.assert_stop_honored(other, exit_record, outcome)
+                with self.assertRaises(AssertionError):
+                    self.assert_stop_honored(stop_status, {**exit_record, 'stopSource': None}, outcome)
 
     def test_unrelated_process_is_never_signalled(self):
         sleeper = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'],

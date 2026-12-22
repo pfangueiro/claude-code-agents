@@ -1746,8 +1746,13 @@ class CommandLifecycle(GitEffectsCase):
                              cancel=HookStarted(pid_file))
         self.assertEqual((outcome.status, outcome.reason), (fx.CANCELLED, 'commit-cancelled'), outcome.as_dict())
         commit = outcome.commands[-1]
-        self.assertEqual((commit.cancelled, commit.stop_status, commit.termination), (True, 'owned', 'stopped'))
-        self.assertEqual(self.lifecycle(commit)['stopSource'], 'file')
+        self.assertEqual((commit.cancelled, commit.termination), (True, 'stopped'))
+        # STOP is durable before identity is observed, so the bootstrap may exit first. Only the
+        # final file-stop evidence proves the stop. 'unknown' or an error is never accepted.
+        self.assertIn(commit.stop_status, ('owned', 'not-owned'))
+        life = self.lifecycle(commit)
+        self.assertEqual((life['termination'], life['stopSource'], life['signalsSent'][:1]),
+                         ('stopped', 'file', ['SIGTERM']))
         self.assertTrue(process_gone(int(pid_file.read_text())))
         self.assertEqual((Path(worktree) / 'README.md').read_text(), 'work\n')
         self.assertEqual(self.rev(branch), self.base_sha)
@@ -1772,14 +1777,18 @@ class CommandLifecycle(GitEffectsCase):
         self.assertEqual(sorted(os.listdir(self.evidence)), calls_before)
         self.assertEqual(self.rev(branch), self.base_sha)
         # Engine STOP through the typed reference acts only on the positively owned bootstrap.
-        self.assertEqual(fx._process.request_stop(held[0]['attempt']), 'owned')
+        # STOP is published before identity is observed, so a bootstrap that already honored it
+        # reads 'not-owned'. The final lifecycle below proves the file stop either way.
+        self.assertIn(fx._process.request_stop(held[0]['attempt']), ('owned', 'not-owned'))
         self.wait_state(owned, {'exited'})
         inspected = {item.attempt: item for item in fx.inspect_commands(str(self.evidence))}
         self.assertEqual((inspected[str(owned.attempt)].state, inspected[str(owned.attempt)].hold), ('exited', True))
         self.assertFalse((owned.attempt / 'lifecycle.json').exists(), 'inspection must stay read-only')
         observation = self.observe(fx.TASK_COMMIT, spec)
         self.assertEqual((observation.state, observation.reason), (fx.UNKNOWN, 'prior-mutation-unclean'))
-        self.assertEqual(json.loads((owned.attempt / 'lifecycle.json').read_text())['termination'], 'stopped')
+        life = json.loads((owned.attempt / 'lifecycle.json').read_text())
+        self.assertEqual((life['termination'], life['stopSource'], life['signalsSent'][:1]),
+                         ('stopped', 'file', ['SIGTERM']))
         self.assertEqual(self.rev(branch), self.base_sha)
 
 
