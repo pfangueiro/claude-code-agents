@@ -9,6 +9,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Outcome check in both editions. `delivery/scripts/outcome.py check FILE` and
+  `delivery/references/outcome.md` check a substantial mission outcome before claims are
+  made. Each criterion needs counterexamples, anchored evidence and an independent
+  assessment, every warning needs an explicit disposition, observed capabilities are
+  recorded, and progress is reported as counts. It checks structure, not semantic truth.
+  Simple read-only questions stay direct.
+
+- Alternate Claude profile homes. `scripts/install-profile.py --claude-home ABSOLUTE` with
+  `--dry-run`, `--apply` or `--check` installs committed skills, agents, commands, rules and
+  lib into a real owned profile home and records them in a separate
+  `.sdlc-profile/manifest.json`. It writes no settings, hooks or logins. A home with an
+  existing delivery-only install is first brought current with `scripts/install-delivery.py`
+  (`--dry-run`, update, `--check`), and ownership never overlaps. Each profile is updated
+  explicitly, with no discovery. The default broad install is unchanged.
+
+- `./framework update sync` previews and `./framework update sync --yes` applies an update
+  of an existing installation after `git pull --ff-only` and review of a trusted commit. It
+  writes a private temporary plan and runs the ordinary guarded apply, accepts `--home`,
+  `--source` and `--edition`, and never runs automatically after a pull. The documented plan
+  and apply steps and the clean checkout guidance are unchanged.
+
+- Opt-in worker pool planning in both editions. `delivery/scripts/worker_pool.py` discovers
+  profile directories offline, probes sign-in per owner allowlist, and balances dependencies
+  and load to plan a first wave (`delivery/references/worker-pool.md`). It has no executor and
+  guarantees no usage. Owners opt in explicitly, and accounts are never enumerated at
+  startup. Controller interfaces are unchanged, and runtime digest changes need an explicit
+  `reconcile` where applicable. Workflow counts are unchanged.
+
 - Material-decision agreement in both editions (delivery rule, `delivery` SKILL and the
   outcome contract's *Decisions* field; pointers in the Codex AGENTS block and execute
   guides). Codex and an actual Claude execution each give an explicit position on the same
@@ -286,6 +314,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Agent evaluation support and verification grading now reports deterministic unknowns and
+  flags free prose content as unassessed. Verdicts are unchanged, and the cross-domain
+  examples are test-only.
+
+- STOP tests accept a real supervised child that already exited before ownership was
+  observed only when final stopped-by-file evidence is present. No runtime change.
+
 - Reuse-first capability authoring in both editions. `meta-agent` and `skill-creator`
   (Claude agents and Codex overrides) now check for an existing skill or specialist first,
   extend it when it fits, honor a suitable explicit request and explain an unsuitable one;
@@ -525,6 +560,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   policy and changes no default (input `3618b31`).
 
 ### Fixed
+
+- `verified-handoff` `evidence.py` v1 keeps the symlink alias of a command, including a
+  virtual environment interpreter, and resolves relative PATH entries in the command cwd.
+  The v1 receipt schema is unchanged.
 
 - Restored the mandatory security review in the Codex edition: one canonical
   `## Security review` clause in `delivery/references/acceptance-by-task.md` (all risk

@@ -9,7 +9,8 @@
 ./framework settings  Optional extras and display preferences (the same helper). It saves only
                       when a settings option is given.
 ./framework update    The safe updater for an existing installation (scripts/framework_update.py),
-                      loaded only for this command; its own --help lists what it accepts.
+                      loaded only for this command; its own --help lists what it accepts
+                      (plan, apply, and sync to preview or, with --yes, apply in one step).
 
 The root ./framework launcher only loads this module; nothing is installed on PATH. Python 3.11+,
 standard library only. The Codex part of the source comparison also needs the declared Codex
@@ -53,9 +54,11 @@ One entry point for this framework source checkout.
   settings  Optional extras and how to change each one. Saves display preferences or
             reviewed extras only when you pass a settings option ({INVOCATION} settings --help).
   update    The safe updater for an existing installation: it plans first and changes files
-            only on its explicit apply step ({INVOCATION} update --help). It does not pull new
-            source and does not install for the first time (use ./install.sh or
-            ./install-codex.sh for that).
+            only on its explicit apply step ({INVOCATION} update --help). After you pull and
+            review a trusted commit, `{INVOCATION} update sync` previews the update and
+            `{INVOCATION} update sync --yes` applies it through the same guarded apply. It
+            does not pull new source, never runs by itself after a pull and does not install
+            for the first time (use ./install.sh or ./install-codex.sh for that).
 
 From another folder, run the installed helper (status and settings only):
   python3 ~/.claude/lib/framework_settings.py    Claude install
