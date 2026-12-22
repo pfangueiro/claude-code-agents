@@ -7,6 +7,9 @@
          before running any source code, then recomputes the plan from that exact clean committed
          source and the current target under a cooperative lock, refuses any difference, backs up every
          affected file, then applies one guarded transaction and verifies the result.
+  sync   Convenience for an existing install after the owner updated the checkout. Without --yes it
+         prints the plan and writes nothing. With --yes it writes the plan to a private temporary
+         file, runs the unchanged apply on it in the same foreground process and removes the file.
 
 Only integrations that are already installed are updated (or the explicitly selected ones,
 which must already be installed); nothing is newly installed. Claude ownership is proven
@@ -2083,27 +2086,79 @@ def plan_command(args: argparse.Namespace) -> dict:
     return document
 
 
+SYNC_PREFIX = 'sdlc-framework-sync-'
+SYNC_DRY_RUN_NOTE = 'sync without --yes: this is the plan only and nothing was written; rerun with --yes to apply it'
+SYNC_NOTE = ('sync: this run wrote a private temporary plan, applied it through apply (same source and target '
+             'binding, backup and rollback) and then removed that plan')
+
+
+def remove_sync_plan(directory: Path, plan_file: Path) -> list[str]:
+    """Remove the temporary plan and its private directory; report (never hide) a failure."""
+    try:
+        if entry_kind(plan_file) is not None:
+            os.unlink(plan_file)
+        os.rmdir(directory)
+    except OSError as err:
+        return [f'the temporary sync plan could not be removed ({err.strerror}): {directory}']
+    return []
+
+
+def sync_command(args: argparse.Namespace) -> dict:
+    """Without --yes: the read-only plan. With --yes: plan into a private temporary file, then
+    apply it with the unchanged apply path, which recomputes and binds it under the lock."""
+    if not args.yes:
+        document = plan_command(argparse.Namespace(source=args.source, home=args.home, edition=args.edition, out=None))
+        document['notes'].append(SYNC_DRY_RUN_NOTE)
+        return document
+    directory = Path(tempfile.mkdtemp(prefix=SYNC_PREFIX)).resolve(strict=True)
+    plan_file = directory / 'plan.json'
+    try:
+        plan_command(argparse.Namespace(source=args.source, home=args.home, edition=args.edition, out=plan_file))
+        result = apply_update(plan_file)
+    finally:
+        cleanup_notes = remove_sync_plan(directory, plan_file)
+    result['notes'] += [SYNC_NOTE] + cleanup_notes
+    return result
+
+
+def add_plan_arguments(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument('--source', type=Path, default=Path(__file__).resolve().parent.parent,
+                        help='clean framework checkout (default: the checkout owning this script)')
+    parser.add_argument('--home', type=Path, default=None, help='home-shaped target directory (default: your home)')
+    parser.add_argument('--edition', choices=('claude', 'codex', 'both'), default=None,
+                        help='update only these installed integrations (default: every installed one)')
+
+
 def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest='command', required=True)
     plan = commands.add_parser('plan', help='read-only: print a PLAN_READY document (executed: false)')
-    plan.add_argument('--source', type=Path, default=Path(__file__).resolve().parent.parent,
-                      help='clean framework checkout (default: the checkout owning this script)')
-    plan.add_argument('--home', type=Path, default=None, help='home-shaped target directory (default: your home)')
-    plan.add_argument('--edition', choices=('claude', 'codex', 'both'), default=None,
-                      help='update only these installed integrations (default: every installed one)')
+    add_plan_arguments(plan)
     plan.add_argument('--out', type=Path, default=None,
                       help='also write the plan as a new 0600 file inside a private (0700) directory')
     apply = commands.add_parser('apply', help='apply a reviewed private plan after recomputing and matching it')
     apply.add_argument('--plan', type=Path, required=True, help='private plan file written by plan --out')
+    sync = commands.add_parser('sync', help='plan and apply in one foreground run (needs --yes; '
+                                            'without it, print the plan and write nothing)')
+    add_plan_arguments(sync)
+    sync.add_argument('--yes', action='store_true',
+                      help='apply now through a private temporary plan; without it nothing is written')
     return parser.parse_args(argv)
+
+
+def run_command(args: argparse.Namespace) -> dict:
+    if args.command == 'plan':
+        return plan_command(args)
+    if args.command == 'sync':
+        return sync_command(args)
+    return apply_update(args.plan)
 
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     try:
         with scrubbed_git_environment():
-            document = plan_command(args) if args.command == 'plan' else apply_update(args.plan)
+            document = run_command(args)
     except UpdateError as err:
         document = result_document(err.status, executed=False, error=str(err))
     except Exception as err:  # noqa: BLE001 - reported as metadata only, never contents
