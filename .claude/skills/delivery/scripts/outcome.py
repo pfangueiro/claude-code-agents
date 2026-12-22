@@ -19,7 +19,10 @@ same proof. A capability name alone is never evidence. Expected and observed val
 compared exactly, numbers by value without float rounding and booleans only with booleans.
 Each warning needs an explicit disposition, and only fixed, accepted or out_of_scope with
 non-blank text and reason closes it. Unresolved warnings, open blockers and missing or stale
-evidence cannot pass. The report holds counts only.
+evidence cannot pass. The report holds counts, a state per requirement and every finding. A
+requirement state reflects only the findings raised while that requirement was judged, so a
+check, warning or worker that shares its ID never changes it, while the overall verdict still
+counts every finding.
 
 Limits. This checks the consistency of a record written by people or agents. It cannot
 establish that an observation is true, that a reviewer really is independent, or that the
@@ -300,6 +303,9 @@ class _Review:
         self.record = record
         self.base = base
         self.findings: list[dict] = []
+        # Findings raised while each requirement was judged. Subjects are free text shared with
+        # check, warning and worker IDs, so a matching subject alone never ties a finding to one.
+        self.owned: dict[str, list[dict]] = {}
         self.result_id = _text(record['result'].get('id'))
         self.checks = {_text(item['id']): item for item in record.get('checks') or []}
         self.producers = {name.casefold() for name in _strings(record.get('producers'))}
@@ -493,9 +499,11 @@ class _Review:
         self.workers()
         self.machine_checks()
         for requirement in requirements:
+            start = len(self.findings)
             self.specification(requirement)
             self.declared_checks(requirement)
             self.judgment(requirement, judged.pop(_text(requirement['id']), None))
+            self.owned[_text(requirement['id'])] = self.findings[start:]
         for rid in judged:
             self.missing('requirement-unplanned', rid, 'assessed requirement is not in the plan')
         return self.report(requirements)
@@ -506,7 +514,7 @@ class _Review:
         states = []
         for requirement in requirements:
             rid = _text(requirement['id'])
-            own = {finding['level'] for finding in self.findings if finding['subject'] == rid}
+            own = {finding['level'] for finding in self.owned.get(rid, [])}
             state = 'not_met' if 'fail' in own else 'unresolved' if own else 'met'
             states.append({'id': rid, 'state': state})
         planned = {name for item in requirements for name in _strings(item.get('checks'))}

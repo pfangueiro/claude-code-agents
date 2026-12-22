@@ -796,5 +796,58 @@ class TruthfulVerdicts(OutcomeCase):
         self.assertEqual(subjects, ['w2', 'w3'])
 
 
+class RequirementTally(OutcomeCase):
+    """A requirement state reflects only findings raised while that requirement was judged."""
+
+    def states(self, report):
+        return {item['id']: item['state'] for item in report['requirements']}
+
+    def test_unrelated_failed_check_named_like_a_requirement_leaves_it_met(self):
+        data = video()
+        data['checks'].append(check('narration', 'failed'))
+        report = self.check(data, FAIL, 'FAIL', 'check-failed')
+        self.assertEqual(self.states(report), {'right-film': 'met', 'narration': 'met'})
+        self.assertEqual(report['counts']['met'], 2)
+        self.assertEqual(report['counts']['not_met'], 0)
+        self.assertEqual(report['counts']['checks_failed'], 1)
+        self.assertIn('narration', [f['subject'] for f in report['findings']
+                                    if f['code'] == 'check-failed'])
+
+    def test_warning_named_like_a_requirement_leaves_it_met(self):
+        data = video()
+        data['warnings'] = [{'id': 'narration', 'text': 'music licence pending'}]
+        report = self.check(data, INCOMPLETE, 'INCOMPLETE', 'warning-unresolved')
+        self.assertEqual(self.states(report)['narration'], 'met')
+        self.assertEqual(report['counts']['unresolved'], 0)
+        self.assertEqual(report['counts']['warnings_unresolved'], 1)
+
+    def test_readiness_named_like_a_requirement_leaves_it_met(self):
+        data = video()
+        data['plan']['workers'].append({'id': 'right-film', 'needs': ['colour-grade']})
+        data['readiness'].append({'worker': 'narration', 'observed': []})
+        report = self.check(data, INCOMPLETE, 'INCOMPLETE', 'worker-unplanned')
+        codes = {f['subject']: f['code'] for f in report['findings']}
+        self.assertEqual(codes, {'right-film': 'worker-not-ready',
+                                 'narration': 'worker-unplanned'})
+        self.assertEqual(self.states(report), {'right-film': 'met', 'narration': 'met'})
+
+    def test_declared_failed_check_still_fails_its_own_requirement(self):
+        data = video()
+        data['checks'][1] = check('audio-stream', 'failed')
+        data['checks'].append(check('right-film', 'failed'))
+        report = self.check(data, FAIL, 'FAIL', 'check-failed')
+        self.assertEqual(self.states(report), {'right-film': 'met', 'narration': 'not_met'})
+        self.assertEqual(report['counts']['not_met'], 1)
+        self.assertEqual(report['counts']['checks_failed'], 2)
+        self.assertEqual(report['counts']['checks_passed'], 1)
+
+    def test_requirement_own_gap_stays_unresolved_beside_a_colliding_failure(self):
+        data = video()
+        data['assessment'][1]['verdict'] = 'unknown'
+        data['checks'].append(check('right-film', 'failed'))
+        report = self.check(data, FAIL, 'FAIL', 'judgment-missing')
+        self.assertEqual(self.states(report), {'right-film': 'met', 'narration': 'unresolved'})
+
+
 if __name__ == '__main__':
     unittest.main()
