@@ -207,9 +207,11 @@ Only `assignments` are actionable. A task routed to a label without usable evide
 listed in `pending_readiness` with the same fields, `next` set to `capability_check` and
 `readiness` naming the gap (`missing`, `stale`, `future`, `predates_hold`, `wrong_task` or
 `blank`). It still takes its slot and its probe turn, so a later plan never overfills the
-wave. A `predates_hold` entry is provisional. It keeps the slot against `max_parallel` and
-the single probe turn of its subscription, and it is left out of the reported profile
-`load` because nothing was launched for it.
+wave. Every `pending_readiness` entry is provisional, whatever its gap. It keeps the slot
+against `max_parallel`, its place in balancing and the single probe turn of its
+subscription, and it is left out of the reported profile `load`. That `load` is projected
+from running work, `active_load` and ready `assignments` only. It is a planning figure, and
+the planner launches nothing.
 
 ## Running the wave
 

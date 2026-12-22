@@ -82,8 +82,10 @@ plan FILE
 A logged-in auth status is not readiness. Only an assignment backed by fresh readiness
 evidence bound to its task is actionable. A pending_readiness entry still takes its slot
 and names the label to check (next ``capability_check``). Run that check, then plan again.
-An entry that predates a recovery is provisional. It keeps the slot and the single probe
-turn of its subscription and is not counted in the reported profile load.
+Every pending_readiness entry is provisional whatever its gap. It keeps the slot and the
+single probe turn of its subscription and is not counted in the reported profile load.
+The reported load is projected from running work, active_load and ready assignments. The
+planner executes nothing.
 
 Exit 0 with JSON on stdout, 2 with an error code on stderr.
 """
@@ -769,10 +771,10 @@ def plan(document, profiles: list[dict], now: int, cap: int | None = None) -> di
             assignments.append(entry)
         else:
             pending.append({**entry, 'readiness': state, 'next': 'capability_check'})
-        # A record that predates the recovery is provisional. It holds its slot and probe turn
-        # for the cap without being reported as launched load.
+        # Only a ready assignment is projected load. Every pending entry is reserved. It holds
+        # its slot and probe turn for the cap and balancing without being reported as load.
         active.append({'id': len(active), 'profile_id': label, 'role': 'implement',
-                       'state': 'reserved' if state == 'predates_hold' else 'launched'})
+                       'state': 'launched' if state == 'ready' else 'reserved'})
     for row in report:
         _report_state(row, observations.get(canonical(row['label'])), now)
         row['load'] = sum(entry['profile_id'] == row['label'] and entry['state'] == 'launched'

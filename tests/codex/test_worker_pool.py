@@ -976,7 +976,40 @@ class RecoveryProbeTests(unittest.TestCase):
         self.assertEqual(sorted((row['profile'], row['readiness']) for row in result['pending_readiness']),
                          [('a', 'predates_hold'), ('b', 'missing')])
         self.assertEqual(result['waiting'], [{'task': 't3', 'reason': 'capacity'}])
-        self.assertEqual([row['load'] for row in result['profiles']], [0, 0, 1])
+        self.assertEqual([row['load'] for row in result['profiles']], [0, 0, 0])
+
+    def test_only_ready_evidence_counts_as_assigned_load(self):
+        now, deadline, max_age = 1_800_000_000, 1_799_999_940, wp.READINESS_MAX_AGE
+        holds = {'a': self.limited(deadline)}
+        cases = (
+            (evidence(['a'], ['t1'], now - max_age), 'predates_hold'),
+            (evidence(['a'], ['t1'], now - max_age - 1), 'stale'),
+            ({}, 'missing'),
+            (evidence(['a'], ['t1'], now, reference=' '), 'blank'),
+            (evidence(['a'], ['t1'], now + 1), 'future'),
+            (evidence(['a'], ['other'], now), 'wrong_task'),
+        )
+        for readiness, state in cases:
+            with self.subTest(state=state):
+                result = self.plan(holds, now, count=2, max_parallel=1, readiness=readiness)
+                self.assertEqual(result['assignments'], [])
+                self.assertEqual([(row['task'], row['readiness'], row['probe'])
+                                  for row in result['pending_readiness']], [('t1', state, True)])
+                self.assertEqual(result['waiting'], [{'task': 't2', 'reason': 'capacity'}])
+                self.assertEqual([row['load'] for row in result['profiles']], [0, 0])
+        result = self.plan(holds, now, count=2, max_parallel=1, readiness=evidence(['a'], ['t1'], now))
+        self.assertEqual(self.assignments(result), [('t1', 'a', 'probe_unknown')])
+        self.assertEqual(result['waiting'], [{'task': 't2', 'reason': 'capacity'}])
+        self.assertEqual([row['load'] for row in result['profiles']], [1, 0])
+
+    def test_pending_entries_keep_balancing_without_reported_load(self):
+        result = ReadinessTests().plan({}, count=3, max_parallel=2)
+        self.assertEqual([row['readiness'] for row in result['pending_readiness']], ['missing', 'missing'])
+        self.assertEqual(result['waiting'], [{'task': 't3', 'reason': 'capacity'}])
+        self.assertEqual([row['load'] for row in result['profiles']], [0, 0])
+        result = self.plan({}, 1_800_000_000, profiles=self.TWO, count=2, readiness={})
+        self.assertEqual(sorted(row['profile'] for row in result['pending_readiness']), ['a', 'b'])
+        self.assertEqual([row['load'] for row in result['profiles']], [0, 0, 0])
 
     def test_record_taken_at_or_after_the_elapsed_deadline_is_actionable(self):
         now, deadline = 1_800_000_000, 1_799_999_940
