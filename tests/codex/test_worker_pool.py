@@ -502,8 +502,10 @@ class HoldMergeTests(unittest.TestCase):
         self.assertEqual([(row['task'], row['profile']) for row in result['assignments']],
                          [('t1', 'b'), ('t2', 'b'), ('t3', 'b')])
         rows = {row['label']: row for row in result['profiles']}
-        self.assertEqual((rows['a']['eligible'], rows['a']['quota'], rows['a']['load']), (True, 'observed', 0))
-        self.assertEqual((rows['a2']['eligible'], rows['a2']['alias_of']), (False, 'a'))
+        self.assertEqual((rows['a']['eligible'], rows['a']['reason'], rows['a']['availability'],
+                          rows['a']['quota'], rows['a']['load']), (False, 'rate_limited', 'rate_limited', 'observed', 0))
+        self.assertEqual((rows['a2']['eligible'], rows['a2']['alias_of'], rows['a2']['availability']),
+                         (False, 'a', 'rate_limited'))
         self.assertEqual((rows['b']['quota'], rows['b']['load']), ('unknown', 3))
         self.assertNotIn('utilization', rows['a'])
         result = self.plan({'a': self.limited(999), 'a2': self.limited(),
@@ -511,6 +513,60 @@ class HoldMergeTests(unittest.TestCase):
         self.assertEqual(result['assignments'], [])
         self.assertEqual(result['waiting'],
                          [{'task': task, 'reason': 'waiting_cooldown', 'wait_until': 1300} for task in ('t1', 't2')])
+
+    def report(self, holds, now=NOW, profiles=None):
+        return {row['label']: row for row in self.plan(holds, now, profiles)['profiles']}
+
+    def fields(self, row):
+        return (row['eligible'], row.get('reason'), row['availability'], row['quota'], row.get('utilization'))
+
+    def test_held_profile_is_reported_ineligible_with_unknown_quota(self):
+        only = [self.ONE[0]]
+        for blocking in ('auth_hold', 'permission_hold'):
+            with self.subTest(blocking=blocking):
+                result = self.plan({'a': {'availability': blocking}}, profiles=only)
+                self.assertEqual(result['assignments'], [])
+                self.assertEqual(result['waiting'], [{'task': 't1', 'reason': blocking}])
+                row = result['profiles'][0]
+                self.assertEqual(self.fields(row), (False, blocking, blocking, 'unknown', None))
+                self.assertEqual(row['load'], 0)
+
+    def test_alias_hold_disqualifies_the_subscription_in_the_report(self):
+        rows = self.report({'a2': {'availability': 'auth_hold'}})
+        self.assertEqual(self.fields(rows['a']), (False, 'auth_hold', 'auth_hold', 'unknown', None))
+        self.assertEqual((rows['a2']['eligible'], rows['a2']['alias_of'], rows['a2']['availability'],
+                          rows['a2']['quota']), (False, 'a', 'auth_hold', 'unknown'))
+        rows = self.report({'a2': {'availability': 'cooldown', 'retry_at': 2000, 'utilization': 0.5}})
+        self.assertEqual(self.fields(rows['a']), (False, 'cooldown', 'cooldown', 'observed', 0.5))
+        rows = self.report({'a2': {'availability': 'cooldown'}})
+        self.assertEqual(self.fields(rows['a']), (False, 'cooldown', 'cooldown', 'unknown', None))
+
+    def test_elapsed_hold_is_reported_as_unknown_not_observed(self):
+        for hold in (self.limited(999), self.limited(self.NOW), {'availability': 'cooldown', 'retry_at': 1}):
+            with self.subTest(hold=hold):
+                for holds in ({'a': hold}, {'a2': hold}):
+                    rows = self.report(holds)
+                    self.assertEqual(self.fields(rows['a']), (True, None, 'unknown', 'unknown', None))
+                    self.assertEqual(rows['a']['load'], 1)
+        rows = self.report({'a': {'availability': 'rate_limited', 'retry_at': 999, 'utilization': 0.9}})
+        self.assertEqual(self.fields(rows['a']), (True, None, 'unknown', 'observed', 0.9))
+
+    def test_reported_quota_is_observed_only_from_a_rate_status_or_utilization(self):
+        self.assertEqual(self.fields(self.report({})['a']), (True, None, 'unknown', 'unknown', None))
+        self.assertEqual(self.fields(self.report({'a': {'availability': 'unknown'}})['a']),
+                         (True, None, 'unknown', 'unknown', None))
+        self.assertEqual(self.fields(self.report({'a': {'availability': 'available'}})['a']),
+                         (True, None, 'available', 'unknown', None))
+        self.assertEqual(self.fields(self.report({'a': self.limited()})['a']),
+                         (False, 'rate_limited', 'rate_limited', 'observed', None))
+        rows = self.report({'a': {'availability': 'available'}}, profiles=self.TWO)
+        self.assertEqual(self.fields(rows['b']), (True, None, 'unknown', 'unknown', None))
+
+    def test_blocked_reason_is_kept_and_availability_still_reported(self):
+        result = wp.plan({'tasks': [], 'max_parallel': 1, 'blocked': ['a'],
+                          'holds': {'a': {'availability': 'auth_hold'}}}, self.ONE, self.NOW)
+        row = result['profiles'][0]
+        self.assertEqual(self.fields(row), (False, 'blocked', 'auth_hold', 'unknown', None))
 
 
 class PlanCliTests(Home):

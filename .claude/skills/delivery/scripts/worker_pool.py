@@ -533,6 +533,29 @@ def _eligibility(profiles: list[dict], blocked: set) -> tuple[list[dict], dict]:
     return report, alias_of
 
 
+def _current_availability(observation: dict | None, now: int) -> str:
+    """The subscription state at ``now``. No observation and an elapsed wait are ``unknown``."""
+    if observation is None:
+        return 'unknown'
+    availability = observation['availability']
+    if availability in WAITS and _deadline(observation, now) <= now:
+        return 'unknown'
+    return availability
+
+
+def _report_state(row: dict, observation: dict | None, now: int) -> None:
+    """Report-only fields of one row. A subscription on a hold or a running wait is not
+    eligible now. Quota is observed only from a running rate limit or a supplied utilization."""
+    availability = _current_availability(observation, now)
+    row['availability'] = availability
+    if row['eligible'] and (availability in routing.HOLD_STATES or availability in WAITS):
+        row.update(eligible=False, reason=availability)
+    utilization = observation and observation['quota_utilization']
+    row['quota'] = 'observed' if availability == 'rate_limited' or utilization is not None else 'unknown'
+    if utilization is not None:
+        row['utilization'] = utilization
+
+
 def plan(document, profiles: list[dict], now: int, cap: int | None = None) -> dict:
     """Pure wave planning over probed ``profiles`` (owner order). Executes nothing.
     ``cap`` is an owner ceiling, so the limit is the lower of it and the plan value."""
@@ -582,11 +605,8 @@ def plan(document, profiles: list[dict], now: int, cap: int | None = None) -> di
         active.append({'id': len(active), 'profile_id': decision.profile_id, 'role': 'implement',
                        'state': 'launched'})
     for row in report:
+        _report_state(row, observations.get(canonical(row['label'])), now)
         row['load'] = sum(entry['profile_id'] == row['label'] for entry in active)
-        observation = observations.get(row['label'])
-        row['quota'] = 'observed' if observation else 'unknown'
-        if observation and observation['quota_utilization'] is not None:
-            row['utilization'] = observation['quota_utilization']
     return {'schema': SCHEMA, 'execution': 'none', 'now': now, 'max_parallel': spec['max_parallel'],
             'assignments': assignments, 'waiting': waiting, 'held': held,
             'running': [task_id for task_id, task in tasks.items() if task['status'] == 'running'],

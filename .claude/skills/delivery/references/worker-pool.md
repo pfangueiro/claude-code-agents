@@ -149,8 +149,14 @@ attempted or completed task whose dependency is not completed (`invalid-flow`).
   wins, then the wait with the latest deadline (a wait without a deadline outlasts every
   dated one), then `unknown` or an elapsed wait, then `available`. An elapsed deadline on
   one label never cancels a wait that is still running on another. The reported
-  `utilization` is the highest value any of those labels supplied, shown on the first
-  label of the subscription.
+  `utilization` is the highest value any of those labels supplied, shown on every label of
+  the subscription.
+- Each profile row reports the subscription `availability` at planning time. An elapsed
+  wait and a subscription without any hold report `unknown`. A subscription on
+  `auth_hold`, `permission_hold` or a running `rate_limited` or `cooldown` wait is reported
+  `eligible: false` with that state as its `reason`, unless `blocked` already applies.
+  `quota` is `observed` only for a running `rate_limited` wait or a supplied
+  `utilization`, otherwise `unknown`.
 
 The output lists `assignments` (task, profile, directory, reason), `waiting` (with a reason
 such as `dependencies`, `capacity` or `no_eligible_profile`), `held`, `running`, the
