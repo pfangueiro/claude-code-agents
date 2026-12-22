@@ -7,6 +7,8 @@ model is contacted. Assertions target observable behavior: argv and environment
 actually received, files and processes that do or do not appear, signals that are or
 are not delivered, and the classified outcome.
 """
+import contextlib
+import dataclasses
 import hashlib
 import importlib.util
 import json
@@ -19,6 +21,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 MODULE_PATH = ROOT / '.claude/skills/delivery/scripts/controller_providers.py'
@@ -185,6 +188,23 @@ def wait_until(predicate, timeout=15.0):
             return True
         time.sleep(0.05)
     return bool(predicate())
+
+
+@contextlib.contextmanager
+def identity_observed_after_exit(owned):
+    """Force the STOP race ordering where request_stop() observes identity only after the
+    owned bootstrap honored the durable STOP and exited. STOP itself is published unchanged."""
+    real_stop, real_identify = cp.request_stop, cp.identify
+
+    def identify(identity):
+        owned._popen.wait(timeout=15)
+        return real_identify(identity)
+
+    def stop(attempt):
+        with mock.patch.object(cp, 'identify', side_effect=identify):
+            return real_stop(attempt)
+    with mock.patch.object(cp, 'request_stop', side_effect=stop):
+        yield
 
 
 def journal(attempt):
@@ -1135,6 +1155,23 @@ class LifecycleTests(unittest.TestCase):
     def exit_record(self, attempt):
         return json.loads((providers.process_attempt(attempt) / cp.EXIT).read_text())
 
+    def assert_stop_honored(self, stop_status, exit_record, outcome):
+        """STOP is durable before identity is observed, so an owned bootstrap may honor it and
+        exit first. 'not-owned' is accepted only beside the exit evidence of that file stop."""
+        self.assertIn(stop_status, ('owned', 'not-owned'))
+        self.assertEqual((exit_record['termination'], exit_record['stopSource']), ('stopped', 'file'))
+        self.assertEqual(exit_record['signalsSent'][:1], ['SIGTERM'])
+        self.assertEqual(outcome.category, 'interrupted')
+        self.assertIn('termination-stopped', outcome.reasons)
+        self.assertFalse(outcome.execution_admitted)
+
+    def settle_past_deadline(self, owned):
+        started = time.monotonic()
+        result = providers.settle(owned, 0.5, 15.0)
+        self.assertEqual((result.settled, result.state), (True, 'exited'))
+        self.assertLess(time.monotonic() - started, 15.0)
+        return result
+
     def test_claude_control_waits_for_release_then_is_admitted(self):
         env = self.ws.plan(events=claude_events(), marker=str(self.marker), record=str(self.record),
                            env_keys=['CLAUDE_CONFIG_DIR', 'GIT_DIR', 'UNRELATED', 'TMPDIR', 'HOME'])
@@ -1522,16 +1559,48 @@ class LifecycleTests(unittest.TestCase):
         attempt = self.ws.attempt('claude')
         owned = self.launch(attempt, env)
         self.assertTrue(wait_until(self.marker.exists))
-        started = time.monotonic()
-        result = providers.settle(owned, 0.5, 15.0)
-        self.assertEqual((result.settled, result.state, result.stop_status), (True, 'exited', 'owned'))
-        self.assertLess(time.monotonic() - started, 15.0)
+        result = self.settle_past_deadline(owned)
+        outcome = providers.finalize(attempt, owned)
+        self.assert_stop_honored(result.stop_status, self.exit_record(attempt), outcome)
+
+    def test_settle_stop_honored_before_identity_is_observed_is_proven_by_exit_evidence(self):
+        env = self.ws.plan(events=claude_events()[:1], sleep=30, marker=str(self.marker))
+        attempt = self.ws.attempt('claude')
+        owned = self.launch(attempt, env)
+        self.assertTrue(wait_until(self.marker.exists))
+        with identity_observed_after_exit(owned):
+            result = self.settle_past_deadline(owned)
+        self.assertEqual(result.stop_status, 'not-owned')  # the forced ordering really ran
         outcome = providers.finalize(attempt, owned)
         exit_record = self.exit_record(attempt)
-        self.assertEqual((exit_record['termination'], exit_record['stopSource']), ('stopped', 'file'))
-        self.assertEqual(outcome.category, 'interrupted')
-        self.assertIn('termination-stopped', outcome.reasons)
-        self.assertFalse(outcome.execution_admitted)
+        self.assert_stop_honored(result.stop_status, exit_record, outcome)
+        for other in ('unknown', 'not-spawned', None):
+            with self.subTest(status=other), self.assertRaises(AssertionError):
+                self.assert_stop_honored(other, exit_record, outcome)
+        mutations = {'termination': 'exited', 'stopSource': None, 'signalsSent': []}
+        for key, value in mutations.items():
+            with self.subTest(field=key), self.assertRaises(AssertionError):
+                self.assert_stop_honored(result.stop_status, {**exit_record, key: value}, outcome)
+        outcome_mutations = {'category': 'success', 'reasons': (), 'execution_admitted': True}
+        for key, value in outcome_mutations.items():
+            with self.subTest(outcome=key), self.assertRaises(AssertionError):
+                self.assert_stop_honored(result.stop_status, exit_record,
+                                         dataclasses.replace(outcome, **{key: value}))
+
+    def test_not_owned_after_natural_exit_is_never_a_honored_stop(self):
+        env = self.ws.plan(events=claude_events())
+        attempt = self.ws.attempt('claude')
+        owned = self.launch(attempt, env)
+        run_to_settled(owned)
+        stop_status = providers.request_stop(attempt)
+        self.assertEqual(stop_status, 'not-owned')
+        outcome = providers.finalize(attempt, owned)
+        exit_record = self.exit_record(attempt)
+        self.assertEqual((exit_record['termination'], exit_record['stopSource']), ('exited', None))
+        self.assertTrue(outcome.execution_admitted, outcome.reasons)
+        for answer in ('owned', 'not-owned'):
+            with self.subTest(status=answer), self.assertRaises(AssertionError):
+                self.assert_stop_honored(answer, exit_record, outcome)
 
     def test_corrupt_exit_evidence_is_unresolved_and_never_finalized(self):
         env = self.ws.plan(events=claude_events())
