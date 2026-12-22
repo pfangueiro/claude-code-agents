@@ -17,8 +17,10 @@ recorded as per-file hashes in a manifest; foreign or customized files and
 symlinked destinations are refused before any write. The home and the delivery and
 profile state must be owned by the current user before the target is read. A path
 claimed by a profile manifest (.sdlc-profile) is never adopted, written or removed, even
-with --baseline, and an unreadable or malformed profile manifest refuses every mode;
-complementary profile claims are left alone. Writes happen under a lock
+with --baseline, and an unreadable or malformed profile manifest refuses every mode.
+Claims are compared after NFC normalization and case folding, and a file or directory
+claim on, above or inside a delivery-owned path refuses every mode, except the shared
+skills, rules and commands directories; complementary profile claims are left alone. Writes happen under a lock
 with rollback of caught errors. A process kill or power loss during a multi-file
 write is not guaranteed to roll back. Python 3.11+.
 """
@@ -320,13 +322,30 @@ def safe_claim(rel: object) -> bool:
     return True
 
 
+def fold(rel: str) -> str:
+    """Compare paths as one target on case-insensitive or normalizing filesystems."""
+    return unicodedata.normalize('NFC', rel).casefold()
+
+
+SHARED_DIRS = frozenset(fold(rel) for rel in ('skills', 'rules', 'commands'))
+OWNED_ROOTS = frozenset(fold(rel) for rel in SINGLE_FILES + tuple(f'skills/{name}' for name in SKILLS))
+
+
+def claim_conflicts(rel: str, targets: set[str], *, directory: bool) -> bool:
+    """A claim conflicts when it is, contains or lies inside a delivery-owned target or root."""
+    key = fold(rel)
+    if directory and key in SHARED_DIRS:
+        return False
+    inside_owned = any(key == root or key.startswith(root + '/') for root in OWNED_ROOTS)
+    return inside_owned or any(key == target or target.startswith(key + '/') for target in targets)
+
+
 def refuse_profile_overlap(claims: tuple[set[str], set[str]], paths: set[str]) -> None:
-    """Refuse any delivery path a profile manifest claims, compared as case-insensitive targets."""
-    def fold(rel: str) -> str:
-        return unicodedata.normalize('NFC', rel).casefold()
+    """Refuse any delivery path or owned root a profile manifest claims, compared as folded targets."""
     files, dirs = claims
     targets = {fold(rel) for rel in paths}
-    overlap = sorted(rel for rel in files if fold(rel) in targets) + sorted(rel for rel in dirs if allowed(rel + '/'))
+    overlap = (sorted(rel for rel in files if claim_conflicts(rel, targets, directory=False))
+               + sorted(rel for rel in dirs if claim_conflicts(rel, targets, directory=True)))
     if overlap:
         raise InstallError('profile and delivery manifests overlap; not converting ownership: ' + ', '.join(overlap))
 

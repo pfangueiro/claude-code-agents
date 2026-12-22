@@ -380,7 +380,14 @@ class DeliveryInstall(unittest.TestCase):
         manifest = state / 'manifest.json'
         for claims, dirs in (({'commands/commit-pr.md': OLD_COMMAND}, ()),
                              ({'Commands/Commit-PR.md': OLD_COMMAND}, ()),
-                             ({'skills/personal/SKILL.md': b'personal skill'}, ('skills/delivery',))):
+                             ({'skills/personal/SKILL.md': b'personal skill'}, ('skills/delivery',)),
+                             # Case-insensitive filesystems map these onto the same delivery targets.
+                             ({}, ('skills/Delivery',)),
+                             ({}, ('Skills/DELIVERY/references',)),
+                             ({}, ('Rules/Delivery.md',)),
+                             ({'skills/Delivery': b'file where a directory belongs'}, ()),
+                             ({'SKILLS/delivery/extra.md': b'child of a delivery skill'}, ()),
+                             ({'skills/repo-context/SKILL.md'.upper(): b'x'}, ())):
             manifest.write_text(self.profile_manifest(claims, dirs))
             before = snapshot(self.home)
             for options in ({'baseline': self.baseline}, {'baseline': self.baseline, 'check': True},
@@ -423,7 +430,9 @@ class DeliveryInstall(unittest.TestCase):
         (self.home / installer.PROFILE_STATE_DIR).mkdir()
         profile_files = {'skills/personal/SKILL.md': b'personal skill', 'rules/personal.md': b'personal rule'}
         manifest = self.home / installer.PROFILE_MANIFEST
-        manifest.write_text(self.profile_manifest(profile_files, ('skills', 'skills/personal')))
+        # Shared top-level directories are complementary in any case form, as are similar names.
+        manifest.write_text(self.profile_manifest(profile_files, (
+            'skills', 'Skills', 'RULES', 'commands', 'skills/personal', 'skills/delivery-notes', 'rules/delivery')))
         self.install()
         self.install(check=True)
         for rel, data in profile_files.items():
