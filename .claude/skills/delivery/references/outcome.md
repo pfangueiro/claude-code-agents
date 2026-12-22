@@ -57,7 +57,11 @@ Save this as `outcome.json` and run the command above. It prints a PASS verdict.
   "readiness": [
     {
       "worker": "editor-agent",
-      "observed": ["video-render"],
+      "observed": [
+        {"capability": "video-render", "result": "cut-3",
+         "reference": "logs/render-smoke.txt",
+         "observation": "Rendered a ten second sample of this cut without errors"}
+      ],
       "fallbacks": {
         "voice-synthesis": {"status": "executed", "result": "cut-3",
                             "reference": "audio/narration-take-2.wav",
@@ -122,6 +126,7 @@ Save this as `outcome.json` and run the command above. It prints a PASS verdict.
 | `plan.requirements` | Declared before the work. Each has a distinct `id`, a `criterion`, a plausible wrong `counterexample`, a `kind` of `measurable` or `qualitative` and optional planned `checks` |
 | `plan.workers` | Each worker with a non-empty list of `needs`. Write an empty list for solo work |
 | `readiness` | One entry per declared worker with the `observed` capabilities and optional `fallbacks` by capability. Required when workers are declared |
+| `observed` | One object per capability that was seen working, with the `capability` name, the `result` it was observed on, a `reference` and an `observation`. Only an object on the current result with a non-blank reference and observation covers the capability. A bare capability name is accepted as a note and covers nothing |
 | `fallbacks` | Each needed capability that was not observed maps to an object with a `status` of `executed`, `proposed`, `untested` or `unavailable`, the `result` it ran on, a `reference` and an `observation`. Only `executed` on the current result with a non-blank reference and observation covers the capability |
 | `checks` | Machine check results with `id`, `result`, `status` of `passed`, `failed` or `not_run`, and a `reference` to the log |
 | `assessment` | One judgment per requirement with `result`, `reviewer`, `verdict` of `met`, `not_met` or `unknown`, and `evidence` |
@@ -131,13 +136,29 @@ Save this as `outcome.json` and run the command above. It prints a PASS verdict.
 
 Text fields hold text and list fields hold lists of non-empty text. A field of another type,
 such as a single text where a list belongs, makes the record INVALID rather than an empty list.
-So do a fallback given as bare text instead of an object, an unknown enum value such as a
+So do an `observed` entry that is neither an object nor non-empty text, an observed
+`capability`, `result`, `reference` or `observation` that is not text, a fallback given as
+bare text instead of an object, an unknown enum value such as a
 warning `disposition` or a fallback `status` outside the four listed, repeated
 readiness entries for one worker, repeated warning IDs and a result file path
 that is absolute, climbs out of the record directory, names no file (such as `.`) or holds a
-NUL character. Numbers must be finite, so `NaN`, `Infinity` and values that overflow are
-INVALID, as is a record nested too deeply to read. Evidence should cover what the criterion
-claims. A criterion about every scene needs every scene checked, not a sample.
+NUL character. Numbers must be finite, so `NaN`, `Infinity` and values beyond the range of a
+double such as `1e999` are INVALID, as is a record nested too deeply to read. Evidence should
+cover what the criterion claims. A criterion about every scene needs every scene checked,
+not a sample.
+
+## How values are compared
+
+`expected` and `observed` may hold any JSON value, nested to any depth, and must be exactly
+equal.
+
+- Numbers compare by value with every written digit kept. Nothing is rounded to a double, so
+  `9007199254740992.0` and `9007199254740993.0` differ, while `121`, `121.0` and `1.21e2` are
+  equal. An exponent is kept as written and is never expanded
+- A boolean equals only the same boolean. `true` is not `1` and `false` is not `0`
+- Text equals only identical text, so `"121"` is not `121`. `null` equals only `null`
+- Lists are equal when they have the same length and equal items in the same order. Objects
+  are equal when they have the same keys with equal values, in any key order
 
 ## What decides the verdict
 
@@ -156,7 +177,7 @@ INCOMPLETE comes from any of the following.
 - A judgment without usable evidence, or a qualitative requirement backed by probes alone
 - Evidence with only one of `expected` and `observed`, or a probe whose check is not recorded, lacks a log reference or did not pass on this result
 - A planned check that is absent, not run, without a log reference or from another result
-- A declared worker without needs, without a readiness observation, or with a needed capability that was not observed and whose fallback is missing, `proposed`, `untested`, `unavailable`, from another result or without a reference or observation. Fallback text is never parsed for meaning
+- A declared worker without needs, without a readiness observation, or with a needed capability that has neither a usable observation nor a usable fallback. An observation is unusable when it is a bare capability name, is bound to another result or lacks a reference or observation. A fallback is unusable when it is missing, `proposed`, `untested`, `unavailable`, from another result or without a reference or observation. Observation and fallback text is never parsed for meaning
 - A warning whose `disposition` is missing or `unresolved`, or whose `text` or `resolution` reason is blank. The disposition is read only from its field and never inferred from the `resolution` text
 - An open blocker, or a missing `warnings`, `blockers`, `plan.workers` or (with declared workers) `readiness` section
 

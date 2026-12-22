@@ -54,6 +54,14 @@ def fallback(**fields):
     return {key: value for key, value in item.items() if value is not None}
 
 
+def seen(name, **fields):
+    item = {'capability': name, 'result': RESULT,
+            'reference': f'logs/readiness-{name}.txt',
+            'observation': f'{name} produced a sample for this candidate'}
+    item.update(fields)
+    return {key: value for key, value in item.items() if value is not None}
+
+
 def record(requirements, assessment, checks=(), workers=(), readiness=()):
     return {'schema': 'mission-outcome/v1', 'mission': 'synthetic mission',
             'result': {'id': RESULT}, 'producers': ['maker-a'],
@@ -88,7 +96,8 @@ def video():
                                        'narrator speaks in all six scenes')])],
         checks=[check('container'), check('audio-stream')],
         workers=[{'id': 'editor', 'needs': ['video-render', 'voice-synthesis']}],
-        readiness=[{'worker': 'editor', 'observed': ['video-render', 'voice-synthesis']}])
+        readiness=[{'worker': 'editor',
+                    'observed': [seen('video-render'), seen('voice-synthesis')]}])
 
 
 def research():
@@ -97,6 +106,14 @@ def research():
                      'the citation exists but the table shows another value')],
         [judgment('growth-figure', [manual('source table 3, row 2', 'figure read in the source',
                                            expected='12.4', observed='12.4')])])
+
+
+def with_values(expected, observed):
+    """Research record text with number tokens written verbatim, so nothing here rounds them."""
+    text = json.dumps(research())
+    pair = '"expected": "12.4", "observed": "12.4"'
+    assert text.count(pair) == 1
+    return text.replace(pair, f'"expected": {expected}, "observed": {observed}')
 
 
 def workshop():
@@ -154,6 +171,8 @@ class PassingMissions(OutcomeCase):
         example = json.loads(block)
         fallbacks = example['readiness'][0]['fallbacks']
         self.assertTrue(fallbacks, 'reference example shows no fallback')
+        self.assertTrue(all(isinstance(item, dict) for item in example['readiness'][0]['observed']),
+                        'reference example shows a capability name without evidence')
         need = next(iter(fallbacks))
         fallbacks[need] = 'UNAVAILABLE; no fallback has been tested'
         self.check(example, USAGE, 'INVALID')
@@ -260,12 +279,50 @@ class VideoMission(OutcomeCase):
 
     def test_worker_without_voice_capability_is_not_ready(self):
         data = video()
-        data['readiness'][0]['observed'] = ['video-render']
+        data['readiness'][0]['observed'] = [seen('video-render')]
         self.check(data, INCOMPLETE, 'INCOMPLETE', 'worker-not-ready')
+
+    def test_capability_name_alone_is_not_readiness_evidence(self):
+        cases = {
+            'every name bare': ['video-render', 'voice-synthesis'],
+            'one name bare': [seen('video-render'), 'voice-synthesis'],
+            'bare name beside a stale object': [seen('video-render'), 'voice-synthesis',
+                                                seen('voice-synthesis', result='candidate-1')],
+        }
+        for name, observed in cases.items():
+            with self.subTest(name):
+                data = video()
+                data['readiness'][0]['observed'] = observed
+                report = self.check(data, INCOMPLETE, 'INCOMPLETE', 'worker-not-ready')
+                self.assertEqual({f['subject'] for f in report['findings']}, {'editor'})
+
+    def test_observed_capability_needs_proof_on_this_result(self):
+        cases = {
+            'stale result': {'result': 'candidate-1'},
+            'result missing': {'result': None},
+            'reference blank': {'reference': ' '},
+            'reference missing': {'reference': None},
+            'observation blank': {'observation': ' '},
+            'observation missing': {'observation': None},
+            'another capability': {'capability': 'voice-cloning'},
+            'capability missing': {'capability': None},
+        }
+        for name, fields in cases.items():
+            with self.subTest(name):
+                data = video()
+                data['readiness'][0]['observed'][1] = seen('voice-synthesis', **fields)
+                self.check(data, INCOMPLETE, 'INCOMPLETE', 'worker-not-ready')
+
+    def test_one_proven_observation_covers_only_its_own_capability(self):
+        data = video()
+        data['readiness'][0]['observed'] = [seen('video-render'), seen('video-render')]
+        report = self.check(data, INCOMPLETE, 'INCOMPLETE', 'worker-not-ready')
+        self.assertEqual(len(report['findings']), 1)
+        self.assertIn('voice-synthesis', report['findings'][0]['detail'])
 
     def with_fallback(self, **fields):
         data = video()
-        data['readiness'][0]['observed'] = ['video-render']
+        data['readiness'][0]['observed'] = [seen('video-render')]
         data['readiness'][0]['fallbacks'] = {'voice-synthesis': fallback(**fields)}
         return data
 
@@ -288,6 +345,13 @@ class VideoMission(OutcomeCase):
                 self.check(self.with_fallback(**fields), INCOMPLETE, 'INCOMPLETE',
                            'worker-not-ready')
 
+    def test_executed_fallback_covers_a_capability_named_without_evidence(self):
+        data = self.with_fallback()
+        data['readiness'][0]['observed'].append('voice-synthesis')
+        self.check(data, PASS, 'PASS')
+        data['readiness'][0]['fallbacks']['voice-synthesis']['status'] = 'proposed'
+        self.check(data, INCOMPLETE, 'INCOMPLETE', 'worker-not-ready')
+
     def test_fallback_for_another_capability_does_not_cover_the_need(self):
         data = self.with_fallback()
         data['readiness'][0]['fallbacks'] = {'video-render': fallback()}
@@ -304,6 +368,59 @@ class ResearchMission(OutcomeCase):
         data = research()
         data['assessment'][0]['evidence'][0]['observed'] = '14.2'
         self.check(data, FAIL, 'FAIL', 'value-mismatch')
+
+    def test_numbers_that_differ_beyond_float_precision_fail(self):
+        cases = {
+            'adjacent above 2**53': ('9007199254740992.0', '9007199254740993.0'),
+            'integer against fraction': ('9007199254740992', '9007199254740992.5'),
+            'long fraction': ('0.1000000000000000000000001', '0.1'),
+            'exponent form': ('1.00000000000000000001e5', '1e5'),
+            'tiny exponent': ('1e-400', '0.0'),
+            'far apart exponents': ('1e-999999', '1e300'),
+            'nested in a list': ('[1, 9007199254740992.0]', '[1, 9007199254740993.0]'),
+            'nested in an object': ('{"p95": {"ms": 0.30000000000000004}}',
+                                    '{"p95": {"ms": 0.3}}'),
+            'list length': ('[1.5]', '[1.5, 1.5]'),
+            'object keys': ('{"a": 1.5}', '{"b": 1.5}'),
+            'deep nesting': ('[' * 400 + '1.5' + ']' * 400, '[' * 400 + '1.6' + ']' * 400),
+        }
+        for name, (expected, observed) in cases.items():
+            with self.subTest(name):
+                self.check(with_values(expected, observed), FAIL, 'FAIL', 'value-mismatch')
+
+    def test_equal_values_pass_in_any_notation(self):
+        cases = {
+            'same high precision': ('9007199254740993.0', '9007199254740993.0'),
+            'integer and decimal': ('121', '121.0'),
+            'exponent and plain': ('1.5e3', '1500'),
+            'trailing zeros': ('0.50', '0.5'),
+            'signed zero': ('-0.0', '0'),
+            'tiny exponent': ('1e-400', '10e-401'),
+            'nested reordered object': ('{"p95": 12.40, "runs": [3, 3.0]}',
+                                        '{"runs": [3.0, 3], "p95": 1.24e1}'),
+            'text': ('"12.4"', '"12.4"'),
+            'booleans and null': ('[true, false, null]', '[true, false, null]'),
+            'deep nesting': ('[' * 400 + '1.50' + ']' * 400, '[' * 400 + '1.5' + ']' * 400),
+        }
+        for name, (expected, observed) in cases.items():
+            with self.subTest(name):
+                self.check(with_values(expected, observed), PASS, 'PASS')
+
+    def test_booleans_text_and_null_never_equal_numbers(self):
+        cases = {
+            'true and one': ('true', '1'),
+            'true and one point zero': ('true', '1.0'),
+            'false and zero': ('false', '0'),
+            'nested true and one': ('[true]', '[1]'),
+            'true and false': ('true', 'false'),
+            'null and zero': ('null', '0'),
+            'null and false': ('null', 'false'),
+            'text and number': ('"121"', '121'),
+            'list and object': ('[]', '{}'),
+        }
+        for name, (expected, observed) in cases.items():
+            with self.subTest(name):
+                self.check(with_values(expected, observed), FAIL, 'FAIL', 'value-mismatch')
 
     def test_unknown_verdict_is_incomplete(self):
         data = research()
@@ -403,6 +520,10 @@ class UsageAndInvalidRecords(OutcomeCase):
             'needs text': lambda d: d['plan']['workers'][0].update(needs='video-render'),
             'needs number item': lambda d: d['plan']['workers'][0].update(needs=['video-render', 3]),
             'observed text': lambda d: d['readiness'][0].update(observed='video-render'),
+            'observed object': lambda d: d['readiness'][0].update(observed=seen('video-render')),
+            'observed number item': lambda d: d['readiness'][0].update(
+                observed=[seen('video-render'), 3]),
+            'observed blank item': lambda d: d['readiness'][0].update(observed=[' ']),
             'blockers text': lambda d: d.update(blockers='budget pending'),
             'blank blocker': lambda d: d.update(blockers=[' ']),
             'fallbacks list': lambda d: d['readiness'][0].update(fallbacks=['voice-synthesis']),
@@ -422,6 +543,14 @@ class UsageAndInvalidRecords(OutcomeCase):
             'probe check number': lambda d: d['assessment'][0]['evidence'][0].update(check=1),
             'check reference object': lambda d: d['checks'][0].update(reference={'log': 'x'}),
             'warning resolution number': lambda d: d.update(warnings=[{'text': 'x', 'resolution': 1}]),
+            'observed capability number': lambda d: d['readiness'][0].update(
+                observed=[seen('video-render', capability=3)]),
+            'observed reference list': lambda d: d['readiness'][0].update(
+                observed=[seen('video-render', reference=['logs/render.txt'])]),
+            'observed observation true': lambda d: d['readiness'][0].update(
+                observed=[seen('video-render', observation=True)]),
+            'observed result number': lambda d: d['readiness'][0].update(
+                observed=[seen('video-render', result=2)]),
             'fallback bare text': lambda d: d['readiness'][0].update(fallbacks={
                 'voice-synthesis': 'UNAVAILABLE; no fallback has been tested'}),
             'fallback null': lambda d: d['readiness'][0].update(fallbacks={'voice-synthesis': None}),
@@ -547,9 +676,18 @@ class MalformedData(OutcomeCase):
                 self.assertTrue(report['errors'])
 
     def test_nonfinite_and_oversized_numbers_are_invalid(self):
-        for token in ('NaN', 'Infinity', '-Infinity', '1e999', '1' * 5000):
+        for token in ('NaN', 'Infinity', '-Infinity', '1e999', '-1e999', '1' * 5000,
+                      '1' * 5000 + '.5', '1e99999999999999999999', '1e-99999999999999999999'):
             with self.subTest(token[:12]):
                 self.check(self.with_extra(token), USAGE, 'INVALID')
+
+    def test_extreme_exponents_are_compared_without_expansion(self):
+        for expected, observed, exit_code, verdict in (
+                ('1e-999999999', '1.0e-999999999', PASS, 'PASS'),
+                ('1e-999999999', '1e-999999998', FAIL, 'FAIL'),
+                ('1e-999999999', '1' + '0' * 300, FAIL, 'FAIL')):
+            with self.subTest(expected=expected, observed=observed[:12]):
+                self.check(with_values(expected, observed), exit_code, verdict)
 
     def test_overly_deep_nesting_is_invalid(self):
         self.check(self.with_extra('[' * 100_000 + ']' * 100_000), USAGE, 'INVALID')

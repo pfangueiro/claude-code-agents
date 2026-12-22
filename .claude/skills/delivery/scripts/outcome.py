@@ -13,11 +13,13 @@ needs a distinct ID, a success criterion, a plausible wrong counterexample, and 
 a reviewer who is not a producer, bound to the current result identity and backed by evidence.
 Machine checks are recorded apart from acceptance, so passing checks alone never pass a
 requirement, and a qualitative requirement also needs manual evidence. Each declared worker
-needs observed capabilities or, per missing capability, a structured fallback executed on the
-current result with a reference and an observation. Each warning needs an explicit
-disposition, and only fixed, accepted or out_of_scope with non-blank text and reason closes
-it. Unresolved warnings, open blockers and missing or stale evidence cannot pass. The report
-holds counts only.
+needs, per needed capability, a structured readiness observation on the current result with a
+reference and an observation or a structured fallback executed on the current result with the
+same proof. A capability name alone is never evidence. Expected and observed values are
+compared exactly, numbers by value without float rounding and booleans only with booleans.
+Each warning needs an explicit disposition, and only fixed, accepted or out_of_scope with
+non-blank text and reason closes it. Unresolved warnings, open blockers and missing or stale
+evidence cannot pass. The report holds counts only.
 
 Limits. This checks the consistency of a record written by people or agents. It cannot
 establish that an observation is true, that a reviewer really is independent, or that the
@@ -31,6 +33,7 @@ Schema, a working example and finding codes are in references/outcome.md in this
 from __future__ import annotations
 
 import argparse
+from decimal import Decimal
 import hashlib
 import json
 import math
@@ -49,6 +52,8 @@ EVIDENCE_TYPES = ('manual', 'probe')
 DISPOSITIONS = ('fixed', 'accepted', 'out_of_scope', 'unresolved')
 CLOSED_DISPOSITIONS = ('fixed', 'accepted', 'out_of_scope')
 FALLBACK_STATUSES = ('executed', 'proposed', 'untested', 'unavailable')
+PROOF_FIELDS = ('result', 'reference', 'observation')
+NUMBERS = (int, Decimal)
 LIMITS = ('Consistency check of a human or agent written record only. It does not establish '
           'that observations are true or that reviewers are independent in fact.')
 
@@ -67,12 +72,47 @@ def _strings(value) -> list[str]:
     return [_text(item) for item in value if _text(item)]
 
 
-def _finite(token: str) -> float:
-    """Refuse NaN, Infinity and numbers that overflow to them."""
-    value = float(token)
-    if not math.isfinite(value):
-        raise InvalidRecord('numbers must be finite')
-    return value
+def _finite(token: str) -> Decimal:
+    """Keep a fractional number exactly. Refuse NaN, Infinity and values outside the float range.
+
+    The decimal keeps the written digits and exponent as they are, so a huge exponent costs no
+    memory and nothing is rounded before values are compared.
+    """
+    try:
+        if not math.isfinite(float(token)):
+            raise InvalidRecord('numbers must be finite')
+        return Decimal(token)
+    except ArithmeticError as err:
+        raise InvalidRecord('numbers must stay within the supported range') from err
+
+
+def _same(expected, observed) -> bool:
+    """Exact equality of two JSON values, however deeply nested.
+
+    Numbers compare by value without rounding, so 121 equals 121.0 while digits beyond float
+    precision still count. A boolean equals only the same boolean, never 1 or 0. The walk is
+    iterative, so any depth the parser accepted is compared.
+    """
+    pending = [(expected, observed)]
+    while pending:
+        left, right = pending.pop()
+        if isinstance(left, bool) or isinstance(right, bool):
+            if left is not right:
+                return False
+        elif isinstance(left, NUMBERS) and isinstance(right, NUMBERS):
+            if left != right:
+                return False
+        elif isinstance(left, dict) and isinstance(right, dict):
+            if left.keys() != right.keys():
+                return False
+            pending.extend((value, right[key]) for key, value in left.items())
+        elif isinstance(left, list) and isinstance(right, list):
+            if len(left) != len(right):
+                return False
+            pending.extend(zip(left, right))
+        elif type(left) is not type(right) or left != right:
+            return False
+    return True
 
 
 def _unique_pairs(pairs):
@@ -116,6 +156,19 @@ def _text_list(item: dict, key: str, where: str) -> None:
         raise InvalidRecord(f'{where}.{key} must be a list of non-empty text values')
 
 
+def _observed(item: dict) -> None:
+    """Observed capabilities are objects with text fields. A bare name is legal but proves nothing."""
+    value = item.get('observed')
+    if value is None:
+        return
+    if not isinstance(value, list) or not all(
+            isinstance(entry, dict) or _text(entry) for entry in value):
+        raise InvalidRecord('readiness.observed must be a list of capability objects')
+    for entry in value:
+        if isinstance(entry, dict):
+            _texts(entry, ('capability', *PROOF_FIELDS), 'readiness.observed')
+
+
 def _relative_path(text: str) -> None:
     """A listed result file is a plain relative path below the record directory."""
     parts = PurePosixPath(text).parts
@@ -156,7 +209,7 @@ def _shape(record: dict) -> None:
     for item in _objects(plan, 'workers', 'plan') or []:
         _text_list(item, 'needs', 'plan.workers')
     for item in _objects(record, 'readiness', 'record') or []:
-        _text_list(item, 'observed', 'readiness')
+        _observed(item)
         fallbacks = item.get('fallbacks')
         if fallbacks is None:
             continue
@@ -165,7 +218,7 @@ def _shape(record: dict) -> None:
             raise InvalidRecord('readiness.fallbacks must map each capability to an object')
         for value in fallbacks.values():
             _choice(value, 'status', FALLBACK_STATUSES, 'readiness.fallbacks')
-            _texts(value, ('result', 'reference', 'observation'), 'readiness.fallbacks')
+            _texts(value, PROOF_FIELDS, 'readiness.fallbacks')
     warnings = _objects(record, 'warnings', 'record') or []
     for item in warnings:
         _texts(item, ('id', 'text', 'resolution'), 'warnings')
@@ -266,11 +319,20 @@ class _Review:
         return (bool(item) and item.get('status') == 'passed' and self.is_current(item)
                 and bool(_text(item.get('reference'))))
 
+    def witnessed(self, item: dict) -> bool:
+        """Readiness proof is bound to this result and carries a reference and an observation."""
+        return (self.is_current(item) and bool(_text(item.get('reference')))
+                and bool(_text(item.get('observation'))))
+
     def fallback_proven(self, fallback: dict | None) -> bool:
         """Only a fallback executed on this result, with a reference and an observation, counts."""
         return (isinstance(fallback, dict) and fallback.get('status') == 'executed'
-                and self.is_current(fallback) and bool(_text(fallback.get('reference')))
-                and bool(_text(fallback.get('observation'))))
+                and self.witnessed(fallback))
+
+    def capabilities_proven(self, entry: dict) -> set[str]:
+        """Capabilities with a structured observation on this result. Bare names never count."""
+        return {_text(item.get('capability')) for item in entry.get('observed') or []
+                if isinstance(item, dict) and self.witnessed(item)}
 
     def result_identity(self) -> None:
         if not self.result_id:
@@ -331,15 +393,16 @@ class _Review:
                 self.missing('worker-not-ready', name, 'no readiness observation for this worker')
                 continue
             fallbacks = entry.get('fallbacks') or {}
+            proven = self.capabilities_proven(entry)
             if not _strings(worker.get('needs')):
                 self.missing('worker-needs-missing', name,
                              'a declared worker lists the capabilities it needs')
             for need in _strings(worker.get('needs')):
-                if need not in _strings(entry.get('observed')) and not self.fallback_proven(
-                        fallbacks.get(need)):
+                if need not in proven and not self.fallback_proven(fallbacks.get(need)):
                     self.missing('worker-not-ready', name,
-                                 f'capability "{need}" was not observed and has no fallback '
-                                 'executed on this result with a reference and an observation')
+                                 f'capability "{need}" has neither an observation nor an '
+                                 'executed fallback on this result with a reference and an '
+                                 'observation, and a capability name alone is not evidence')
         for name in observed:
             self.missing('worker-unplanned', name or 'readiness', 'readiness names no planned worker')
 
@@ -378,9 +441,7 @@ class _Review:
             self.missing('evidence-incomplete', rid,
                          'expected and observed values are recorded together or not at all')
             return None
-        if 'expected' in item and (
-                json.dumps(item['expected'], sort_keys=True)
-                != json.dumps(item['observed'], sort_keys=True)):
+        if 'expected' in item and not _same(item['expected'], item['observed']):
             self.note('fail', 'value-mismatch', rid,
                       f'{_text(item.get("reference")) or "evidence"} records an observed value '
                       'that differs from the expected one')
