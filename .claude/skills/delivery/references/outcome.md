@@ -120,19 +120,22 @@ Save this as `outcome.json` and run the command above. It prints a PASS verdict.
 | `checks` | Machine check results with `id`, `result`, `status` of `passed`, `failed` or `not_run`, and a `reference` to the log |
 | `assessment` | One judgment per requirement with `result`, `reviewer`, `verdict` of `met`, `not_met` or `unknown`, and `evidence` |
 | `evidence` | `manual` items carry a `reference` and an `observation`. `probe` items cite the `id` of a recorded check. Optional `expected` and `observed` values come as a pair and must be equal |
+| `warnings` | Each with `text`, a non-blank `resolution` and an optional distinct `id`. Write an empty list when there are none |
+| `blockers` | Open blockers as text. Write an empty list when there are none |
 
 Text fields hold text and list fields hold lists of non-empty text. A field of another type,
 such as a single text where a list belongs, makes the record INVALID rather than an empty list.
-So do repeated readiness entries for one worker and a result file path that is absolute or
-climbs out of the record directory. Evidence should cover what the criterion claims. A
-criterion about every scene needs every scene checked, not a sample.
-| `warnings` | Each with `text` and a `resolution`. Write an empty list when there are none |
-| `blockers` | Open blockers as text. Write an empty list when there are none |
+So do repeated readiness entries for one worker, repeated warning IDs and a result file path
+that is absolute, climbs out of the record directory, names no file (such as `.`) or holds a
+NUL character. Numbers must be finite, so `NaN`, `Infinity` and values that overflow are
+INVALID, as is a record nested too deeply to read. Evidence should cover what the criterion
+claims. A criterion about every scene needs every scene checked, not a sample.
 
 ## What decides the verdict
 
-FAIL comes from a `not_met` judgment, a failed machine check on the current result or
-evidence whose observed value differs from the expected one.
+FAIL comes from a `not_met` judgment of the current result, a failed machine check on the
+current result or evidence whose observed value differs from the expected one. A `not_met`
+judgment of an older result is stale and gives INCOMPLETE.
 
 INCOMPLETE comes from any of the following.
 
@@ -149,7 +152,9 @@ INCOMPLETE comes from any of the following.
 - An unresolved warning, an open blocker, or a missing `warnings`, `blockers`, `plan.workers` or (with declared workers) `readiness` section
 
 Passing machine checks never satisfy a requirement on their own. The report gives counts
-and the state of each requirement. It gives no percentage or score.
+and the state of each requirement. It gives no percentage or score. A planned check counts
+as passed only when it passed on the current result and cites a log reference, and a check
+ID repeated within one requirement is reported once.
 
 ## Limits
 

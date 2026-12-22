@@ -30,6 +30,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import os
 from pathlib import Path, PurePosixPath, PureWindowsPath
 import stat
@@ -58,6 +59,14 @@ def _strings(value) -> list[str]:
     if not isinstance(value, list):
         return []
     return [_text(item) for item in value if _text(item)]
+
+
+def _finite(token: str) -> float:
+    """Refuse NaN, Infinity and numbers that overflow to them."""
+    value = float(token)
+    if not math.isfinite(value):
+        raise InvalidRecord('numbers must be finite')
+    return value
 
 
 def _unique_pairs(pairs):
@@ -103,10 +112,11 @@ def _text_list(item: dict, key: str, where: str) -> None:
 
 def _relative_path(text: str) -> None:
     """A listed result file is a plain relative path below the record directory."""
-    if (not text.strip() or '\\' in text or PureWindowsPath(text).drive
-            or PurePosixPath(text).is_absolute() or '..' in PurePosixPath(text).parts):
-        raise InvalidRecord('result.files paths must be relative and stay below the record '
-                            'directory')
+    parts = PurePosixPath(text).parts
+    if (not parts or '\x00' in text or '\\' in text or PureWindowsPath(text).drive
+            or PurePosixPath(text).is_absolute() or '..' in parts):
+        raise InvalidRecord('result.files paths must name a file by a relative path that '
+                            'stays below the record directory')
 
 
 def _read_record(path: Path) -> bytes:
@@ -145,8 +155,12 @@ def _shape(record: dict) -> None:
         if fallbacks is not None and not (isinstance(fallbacks, dict) and all(
                 isinstance(value, str) for value in fallbacks.values())):
             raise InvalidRecord('readiness.fallbacks must map capabilities to text')
-    for item in _objects(record, 'warnings', 'record') or []:
+    warnings = _objects(record, 'warnings', 'record') or []
+    for item in warnings:
         _texts(item, ('id', 'text', 'resolution'), 'warnings')
+    named = [_text(item.get('id')) for item in warnings if _text(item.get('id'))]
+    if len(named) != len(set(named)):
+        raise InvalidRecord('warnings entries with an "id" need distinct values')
     for item in record.get('checks') or []:
         _texts(item, ('result', 'reference'), 'checks')
     for item in record.get('assessment') or []:
@@ -160,8 +174,13 @@ def load_record(path: Path) -> dict:
     """Parse and shape-check a record. Raises InvalidRecord or OSError."""
     raw = _read_record(path)
     try:
-        record = json.loads(raw.decode('utf-8'), object_pairs_hook=_unique_pairs)
-    except (UnicodeDecodeError, json.JSONDecodeError) as err:
+        record = json.loads(raw.decode('utf-8'), object_pairs_hook=_unique_pairs,
+                            parse_float=_finite, parse_constant=_finite)
+    except InvalidRecord:
+        raise
+    except RecursionError as err:
+        raise InvalidRecord('record is nested too deeply') from err
+    except ValueError as err:
         raise InvalidRecord(f'not valid JSON ({err})') from err
     if not isinstance(record, dict) or record.get('schema') != SCHEMA:
         raise InvalidRecord(f'expected an object with "schema" set to {SCHEMA}')
@@ -205,7 +224,7 @@ def _sha256(base: Path, relative: str) -> str | None:
             if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
                 return None
             return hashlib.file_digest(handle, 'sha256').hexdigest()
-    except OSError:
+    except (OSError, ValueError):
         return None
 
 
@@ -230,8 +249,10 @@ class _Review:
         return bool(self.result_id) and _text(item.get('result')) == self.result_id
 
     def passed_now(self, check_id: str) -> bool:
+        """A check counts as passed only on this result and with a log reference."""
         item = self.checks.get(check_id)
-        return bool(item) and item.get('status') == 'passed' and self.is_current(item)
+        return (bool(item) and item.get('status') == 'passed' and self.is_current(item)
+                and bool(_text(item.get('reference'))))
 
     def result_identity(self) -> None:
         if not self.result_id:
@@ -294,7 +315,7 @@ class _Review:
 
     def declared_checks(self, requirement: dict) -> None:
         rid = _text(requirement['id'])
-        for check_id in _strings(requirement.get('checks')):
+        for check_id in dict.fromkeys(_strings(requirement.get('checks'))):
             item = self.checks.get(check_id)
             if item is None or item.get('status') not in ('passed', 'failed'):
                 self.missing('check-missing', rid, f'planned check "{check_id}" has no result')
@@ -331,7 +352,7 @@ class _Review:
             return None
         if item.get('type') == 'probe':
             check_id = _text(item.get('check'))
-            if not self.passed_now(check_id) or not _text(self.checks[check_id].get('reference')):
+            if not self.passed_now(check_id):
                 self.missing('evidence-incomplete', rid,
                              'probe evidence must cite a recorded check with a log reference '
                              'that passed on this result')
@@ -356,7 +377,9 @@ class _Review:
             self.missing('reviewer-not-independent', rid,
                          'needs a named reviewer who is not a producer')
         if judged.get('verdict') == 'not_met':
-            self.note('fail', 'requirement-not-met', rid, 'reviewer judged the criterion not met')
+            if self.is_current(judged):
+                self.note('fail', 'requirement-not-met', rid,
+                          'reviewer judged the criterion not met')
         elif judged.get('verdict') != 'met':
             self.missing('judgment-missing', rid, 'no met or not_met verdict')
         usable = [self.evidence(rid, item) for item in judged.get('evidence') or []]
@@ -426,9 +449,10 @@ def main(argv=None) -> int:
     path = Path(args.file)
     try:
         report = evaluate(load_record(path), path.resolve().parent)
-    except (InvalidRecord, OSError) as err:
+    except (InvalidRecord, OSError, RecursionError) as err:
+        detail = 'record is nested too deeply' if isinstance(err, RecursionError) else str(err)
         report = {'schema': 'mission-outcome-verdict/v1', 'verdict': 'INVALID',
-                  'errors': [str(err)]}
+                  'errors': [detail]}
         print(json.dumps(report, indent=2))
         return EXIT_USAGE
     print(json.dumps(report, indent=2))

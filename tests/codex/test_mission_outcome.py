@@ -476,5 +476,76 @@ class FileSafety(OutcomeCase):
         self.check(data, USAGE, 'INVALID')
 
 
+class MalformedData(OutcomeCase):
+    def with_extra(self, token):
+        return json.dumps(workshop()).replace('"blockers": []', f'"blockers": [], "extra": {token}')
+
+    def test_result_path_without_a_file_name_or_with_nul_is_invalid(self):
+        for path in ('.', './', 'parser\x00.py', None):
+            with self.subTest(path):
+                data = coding()
+                data['result']['files'] = [{'path': path, 'sha256': 'a' * 64}]
+                report = self.check(data, USAGE, 'INVALID')
+                self.assertTrue(report['errors'])
+
+    def test_nonfinite_and_oversized_numbers_are_invalid(self):
+        for token in ('NaN', 'Infinity', '-Infinity', '1e999', '1' * 5000):
+            with self.subTest(token[:12]):
+                self.check(self.with_extra(token), USAGE, 'INVALID')
+
+    def test_overly_deep_nesting_is_invalid(self):
+        self.check(self.with_extra('[' * 100_000 + ']' * 100_000), USAGE, 'INVALID')
+
+    def test_repeated_warning_ids_are_invalid(self):
+        data = workshop()
+        data['warnings'] = [{'id': 'w1', 'text': 'room change', 'resolution': 'confirmed'},
+                            {'id': ' w1 ', 'text': 'speaker late', 'resolution': 'rebooked'}]
+        self.check(data, USAGE, 'INVALID')
+
+
+class TruthfulVerdicts(OutcomeCase):
+    def stale_not_met(self):
+        data = coding()
+        data['assessment'][1] = dict(judgment(
+            'parse-boundary', [manual('ran maximum input', 'overflow error raised')], 'not_met'),
+            result='candidate-1')
+        return data
+
+    def test_not_met_judgment_of_an_older_result_is_incomplete(self):
+        report = self.check(self.stale_not_met(), INCOMPLETE, 'INCOMPLETE', 'judgment-stale')
+        self.assertNotIn('requirement-not-met', [f['code'] for f in report['findings']])
+        self.assertEqual(report['counts']['not_met'], 0)
+        self.assertEqual(report['counts']['unresolved'], 1)
+
+    def test_current_failed_check_dominates_a_stale_judgment(self):
+        data = self.stale_not_met()
+        data['checks'] = [check('unit', 'failed')]
+        self.check(data, FAIL, 'FAIL', 'check-failed')
+
+    def test_planned_check_without_a_reference_is_not_counted_as_passed(self):
+        data = coding()
+        data['checks'][0]['reference'] = ' '
+        report = self.check(data, INCOMPLETE, 'INCOMPLETE', 'check-missing')
+        self.assertEqual(report['counts']['checks_planned'], 1)
+        self.assertEqual(report['counts']['checks_passed'], 0)
+        self.assertEqual(report['counts']['met'], 0)
+
+    def test_repeated_planned_check_id_is_reported_once(self):
+        data = coding()
+        data['plan']['requirements'][0]['checks'] = ['unit', ' unit ']
+        data['checks'] = []
+        report = self.check(data, INCOMPLETE, 'INCOMPLETE', 'check-missing')
+        own = [f for f in report['findings']
+               if f['code'] == 'check-missing' and f['subject'] == 'parse-valid']
+        self.assertEqual(len(own), 1)
+        self.assertEqual(report['counts']['checks_planned'], 1)
+
+    def test_blank_warning_resolution_stays_unresolved_with_a_subject_and_detail(self):
+        data = workshop()
+        data['warnings'] = [{'text': ' ', 'resolution': ' '}]
+        report = self.check(data, INCOMPLETE, 'INCOMPLETE', 'warning-unresolved')
+        self.assertTrue(all(f['subject'] and f['detail'] for f in report['findings']))
+
+
 if __name__ == '__main__':
     unittest.main()
