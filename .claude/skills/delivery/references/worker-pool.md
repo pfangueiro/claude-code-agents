@@ -138,6 +138,19 @@ attempted or completed task whose dependency is not completed (`invalid-flow`).
 - `write_scope` entries are relative paths. Tasks that could run together must not overlap.
 - `holds` records observed availability per label. Unknown quota is reported as `unknown`,
   never as free.
+- `retry_at` is the deadline of a `rate_limited` or `cooldown` hold in epoch seconds. The
+  planner keeps it exactly as supplied, so planning again later never moves it. Once it has
+  passed, the profile is offered for one probe (`probe_unknown`), never as observed
+  available. A `rate_limited` hold without `retry_at` waits until the caller supplies newer
+  state. A `cooldown` hold without `retry_at` has no known end, so it backs off 300 seconds
+  from each run and keeps moving. Supply `retry_at` to give it a fixed end.
+- Labels that share a subscription share one state. Their holds merge to the most
+  restrictive one, whatever order they are listed in. An `auth_hold` or `permission_hold`
+  wins, then the wait with the latest deadline (a wait without a deadline outlasts every
+  dated one), then `unknown` or an elapsed wait, then `available`. An elapsed deadline on
+  one label never cancels a wait that is still running on another. The reported
+  `utilization` is the highest value any of those labels supplied, shown on the first
+  label of the subscription.
 
 The output lists `assignments` (task, profile, directory, reason), `waiting` (with a reason
 such as `dependencies`, `capacity` or `no_eligible_profile`), `held`, `running`, the

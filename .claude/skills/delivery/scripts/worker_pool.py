@@ -46,7 +46,13 @@ plan FILE
       max_parallel  integer 1..16, counts running tasks and active_load
       active_load   optional {label: count 0..16} of other local work already running
       blocked       optional [label] whose subscription is excluded
-      holds         optional {label: {availability, retry_at?, utilization?}} observed state
+      holds         optional {label: {availability, retry_at?, utilization?}} observed state.
+                    retry_at is the deadline of a rate_limited or cooldown hold and is kept
+                    as supplied on every run. Without it a rate limit waits unbounded and a
+                    cooldown backs off TRANSIENT_BACKOFF_SECONDS from the current run. Holds
+                    of labels that share a subscription merge to the most restrictive one in
+                    any order (auth or permission hold, then the latest or unbounded deadline,
+                    then unknown or elapsed, then available) with the highest utilization.
     Unknown keys, unknown dependencies, cycles, NaN or Infinity, out-of-range numbers, more
     than MAX_TASKS tasks, dependency chains longer than MAX_DEPTH, a running, attempted or
     completed task whose dependency is not completed and overlapping write scopes of tasks
@@ -121,6 +127,7 @@ STATUSES = ('pending', 'running', 'completed', 'attempted')
 TASK_KEYS = frozenset({'id', 'status', 'depends_on', 'write_scope', 'profile', 'outcome'})
 PLAN_KEYS = frozenset({'tasks', 'max_parallel', 'active_load', 'blocked', 'holds'})
 HOLD_KEYS = frozenset({'availability', 'retry_at', 'utilization'})
+WAITS = ('rate_limited', 'cooldown')  # availabilities that block until a deadline
 CONFIG_PARTS = ('.config', 'sdlc', 'claude-pool.json')
 CONFIG_KEYS = frozenset({'version', 'profiles', 'max_parallel'})
 MAX_CONFIG_BYTES = 64 << 10
@@ -454,10 +461,54 @@ def _validate(document) -> dict:
     return {'tasks': tasks, 'max_parallel': cap, 'active_load': load, 'blocked': set(blocked), 'holds': holds}
 
 
+def _deadline(hold: dict, now: int) -> int | float:
+    """When a rate_limited or cooldown hold stops blocking. A supplied ``retry_at`` is the
+    deadline. Without one a rate limit is unbounded and a cooldown backs off from ``now``."""
+    retry = hold.get('retry_at')
+    if retry is not None:
+        return retry
+    return math.inf if hold['availability'] == 'rate_limited' else now + routing.TRANSIENT_BACKOFF_SECONDS
+
+
+def _restriction(hold: dict, now: int) -> tuple:
+    """Order-independent rank of one hold. Larger is more restrictive: an auth or permission
+    hold, then a wait by latest deadline (unbounded last), then a state that only allows a
+    probe (unknown or an elapsed wait), then available."""
+    availability = hold['availability']
+    severity = routing.SEVERITY[availability]
+    if availability in routing.HOLD_STATES:
+        return 3, 0, severity, availability
+    if availability in WAITS:
+        deadline = _deadline(hold, now)
+        return (2 if deadline > now else 1), deadline, severity, availability
+    return severity, 0, severity, availability
+
+
 def _observation(hold: dict, now: int) -> dict:
+    """The routing observation of one hold. Routing times a cooldown from ``ended_at`` and
+    ignores its ``retry_at``, so a supplied cooldown deadline is expressed as the attempt
+    end that yields exactly that deadline instead of restarting the backoff at ``now``."""
+    ended = now
+    retry = hold.get('retry_at')
+    if hold['availability'] == 'cooldown' and retry is not None:
+        ended = retry - routing.TRANSIENT_BACKOFF_SECONDS
+        if ended <= 0 and retry <= now:
+            # Elapsed deadline too early to have a valid end. Any end that elapsed is equivalent.
+            # If this is not positive either, routing fails closed and waits.
+            ended = now - routing.TRANSIENT_BACKOFF_SECONDS
     return {'schema': routing.SCHEMA, 'source': 'outcome', 'provider': 'claude',
-            'availability': hold['availability'], 'ended_at': now, 'captured_at': now,
-            'retry_at': hold.get('retry_at'), 'quota_utilization': hold.get('utilization')}
+            'availability': hold['availability'], 'ended_at': ended, 'captured_at': max(now, ended),
+            'retry_at': retry, 'quota_utilization': hold.get('utilization')}
+
+
+def _merged(holds: list[dict], now: int) -> dict:
+    """One observation for a subscription from the holds of every label that maps to it.
+    The most restrictive hold governs whatever order the caller listed them in, and the
+    reported utilization is the highest one observed."""
+    observation = _observation(max(holds, key=lambda hold: _restriction(hold, now)), now)
+    known = [hold['utilization'] for hold in holds if hold.get('utilization') is not None]
+    observation['quota_utilization'] = max(known) if known else None
+    return observation
 
 
 def _eligibility(profiles: list[dict], blocked: set) -> tuple[list[dict], dict]:
@@ -495,12 +546,10 @@ def plan(document, profiles: list[dict], now: int, cap: int | None = None) -> di
     def canonical(label: str) -> str:
         return alias_of.get(label, label)
 
-    observations: dict[str, dict] = {}
+    grouped: dict[str, list[dict]] = {}
     for label, hold in spec['holds'].items():
-        target, observation = canonical(label), _observation(hold, now)
-        current = observations.get(target)
-        if current is None or routing.SEVERITY[hold['availability']] > routing.SEVERITY[current['availability']]:
-            observations[target] = observation
+        grouped.setdefault(canonical(label), []).append(hold)
+    observations = {target: _merged(holds, now) for target, holds in grouped.items()}
     active = [{'id': idx, 'profile_id': canonical(task['profile']), 'role': 'implement', 'state': 'launched'}
               for idx, task in enumerate(t for t in tasks.values() if t['status'] == 'running')]
     for label, count in spec['active_load'].items():

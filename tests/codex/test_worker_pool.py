@@ -396,6 +396,123 @@ class PlanUnitTests(unittest.TestCase):
         self.assertEqual(result['waiting'], [{'task': 't', 'reason': 'no_eligible_profile'}])
 
 
+class HoldMergeTests(unittest.TestCase):
+    """Holds of labels that share one subscription merge to the most restrictive state,
+    whatever order the caller listed them in, and a supplied deadline never moves."""
+    ONE = [{'label': 'a', 'directory': '/p/a', 'status': 'logged_in', 'subscription': 's1'},
+           {'label': 'a2', 'directory': '/p/a2', 'status': 'logged_in', 'subscription': 's1'}]
+    TWO = ONE + [{'label': 'b', 'directory': '/p/b', 'status': 'logged_in', 'subscription': 's2'}]
+    NOW = 1000
+
+    def plan(self, holds, now=NOW, profiles=None, count=1):
+        tasks = [{'id': 't%d' % idx, 'status': 'pending', 'depends_on': [], 'write_scope': ['s%d' % idx]}
+                 for idx in range(1, count + 1)]
+        return wp.plan({'tasks': tasks, 'max_parallel': 4, 'holds': holds}, profiles or self.ONE, now)
+
+    @staticmethod
+    def orders(first, second):
+        """The same two holds with either label listed first and with the labels swapped."""
+        return ({'a': first, 'a2': second}, {'a2': second, 'a': first},
+                {'a': second, 'a2': first}, {'a2': first, 'a': second})
+
+    def assert_orders(self, first, second, waiting=(), assigned=()):
+        """Every order waits with exactly ``waiting`` and assigns exactly the ``assigned`` reasons."""
+        for holds in self.orders(first, second):
+            with self.subTest(holds=holds):
+                result = self.plan(holds)
+                self.assertEqual([(row['profile'], row['reason']) for row in result['assignments']],
+                                 [('a', reason) for reason in assigned])
+                self.assertEqual(result['waiting'], list(waiting))
+
+    def limited(self, retry_at=None):
+        hold = {'availability': 'rate_limited'}
+        if retry_at is not None:
+            hold['retry_at'] = retry_at
+        return hold
+
+    def test_alias_rate_limits_wait_for_the_latest_deadline_in_either_order(self):
+        self.assert_orders(self.limited(999), self.limited(2000),
+                           waiting=[{'task': 't1', 'reason': 'waiting_rate_limited', 'wait_until': 2000}])
+
+    def test_alias_unbounded_rate_limit_outlasts_any_deadline_in_either_order(self):
+        for other in (self.limited(999), self.limited(2000)):
+            self.assert_orders(other, self.limited(),
+                               waiting=[{'task': 't1', 'reason': 'waiting_rate_limited_unbounded'}])
+
+    def test_alias_deadlines_that_all_elapsed_allow_one_probe(self):
+        self.assert_orders(self.limited(998), self.limited(999), assigned=['probe_unknown'])
+        self.assert_orders(self.limited(999), self.limited(self.NOW), assigned=['probe_unknown'])
+
+    def test_alias_holds_of_different_kinds_keep_the_one_that_still_blocks(self):
+        cooldown = {'availability': 'cooldown', 'retry_at': 2000}
+        waiting = [{'task': 't1', 'reason': 'waiting_cooldown', 'wait_until': 2000}]
+        self.assert_orders(self.limited(999), cooldown, waiting=waiting)
+        self.assert_orders(self.limited(1500), cooldown, waiting=waiting)
+        for blocking in ('auth_hold', 'permission_hold'):
+            for other in (self.limited(), self.limited(999), {'availability': 'available'}):
+                self.assert_orders(other, {'availability': blocking},
+                                   waiting=[{'task': 't1', 'reason': blocking}])
+
+    def test_alias_unknown_hold_is_never_dropped_for_an_available_one(self):
+        available = {'availability': 'available', 'utilization': 0.1}
+        self.assert_orders(available, {'availability': 'unknown'}, assigned=['probe_unknown'])
+        self.assert_orders(available, self.limited(999), assigned=['probe_unknown'])
+
+    def test_alias_utilization_reports_the_highest_observed_value(self):
+        low, high = ({'availability': 'available', 'utilization': value} for value in (0.2, 0.7))
+        for other in (low, {'availability': 'available'}):
+            self.assert_orders(other, high, assigned=['observed_available'])
+            for holds in self.orders(other, high):
+                with self.subTest(holds=holds):
+                    rows = {row['label']: row for row in self.plan(holds)['profiles']}
+                    self.assertEqual((rows['a']['quota'], rows['a']['utilization']), ('observed', 0.7))
+
+    def test_cooldown_deadline_stays_where_the_caller_put_it(self):
+        holds = {'a': {'availability': 'cooldown', 'retry_at': 1300}}
+        for now in (1000, 1200, 1299):
+            with self.subTest(now=now):
+                result = self.plan(holds, now)
+                self.assertEqual(result['assignments'], [])
+                self.assertEqual(result['waiting'],
+                                 [{'task': 't1', 'reason': 'waiting_cooldown', 'wait_until': 1300}])
+        for now in (1300, 1301, 5000):
+            with self.subTest(now=now):
+                result = self.plan(holds, now)
+                self.assertEqual([(row['profile'], row['reason']) for row in result['assignments']],
+                                 [('a', 'probe_unknown')])
+                self.assertEqual(result['waiting'], [])
+
+    def test_cooldown_deadline_beyond_the_fixed_backoff_is_not_shortened(self):
+        result = self.plan({'a': {'availability': 'cooldown', 'retry_at': 5000}})
+        self.assertEqual(result['assignments'], [])
+        self.assertEqual(result['waiting'], [{'task': 't1', 'reason': 'waiting_cooldown', 'wait_until': 5000}])
+
+    def test_cooldown_deadline_long_past_is_elapsed_and_without_one_backs_off_from_now(self):
+        now = PlanUnitTests.NOW
+        for retry_at in (1, 300, now):
+            with self.subTest(retry_at=retry_at):
+                result = self.plan({'a': {'availability': 'cooldown', 'retry_at': retry_at}}, now)
+                self.assertEqual([row['reason'] for row in result['assignments']], ['probe_unknown'])
+        result = self.plan({'a': {'availability': 'cooldown'}})
+        self.assertEqual(result['waiting'], [{'task': 't1', 'reason': 'waiting_cooldown',
+                                              'wait_until': self.NOW + wp.routing.TRANSIENT_BACKOFF_SECONDS}])
+
+    def test_unavailable_subscription_gets_no_assignment_and_reports_stay_truthful(self):
+        result = self.plan({'a2': self.limited(2000), 'a': self.limited(999)}, profiles=self.TWO, count=3)
+        self.assertEqual([(row['task'], row['profile']) for row in result['assignments']],
+                         [('t1', 'b'), ('t2', 'b'), ('t3', 'b')])
+        rows = {row['label']: row for row in result['profiles']}
+        self.assertEqual((rows['a']['eligible'], rows['a']['quota'], rows['a']['load']), (True, 'observed', 0))
+        self.assertEqual((rows['a2']['eligible'], rows['a2']['alias_of']), (False, 'a'))
+        self.assertEqual((rows['b']['quota'], rows['b']['load']), ('unknown', 3))
+        self.assertNotIn('utilization', rows['a'])
+        result = self.plan({'a': self.limited(999), 'a2': self.limited(),
+                            'b': {'availability': 'cooldown', 'retry_at': 1300}}, profiles=self.TWO, count=2)
+        self.assertEqual(result['assignments'], [])
+        self.assertEqual(result['waiting'],
+                         [{'task': task, 'reason': 'waiting_cooldown', 'wait_until': 1300} for task in ('t1', 't2')])
+
+
 class PlanCliTests(Home):
     def test_plan_end_to_end_with_fake_probe(self):
         self.profile('default', status(self.home / '.claude'))
