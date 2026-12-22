@@ -18,5 +18,13 @@
   `scripts/model_policy.py` on a supported surface, otherwise report INCOMPLETE. Model
   choice never changes roles, permissions, gates or reviewer independence.
 - Read-only questions, explanations and lookups do not launch workers.
+- A substantial outcome in any domain (code, creative, research, operations) is claimed
+  complete only after its completion record passes the delivery skill's
+  `scripts/outcome.py check FILE`; report FAIL for failed criteria and INCOMPLETE for missing evidence. Simple lookups and
+  read-only answers need no record.
+- Worker pools are an owner opt-in. Honor an existing approved pool routing. Discover local
+  Claude profiles or balance load only when the owner requests it under explicit routing
+  authority, through the delivery skill's `scripts/worker_pool.py`, for new tasks only.
+  Never switch a running task, log in, change billing or scan accounts on installation.
 - Loading a skill is not execution. Implemented, reviewed, merged and deployed are
   distinct states, each reported from evidence.

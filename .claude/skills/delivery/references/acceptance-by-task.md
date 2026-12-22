@@ -36,6 +36,76 @@ An opt-in baseline/candidate comparison is described in verified-handoff's
 `references/agent-evaluation.md`; it supplements, never replaces, the task-specific
 acceptance above.
 
+## Missions beyond code
+
+The same outcome-first evidence applies to every mission (code, creative, research,
+operations and anything else). Judge the delivered outcome against the user's stated
+intent. Read-only questions, explanations and simple lookups are answered directly. Non-code
+work carries no engineering ceremony (worktrees, SHAs, CI, test suites) unless the mission
+actually involves a repository or a system with those gates. Routine decisions inside the
+request stay the implementer's to make, and default roles do not change.
+
+| Work | Required questions and discriminating evidence |
+| --- | --- |
+| Creative | Check the asked-for form, audience, length, tone and constraints in the delivered piece itself. Human taste stays explicitly unknown until the person judges it. Never report it as met. |
+| Research | Answer the question asked, with traceable sources for each material claim. Separate findings, inference and gaps. A summary of the wrong topic or period is a failure, not partial credit. |
+| Operations | Pin the target, observe the actual state before and after, and keep read-only diagnosis separate from authorized change. A command that ran is not a changed state. |
+| Other | Write two or three concrete acceptance examples from the request before producing, then check the result against them. |
+
+Intent versus substitution. A wrong but plausible output is the most likely failure, so
+compare what was asked with what was delivered. Examples of substitution:
+
+- asked for a playable game → delivered a design document about the game
+- asked to summarise the March report → delivered a summary of the February report
+- asked for a 300-word bio → delivered 900 words, or a bullet list
+- asked to fix the failing test → delivered a skipped or deleted test
+- asked to restart one service → restarted the whole host
+
+Test content, not merely the container. A file that exists, parses or has the right name
+is a container. Open, read, play or render it and check the substance the user asked
+for. An empty slide deck, a placeholder chart or a valid JSON file with wrong values
+passes a container check and fails the outcome.
+
+- An independent verdict is recorded before the producer's claims are read. The verifier
+  sees the request and the raw output first, so the producer's summary cannot anchor it.
+- Unknown requirements stay unresolved. Record them, ask when material, and never fill
+  them with a guess reported as met.
+- Every percentage states its denominator (for example 18 of 20 sources checked, 90%).
+  A rate without the count it is taken from is not evidence.
+- Every warning gets a disposition (fixed, accepted with reason, out of scope or
+  unresolved) before closure. An unexamined warning is a gap, not a pass.
+- Human taste, preference and satisfaction stay explicitly unknown until the person
+  judges them. Report them as unknown, never inferred from the producer's own view.
+- For subjective or large output (a long document, many generated items), check a
+  representative slice in full and name the slice and its share of the whole.
+- An actual FAIL stays FAIL and is never downgraded to INCOMPLETE. INCOMPLETE means
+  evidence is missing. When both apply, report both.
+
+Substantial deliveries end with a completion record checked by
+`scripts/outcome.py check FILE` before a full outcome is claimed (fields and format in
+[outcome.md](outcome.md)). A simple lookup or one-line answer needs no record. When the
+check is unavailable or invalid, evidence is INCOMPLETE. A known failure stays FAIL.
+
+## Capability readiness
+
+Before relying on a provider, profile or tool for a material capability, run a real
+readiness check per profile per material capability. That means an actual runtime init
+followed by a benign tool task that exercises the capability (for example reading one
+known file, or a no-op query). Opening a session, logging in or `--help` alone is not
+readiness. One eligible profile is enough.
+
+- Record what ran and its result for each profile and capability checked.
+- When a native capability is unavailable, an explicit procedural fallback is acceptable
+  only with evidence that it actually produced the needed result, and it is reported as a
+  fallback.
+- A missing required capability means INCOMPLETE for the work that needs it.
+- A direct CLI invocation is not a native workflow unless that has been proven by such a
+  check.
+- Never auto-discover accounts, log in, switch profiles or change billing to pass a
+  readiness check. Use only owner-authorized profiles. Owner-requested local profile
+  discovery goes through `scripts/worker_pool.py` (delivery skill *Worker pool*), and
+  every profile it finds still passes this check before it receives work.
+
 ## Security review
 
 Security-relevant work touches authentication or authorization, sessions, cryptography,

@@ -311,6 +311,11 @@ every request, including read-only questions, work from the described outcome in
 plain language; pick workflows, specialists and checks yourself; ask only for a
 missing material requirement, a consequential choice or required authority; keep
 updates short and explain how to use the result. Owner or project preferences win.
+The same outcome-first evidence covers creative, research, operations and other
+missions without engineering ceremony ($sdlc-delivery acceptance-by-task); claim
+a substantial outcome only after `scripts/outcome.py check FILE` passes. Honor
+approved pool routing; discover local Claude profiles only on owner request under
+explicit routing authority ($sdlc-delivery `scripts/worker_pool.py`), new tasks only.
 Discover tools/MCP schemas before use. Keep coupled work sequential, parallel writes
 in disjoint worktrees, and reviewers independent. Inherit model and approval policy
 by default; only an active owner model policy permits a supported PLAN_READY model

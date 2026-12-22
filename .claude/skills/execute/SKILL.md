@@ -31,7 +31,7 @@ The phases below name the concerns an orchestrated goal works through: understan
 Understand the goal before decomposing it.
 
 1. Parse `$ARGUMENTS` as the goal statement
-2. Identify the goal type (feature, bugfix, refactor, research, migration, infrastructure, other)
+2. Identify the goal type (feature, bugfix, refactor, research, migration, infrastructure, creative, operations, other). Creative, research and operations goals use the delivery skill's `references/acceptance-by-task.md` (*Missions beyond code*) and skip engineering ceremony that does not apply
 3. Explore the codebase to understand current state — use Glob, Grep, Read, or the Explore agent for broad searches
 4. Check existing skills, memory files, and CLAUDE.md for relevant patterns
 5. If the goal is ambiguous, use AskUserQuestion to clarify scope — do NOT guess
@@ -119,6 +119,7 @@ Process batches in order. Within each batch, maximize parallelism.
 - For risky/experimental implementation tasks, pass the `Agent` tool's own `isolation: "worktree"` parameter — it gives that agent a temporary git worktree so it works on an isolated copy of the repo. This is a parameter of the `Agent` launcher, **not** `EnterWorktree`: `EnterWorktree` is explicit-instruction-only, session-scoped, and cannot be entered twice, so it is never the isolation mechanism for a batch
 - For long-running monitoring, use CronCreate instead of manual polling loops
 - **Model and effort** — omit the `Agent` `model` parameter by default (the agent definition or session model applies). Pass a model only from a PLAN_READY selection of the delivery skill's `scripts/model_policy.py` for this task's declared risk class on the `claude-agent` surface (owner policy active). A fork ignores `model`, and a role default that wins or an effort the surface cannot set makes the request INCOMPLETE, never reported as selected. One choice per coherent slice; see the delivery skill's `references/model-policy.md`
+- **Worker pool** — by default dispatch inside this session. Honor an existing approved pool routing if one is present. When the owner requests parallelism across local Claude profiles under explicit routing authority, invoke the delivery skill's `scripts/worker_pool.py` planner within that approved list (see its `--help` and the delivery skill's *Worker pool*). Run *Capability readiness* per assigned profile, then actually dispatch each new task in its own disjoint worktree and record observations, unknown or blocked profiles and limits. Never switch a running task, log in or change billing
 - Always read a file before editing it
 - After code changes, run the checks the plan assigns to the task for its affected behavior; do not repeat a check another task already ran at the same input — cite its receipt
 
@@ -129,7 +130,7 @@ After all batches complete, verify the overall goal with an INDEPENDENT check �
 1. Call `TaskList` to confirm all tasks are `completed`
 2. For code changes: freeze the candidate, then run the plan's selected checks at it — build/tests where the project or the change requires them; run counts, declared repeats and reruns follow the delivery skill's `references/acceptance-by-task.md`. Cite valid receipts already recorded at that input instead of repeating them
 3. **Independent acceptance check (blocking):** spawn ONE isolated verifier sub-agent via `Agent` with an explicit `subagent_type` — NOT a fork (a fork shares this context and would merely re-confirm your own reasoning). Give it ONLY: (a) the original goal + each task's Phase-2 `Success:` criteria, and (b) the produced diff/artifacts (`git diff`, new files, command output). It must NOT see your TaskList self-assessment or reasoning. It returns PASS/FAIL per criterion, anchored on objective oracles (build/test output) where one exists, read from the existing receipts and logs; it reruns a check only for a named unresolved risk.
-4. For research: verify all questions in the original goal are answered
+4. For research: verify all questions in the original goal are answered. For any mission the verifier records its verdict before reading producer claims, checks content rather than the container, checks a representative slice of subjective or large output, keeps unknowns and taste unknown, gives every warning a disposition and states the denominator of every percentage. An actual FAIL stays FAIL and is never downgraded to INCOMPLETE
 5. If any criterion is FAIL (or build/tests fail): create remediation tasks and loop back to Phase 4. Do NOT advance to Phase 6 REPORT while any acceptance criterion is unmet.
 6. The one qualified independent verifier covers code quality as well as acceptance: include the code-review criteria (`code-review-checklist`) in its brief rather than launching a second `code-quality` pass. Security-relevant work additionally needs the independent qualified security review in the delivery skill's `references/acceptance-by-task.md` (*Security review*): mandatory, never replaced by a scanner, INCOMPLETE when missing; a qualified security reviewer may also be the one verifier unless a stronger explicit project or owner policy (for example distinct named reviewers) requires separate reviewers, which governs even when one reviewer could cover both briefs. Add any other specialist when the change's risk, a capability the verifier lacks, or such a policy requires it.
 
@@ -137,12 +138,13 @@ After all batches complete, verify the overall goal with an INDEPENDENT check �
 
 ### Phase 6: REPORT
 
-Summarize execution results.
+Summarize execution results. A substantial goal reports its full outcome only after its completion record passes the delivery skill's `scripts/outcome.py check FILE` (format in its `references/outcome.md`); report known failures as FAIL and missing evidence as INCOMPLETE. Simple lookups need no record.
 
 ```
 ## Execution Report
 
 **Goal:** <original goal>
+**Outcome check:** <outcome.py check result, or INCOMPLETE and why>
 **Tasks:** <completed>/<total> completed
 **Batches:** <N> batches, <M> parallel launches
 
