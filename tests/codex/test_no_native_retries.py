@@ -12,6 +12,7 @@ import shlex
 import signal
 import subprocess
 import sys
+from types import SimpleNamespace
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -210,6 +211,79 @@ class NoNativeRetries(harness.ControllerHarness):
         write = ' '.join(shlex.quote(part) for part in (sys.executable, '-I', '-c', WRITE_ONCE, str(marker)))
         lines[1:1] = [f'if [ -f alpha.py ] && [ "$1" = "-p" ]; then {write}; fi']
         wrapper.write_text('\n'.join(lines) + '\n')
+
+    # ---- verdict of a spent attempt budget -------------------------------------------------
+
+    def assert_missing_review(self, done, failures, implementations):
+        """The implementation budget is spent on work that stands, and only the review is missing."""
+        self.assertEqual(done.returncode, 2, done.stderr[-3000:])
+        self.assertNotIn('budget is exhausted', done.stderr)
+        task = self.status()['status']['tasks'][0]
+        self.assertEqual((task['state'], task['failures']), ('checked', failures))
+        self.assertEqual([row['outcome'] for row in self.attempts('implement')], implementations)
+        self.assertEqual([(row['outcome'], row['attribution']) for row in self.attempts('review')],
+                         [('failure', 'execution')])
+
+    def test_missing_review_is_incomplete_with_one_allowed_attempt(self):
+        self.start_plan({'recipes': {'A': {'alpha.py': ALPHA}}}, max_attempts=1)
+        self.break_first_review()
+        self.assert_missing_review(self.run_switch(), 0, ['success'])
+        (Path(self.sessions('review')[0]['cwd']) / 'reviewer-note.txt').unlink()
+        self.assert_blocked(self.run_switch(), 'review')
+        # Control. The excused review may be repeated without the switch, and then the plan passes.
+        legacy = self.run_once()
+        self.assertEqual(legacy.returncode, 0, legacy.stderr[-3000:])
+        self.assertEqual((len(self.sessions('implement')), len(self.attempts('review'))), (1, 2))
+
+    def test_missing_review_is_incomplete_without_the_switch(self):
+        self.start_plan({'recipes': {'A': {'alpha.py': ALPHA}}}, max_attempts=1)
+        self.break_first_review()
+        self.assert_missing_review(self.run_once(), 0, ['success'])
+
+    def test_corrected_work_with_a_missing_review_is_incomplete(self):
+        """The last allowed implementation corrected an earlier recorded failure."""
+        self.start_plan({'recipes': {'A': {}}}, max_attempts=2)
+        self.assert_blocked(self.run_switch(), 'implement', code=1, hold=FAILED)
+        self.set_behavior({'recipes': {'A': {'alpha.py': ALPHA}}})
+        self.break_first_review()
+        self.assert_missing_review(self.run_once(), 1, ['failure', 'success'])
+
+    def test_failed_work_stays_fail_with_one_allowed_attempt(self):
+        """The implementation session succeeds here, and its declared check fails."""
+        self.start_plan({'recipes': {'A': {'alpha.py': harness.BETA}}}, max_attempts=1)
+        for run in (self.run_once, self.run_switch, self.run_once):
+            done = run()
+            self.assertEqual(done.returncode, 1, done.stderr[-3000:])
+            self.assertIn('budget is exhausted', done.stderr)
+        self.assertEqual([row['outcome'] for row in self.attempts('implement')], ['success'])
+        self.assertEqual(self.status()['status']['tasks'][0]['failures'], 1)
+
+    def test_spent_budget_is_a_failure_only_while_a_failure_stands(self):
+        """States one run cannot leave behind on demand, given to the verdict rule directly."""
+        module = harness._module('controller_engine', harness.SCRIPTS)
+        result = 'a' * 40
+        cases = (('requeued after a failure', 'pending', 1, None, None, True),
+                 ('blocked after a failure', 'blocked', 1, None, None, True),
+                 ('failed check beside a missing one', 'implemented', 0, result, 'FAIL', True),
+                 ('requeued without a failure', 'pending', 0, None, None, False),
+                 ('unresolved implementation', 'implementing', 0, None, None, False),
+                 ('unresolved correction', 'implementing', 1, None, None, False),
+                 ('missing check', 'implemented', 1, result, 'INCOMPLETE', False),
+                 ('unrecorded review', 'checked', 1, result, 'PASS', False))
+        for name, state, failures, kept, aggregate, expected in cases:
+            for role in ('implement', 'review'):
+                with self.subTest(case=name, role=role):
+                    engine = module.Engine.__new__(module.Engine)
+                    engine.limits = {'max_no_progress': 3}
+                    engine.ledger = SimpleNamespace(checks=lambda _task_id, found=aggregate: {'aggregate': found})
+                    task = {'id': 'A', 'state': state, 'failures': failures, 'no_progress': 0, 'result': kept}
+                    lane = {'task_id': 'A', 'role': role, 'semantic': 1, 'semantic_limit': 1}
+                    spent = {'tasks': [task], 'dispatch': [lane]}
+                    self.assertEqual(engine._exhausted(spent), {'A'} if expected else set())
+                    unspent = {'tasks': [task], 'dispatch': [{**lane, 'semantic_limit': 2}]}
+                    self.assertEqual(engine._exhausted(unspent), set())
+                    stalled = {'tasks': [{**task, 'no_progress': 3}], 'dispatch': []}
+                    self.assertEqual(engine._exhausted(stalled), {'A'})
 
     # ---- options ---------------------------------------------------------------------------
 

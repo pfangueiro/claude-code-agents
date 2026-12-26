@@ -572,10 +572,20 @@ class Engine:
         return 'PASS'
 
     def _exhausted(self, status):
+        """Tasks whose recorded failure has no attempt budget left. The ledger also counts
+        successful and unresolved attempts as spent, which bounds dispatch and proves no failure."""
         limit = self.limits['max_no_progress']
-        tasks = {row['id'] for row in status['tasks'] if row['no_progress'] >= limit}
-        return tasks | {row['task_id'] for row in status['dispatch']
-                        if row['role'] in ('implement', 'review') and row['semantic'] >= row['semantic_limit']}
+        spent = {row['task_id'] for row in status['dispatch']
+                 if row['role'] in ('implement', 'review') and row['semantic'] >= row['semantic_limit']}
+        return {row['id'] for row in status['tasks'] if row['no_progress'] >= limit
+                or (row['id'] in spent and self._failure_stands(row))}
+
+    def _failure_stands(self, task):
+        """True when failed work was requeued and no newer attempt is open or has a result,
+        or when a declared check recorded FAIL for the current result."""
+        if task['result'] is None:
+            return task['failures'] > 0 and task['state'] != 'implementing'
+        return self.ledger.checks(task['id'])['aggregate'] == 'FAIL'
 
     def _hold(self, plan_id, outcome, code, detail='', handoff=False):
         if plan_id in self.holds:

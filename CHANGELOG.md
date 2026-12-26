@@ -692,6 +692,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Controller verdict when the attempt budget is spent but no failure stands. With
+  `max_attempts` 1, a successful implementation whose review was missing ended FAIL. It now
+  ends INCOMPLETE, with and without `--no-native-retries`. A spent budget also no longer
+  gives FAIL after a later attempt corrected the work. Failed work with no attempts left is
+  still FAIL. A retry blocked by the switch is still FAIL when the task has any recorded
+  failure. Attempt counts and dispatch limits are unchanged. The controller runtime digest
+  changes, so an existing controller holds until an explicit `reconcile`. Tests are in
+  `tests/codex/test_no_native_retries.py`.
+
 - Edit pilot probe under signals and STOP (`2879f3c`). SIGINT, SIGTERM and SIGHUP are recorded,
   the session is asked to stop, and the wait for its processes is bounded. The marker is
   removed only after they are shown to have ended. Each prepared state has one probe, and its
