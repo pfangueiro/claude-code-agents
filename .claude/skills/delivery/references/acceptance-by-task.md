@@ -44,16 +44,16 @@ by consequence, how easily the result can be undone and how many parts depend on
 
 | Level | Fits | Work and report |
 | --- | --- | --- |
-| Simple | A question, a lookup, or one small reversible change with an obvious check | Answer or make the change directly and run the check it affects. No plan, worker, milestone or completion record. |
+| Simple | A question, a lookup, or one small reversible change with an obvious check | Answer a question or lookup directly. The assigned implementer makes a small change, and every check that applies still runs. The level itself adds no plan, extra worker, milestone or completion record. |
 | Standard | One outcome with a known approach | A short acceptance list, the selected checks and the milestones below. |
 | Complex | Dependent tasks, an open material decision, or an effect that is sensitive or hard to undo | The outcome contract, a task split, recorded decisions and the milestones below. |
 
-- Every level keeps the gates that already apply. Project checks, security review,
-  independent review, completion records and publication authority have their own rules, and
-  a small change can need all of them.
+- Every level keeps the gates that already apply. Assigned roles, material-decision
+  agreement, project checks, security review, independent review, completion records and
+  publication authority have their own rules, and a small change can need all of them.
 - A change to security, user data, a public contract or a live system is never simple.
 - Raise the level when evidence shows more risk or more dependent parts, and say why.
-  Lower it only before work starts.
+  Lower it when evidence shows less, and keep every required gate.
 
 Classify the request by the result asked for. Row names refer to the tables in this file.
 A request with two types meets the evidence for both.

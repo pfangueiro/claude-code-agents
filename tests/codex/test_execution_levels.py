@@ -40,14 +40,26 @@ TYPES = {'Question', 'Research', 'Bug', 'Feature', 'Refactor', 'Architecture', '
 LEVEL_CLAUSES = {
     'advisory': r'Nothing enforces it',
     'separate from risk class': r"never sets the model policy's risk class",
-    'simple work stays light': r'\| Simple \|[^\n]*No plan, worker, milestone or completion record',
+    'questions stay direct': r'\| Simple \|[^\n]*Answer a question or lookup directly',
+    'simple edit keeps its implementer': r'\| Simple \|[^\n]*assigned implementer makes a small change',
+    'simple edit keeps its checks': r'\| Simple \|[^\n]*every check that applies still runs',
+    'simple work stays light': r'\| Simple \|[^\n]*level itself adds no plan, extra worker, milestone or completion record',
     'gates kept': r'Every level keeps the gates that already apply',
+    'gates named': r'Assigned\s+roles,\s+material-decision\s+agreement,\s+project\s+checks,\s+security\s+review,\s+'
+                   r'independent\s+review,\s+completion\s+records\s+and\s+publication\s+authority',
+    'lowering keeps gates': r'Lower it when evidence shows less,\s+and\s+keep\s+every\s+required\s+gate',
     'sensitive change is never simple': r'security, user data, a public contract or a live system is never simple',
     'urgency is not authority': r'Urgency grants no authority',
     'implementer label': r'\| Implemented \| Implementer \| Reported \|',
     'check label': r'\| Checked \|[^\n]*\| Receipt-verified, for the exact input',
     'review label': r'\| Reviewed \| Reviewer who authored none of the work \| Independently verified',
     'publication label': r'\| Published, merged or deployed \| Coordinator \| Receipt-verified',
+}
+# Wording that would let a level bypass a role or gate, or block a proportional adjustment.
+LEVEL_CONFLICTS = {
+    'edit bypasses implementer': r'(?i)\| Simple \|[^\n]*\b(?:make|edit|change|fix)\b[^.|\n]*\bdirectly',
+    'blanket exemption': r'\| Simple \|[^\n]*[.|] No [^.|\n]*\b(?:plan|worker|review|check|completion record)',
+    'level frozen at start': r'(?i)lower it only before',
 }
 SINGLE_CLAUSES = {
     'no gate removed': r'A missing provider removes no gate',
@@ -91,6 +103,7 @@ def level_problems(document):
     """Every way the levels section can be incomplete or point at evidence that does not exist."""
     body = section(document, LEVELS_HEADING)
     problems = missing(body, LEVEL_CLAUSES)
+    problems += [name for name, pattern in LEVEL_CONFLICTS.items() if re.search(pattern, body)]
     if set(table(body, 'Level')) != LEVELS:
         problems.append('levels')
     types = table(body, 'Type')
@@ -134,12 +147,32 @@ class Levels(unittest.TestCase):
             'section Security review': (r'(?m)^## Security review$', '## Scanner output'),
             'gates kept': (r'Every level keeps the gates', 'Simple work skips the gates'),
             'review label': (r'Reviewer who authored none of the work', 'Implementer'),
+            'questions stay direct': (r'Answer a question or lookup directly', 'Plan before answering'),
+            'simple edit keeps its implementer': (r'The assigned implementer makes', 'Anyone makes'),
+            'simple edit keeps its checks': (r'every check that applies still runs', 'checks are optional'),
+            'simple work stays light': (r'The level itself adds no plan', 'The level itself adds a plan'),
+            'gates named': (r'material-decision\s+agreement,\s+', ''),
+            'lowering keeps gates': (r'keep every required gate', 'drop its gates'),
+            'edit bypasses implementer': (r'Answer a question or lookup directly',
+                                          'Answer or make the change directly'),
+            'blanket exemption': (r'The level itself adds no plan, extra worker', 'No plan, worker'),
+            'level frozen at start': (r'Lower it when evidence shows less', 'Lower it only before work starts'),
         }
         for problem, (pattern, replacement) in edits.items():
             with self.subTest(problem):
                 edited, count = re.subn(pattern, replacement, self.document, count=1)
                 self.assertEqual(count, 1)
                 self.assertIn(problem, level_problems(edited))
+
+    def test_safe_wording_is_accepted(self):
+        # Sentences close to the conflict patterns that keep every role and gate.
+        for sentence in ('Answer it directly from the source.', 'No extra ceremony is needed.',
+                         'Make the change through the assigned implementer.'):
+            with self.subTest(sentence):
+                edited, count = re.subn(r'(?m)^(\| Simple \| A question[^\n]*) \|$', rf'\1 {sentence} |',
+                                        self.document, count=1)
+                self.assertEqual(count, 1)
+                self.assertEqual(level_problems(edited), [])
 
     def test_milestone_labels_are_defined_in_the_reporting_contract(self):
         contract = section(source(DELIVERY_RULE), '## Role reporting')
