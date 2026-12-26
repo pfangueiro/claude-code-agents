@@ -30,6 +30,11 @@ the role needs; a security reviewer reads and reports, and fixes go to an implem
 Prompt text is not enforcement.
 
 Specify inputs/SHA, outputs, write scope, verification and handoff to the coordinator.
+Put the next line in the generated `developer_instructions` unchanged, without copying the
+contract itself, and follow it in your own report.
+
+Follow the *Role reporting* contract in `.codex/framework/rules.md` (a user install resolves it under the configured Codex home). Any other report content in this guide is domain detail for that report.
+
 Parse the file with a real TOML parser and forward-test it on a representative task
 in an isolated workspace, plus one near-miss request. Record a launch only when the host
 shows one; a missing record is unknown. Do not claim agents trigger deterministically on

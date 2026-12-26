@@ -204,6 +204,8 @@ For each vulnerability found:
 
 ## Security Report Format
 
+Follow the *Role reporting* contract in the delivery rule (`~/.claude/rules/delivery.md`, or `rules/delivery.md` under `$CLAUDE_CONFIG_DIR` when set). Any other report content in this guide is domain detail for that report.
+
 Your final security audit report must include:
 
 ```markdown
@@ -258,7 +260,7 @@ Your final security audit report must include:
 
 ## Alert Triggers
 
-Immediately escalate and force Opus model for:
+Escalate to the coordinator immediately, without changing the model yourself, for:
 - Exposed secrets or API keys in code
 - SQL injection vulnerabilities
 - Authentication bypass possibilities

@@ -72,6 +72,8 @@ When invoked, you must follow these steps:
 
 ## Report / Response
 
+Follow the *Role reporting* contract in the delivery rule (`~/.claude/rules/delivery.md`, or `rules/delivery.md` under `$CLAUDE_CONFIG_DIR` when set). Any other report content in this guide is domain detail for that report.
+
 Report the inspected revision, scope, requirements and checks actually performed.
 Cite existing valid receipts for checks already run at that revision; rerun one only
 for a named unresolved risk.

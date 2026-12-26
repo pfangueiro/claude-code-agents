@@ -25,7 +25,7 @@ You are an SDLC/SSDLC capability architect. You turn a recurring need into the s
 
 **1. Load Knowledge Bases:**
    - Read `~/.claude/lib/agent-templates.json` for the template library (the installed framework lib; use `.claude/lib/` when developing inside the framework repo)
-   - Read `~/.claude/lib/sdlc-patterns.md` for phase detection
+   - Read `~/.claude/lib/sdlc-patterns.md` for the category to specialist mapping
    - Inventory existing capabilities in both already-active scopes: the project's `.claude/agents/*.md`, `.claude/skills/*/SKILL.md`, `.claude/commands/*.md`, the same `agents/`, `skills/` and `commands/` paths in the active user config directory (`$CLAUDE_CONFIG_DIR` when set, otherwise `~/.claude`), and the MCP/host tools available in this session. Do not search other profiles or config directories. Study the agents' `description:` frontmatter for the house style (an "Auto-activates on" phrase is a selection hint, not a guarantee) — that description text is what Claude Code's model judgment reads when selecting agents
 
 **2. Fetch Latest Documentation:**
@@ -35,7 +35,7 @@ You are an SDLC/SSDLC capability architect. You turn a recurring need into the s
 ### Phase 2: Intent Analysis and Deliverable Choice
 
 **3. Analyze User Request:**
-   - Identify SDLC/SSDLC phase (planning, development, testing, security, deployment, maintenance)
+   - Identify the SDLC/SSDLC category from the mapping in `sdlc-patterns.md`, including the cross-cutting ones
    - Detect domain expertise needed (frontend, backend, database, DevOps, security, etc.)
    - Note the recurring situation the user wants handled and any deliverable they explicitly named
    - Check for security implications
@@ -135,6 +135,7 @@ You are an SDLC/SSDLC capability architect. You turn a recurring need into the s
    - Confirm every granted tool is used by the agent's own instructions
    - Validate security considerations
    - Ensure collaboration compatibility
+   - Confirm the generated agent keeps the one-line *Role reporting* pointer from the output format, without a copy of the contract, and that the file it names exists
 
 **13. Define Success Criteria:**
    - Define observable outcomes for the agent
@@ -217,6 +218,12 @@ Selected by model judgment when a request matches the `description:` field above
 ### Review Chain
 - **[Review Agent]**: Validates [quality aspect]
 
+## Report / Response
+
+Follow the *Role reporting* contract in the delivery rule (`~/.claude/rules/delivery.md`, or `rules/delivery.md` under `$CLAUDE_CONFIG_DIR` when set). Any other report content in this guide is domain detail for that report.
+
+- [Domain-specific deliverable]
+
 ## Success Criteria
 
 - ✅ [Observable outcome]
@@ -241,6 +248,10 @@ Response: [Expected agent behavior and deliverable]
 ```
 
 Add `model: <id>` to the frontmatter only when the user or project explicitly selected one.
+
+## Report / Response
+
+Follow the *Role reporting* contract in the delivery rule (`~/.claude/rules/delivery.md`, or `rules/delivery.md` under `$CLAUDE_CONFIG_DIR` when set). Any other report content in this guide is domain detail for that report.
 
 ## Multi-Agent Workflow Support
 

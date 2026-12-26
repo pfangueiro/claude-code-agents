@@ -76,6 +76,8 @@ When invoked, you must follow these steps:
 
 ## Report / Response
 
+Follow the *Role reporting* contract in the delivery rule (`~/.claude/rules/delivery.md`, or `rules/delivery.md` under `$CLAUDE_CONFIG_DIR` when set). Any other report content in this guide is domain detail for that report.
+
 Provide your final response in the following structured format:
 
 ### Database Analysis

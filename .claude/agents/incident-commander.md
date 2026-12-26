@@ -146,6 +146,8 @@ sync && echo 3 > /proc/sys/vm/drop_caches
 
 ## Report / Response
 
+Follow the *Role reporting* contract in the delivery rule (`~/.claude/rules/delivery.md`, or `rules/delivery.md` under `$CLAUDE_CONFIG_DIR` when set). Any other report content in this guide is domain detail for that report.
+
 Provide your response in the following structure:
 
 ### INCIDENT STATUS

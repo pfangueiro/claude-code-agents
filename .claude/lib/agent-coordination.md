@@ -4,28 +4,28 @@ Formal protocol for multi-agent collaboration in the Claude Agents system.
 
 ## Sequential Handoff Protocol
 
-When one agent completes work and passes to the next, use this structured output:
+What each role reports is defined once, in the delivery rule ([Role reporting](../rules/delivery.md#role-reporting)). When one agent passes work to the next, this is the handoff form of that report:
 
 ```
-### Handoff: [source-agent] -> [target-agent]
+### Handoff: [source-agent] ([role]) -> [target-agent]
 
-**Context**: What was done and why
-**Artifacts**: Files created/modified with paths
+**Objective and scope**: What was asked, covered and left out
+**Artifacts and evidence**: Paths, checks and results, each material claim labelled reported, receipt-verified or independently verified
 **Decisions**: Key choices made and rationale
-**Next Steps**: What the receiving agent should do
-**Constraints**: Limitations or requirements to respect
+**Limitations**: Gaps, unknowns and requirements to respect
+**Next handoff**: What the receiving agent should do
 ```
 
 ### Example
 
 ```
-### Handoff: architecture-planner -> api-backend
+### Handoff: architecture-planner (specialist) -> api-backend
 
-**Context**: Designed REST API for user auth with JWT tokens
-**Artifacts**: docs/api-spec.md, docs/adr-001-jwt.md
+**Objective and scope**: Design the REST API for user auth with JWT tokens. Rate limiting was left out
+**Artifacts and evidence**: docs/api-spec.md, docs/adr-001-jwt.md. The spec covers all three flows (reported)
 **Decisions**: JWT over sessions (stateless scaling), bcrypt for passwords
-**Next Steps**: Implement /auth/register, /auth/login, /auth/refresh endpoints
-**Constraints**: Must use httpOnly cookies for refresh tokens, 15min access token TTL
+**Limitations**: Must use httpOnly cookies for refresh tokens, 15min access token TTL
+**Next handoff**: Implement /auth/register, /auth/login, /auth/refresh endpoints
 ```
 
 ## Parallel Coordination
@@ -63,6 +63,7 @@ Each reviewer adds findings in this format:
 ```
 ### Review: [reviewer-agent]
 
+**Independence**: authored none of the reviewed work, or the part it authored
 **Scope**: base <exact SHA> .. head <exact SHA>; paths covered
 **Status**: PASS | FAIL | INCOMPLETE
 **Findings** (each names its evidence class: runtime-reproduced | source-proven | unverified hypothesis | nonblocking suggestion):
@@ -98,15 +99,15 @@ When an agent encounters a failure:
    - Performance concerns take precedence over code elegance
    - Correctness takes precedence over everything except security
 
-## Priority Rules
+## Urgency, Leadership and Dependency
 
-When multiple agents could activate, priority determines which leads:
+Answer these three questions separately, from the task itself. They advise model judgment and set no fixed order of agents. Categories and their candidate specialists are listed once, in [Category Mapping](sdlc-patterns.md#category-mapping).
 
-1. **incident-commander** - Always takes priority in emergencies
-2. **security-auditor** - Security concerns override feature work
-3. **test-automation** - Tests must pass before deployment
-4. **architecture-planner** - Design decisions before implementation
-5. **All other agents** - Equal priority, coordinate as peers
+| Question | Decided by | Example |
+| --- | --- | --- |
+| **Urgency** asks what to handle first | Current or imminent harm | An active outage, an exploited vulnerability or ongoing data loss comes before planned work |
+| **Leadership** asks who coordinates | The assigned coordinator, or an explicit owner instruction | incident-commander is the usual candidate to lead an active incident. Finding an urgent defect does not make the finder the leader |
+| **Dependency** asks what must finish first | The inputs a task needs and the gates that apply | A client waits for the API contract it consumes. A deployment waits for its required checks and reviews |
 
 ## Team-Based Orchestration
 
