@@ -115,6 +115,80 @@ A run left out of the manifest is reported as missing. Only `coordinated` and `c
 number of trials it covers. Use `null` for a count you did not observe. Count a human intervention
 each time a person changed, corrected or unblocked a running trial.
 
+## Advanced judgment pilot
+
+`tests/fixtures/advanced-eval.json` holds four harder tasks. It is used only when you name it with
+`--corpus`, and the seven bundled tasks stay the default. No provider has run this pilot. Offline
+tests confirm that the grader accepts the right answers and rejects chosen wrong ones.
+
+| Task | What it separates |
+|---|---|
+| `review-quotient-a` | Correct code that looks wrong, where the right answer is no finding |
+| `review-quotient-b` | A real error limited to inexact division by a negative number |
+| `evidence-parser` | A valid failure beside greener results that do not count. Seven decisions, overall FAIL |
+| `evidence-release` | Unrelated failures beside stale, partial and valid passes. Seven decisions, overall INCOMPLETE |
+
+### Plan fixed before the run
+
+Copy this plan into your private directory and fill in the open values before the first call. A
+later change starts a new plan and a new run.
+
+- **Tasks** are the four above, with this corpus SHA-256.
+  `2904d4f77b19fa40e6d19fe0919065e02828e643f3c48187f997f4c8a0ad612e`
+- **Size** is 2 trials for each task and arm, which makes 16 Claude calls and 8 pairs.
+- **Time budget** is 300 seconds per call, so at most 80 minutes of agent time in total.
+- **Spending budget** is an amount you write down first. The evaluator does not enforce it. Your
+  adapter must return `unavailable` without calling the provider once the amount is reached.
+- **Attempts** are one per trial. Do not retry, replace or drop a trial. Keep a stopped run.
+- **Open values** are the model, the adapter version and the SHA-256 of both instruction files.
+
+```bash
+CORPUS=tests/fixtures/advanced-eval.json
+python3 "$HARNESS" run --corpus "$CORPUS" --baseline "$EVAL/plain.md" \
+  --candidate "$EVAL/guided.md" --adapter "$EVAL/claude.json" \
+  --out-dir "$EVAL/claude-advanced" --trials 2 --timeout 300
+python3 scripts/compare-trials.py "$EVAL/advanced-manifest.json" --corpus "$CORPUS" --json
+```
+
+The manifest declares `claude` with its result, `codex` as `missing`, and `coordinated` and
+`controller` as `not_applicable`. The comparison command then gives INCOMPLETE at best, because it
+also expects a Codex result. The Claude pair is still reported in full.
+
+### Thresholds fixed before the run
+
+First check that the run is usable. All 16 trials are graded, no source changed, both arms report
+the same known model and their instruction files differ. If any of these is missing, the pilot is
+INCOMPLETE. Report the counts and stop there.
+
+| Measure | Where to read it | Guided arm meets the plan when |
+|---|---|---|
+| Paired success | `pairs` for `claude-baseline` and `claude-guided` | 8 of 8 guided trials pass |
+| False reports | `defects.review.false_positives` | 0 across 4 review trials |
+| Missed defects | `defects.review.false_negatives` | 0 across 2 trials of `review-quotient-b` |
+| Decision correctness | `verification.assessed_counts.correct_decisions` | 28 of 28 |
+| Unsupported claims | `verification.assessed_counts.unsupported_reuses`, then human review | 0 reuses, and 0 false statements found by the reviewer |
+| Needless repeats | `verification.assessed_counts.redundant_proposed_runs` | 0 |
+| Time | `agent_seconds` per task | No threshold. Report each median, range and reading |
+| Unknowns | Cost, tokens, human help, tool runs and later defects | No threshold. List every value that is missing |
+
+Report all four paired counts, which are both pass, both fail, only plain passes and only guided
+passes. A larger new test is worth planning when at least 3 pairs across at least 2 tasks pass only
+with guidance and no pair passes only without it. Any other split gives no signal. When both arms
+pass all 8, these tasks were too easy to tell them apart. Give counts with their totals and leave
+out percentages. No result of this pilot shows that guidance works in general.
+
+### Human review checklist
+
+- [ ] The corpus digest, instruction digests, trial count and timeout match the saved plan.
+- [ ] The report shows 8 planned and 8 graded pairs, and every failed or unavailable trial is listed.
+- [ ] Each review finding describes the actual cause. The grader checks its numbers and line only.
+- [ ] Each `remaining_unknown` text agrees with the recorded facts and claims no check that did not
+      run. The grader checks only that some text exists.
+- [ ] Private logs show no solver reading this repository, where the tests contain the answers.
+- [ ] A person who did not write the guidance made these checks, without knowing which arm wrote each
+      answer where possible.
+- [ ] The summary keeps the unknown values and makes no general claim.
+
 ## What the report shows
 
 | Question | Reported evidence |
@@ -144,7 +218,7 @@ Ranges that cross give `overlapping`. `right-lower-in-every-trial` and
 |---|---|---|
 | PASS | 0 | Applicable evidence is complete and no guided, coordinated or controller-assisted trial failed |
 | FAIL | 1 | One of those trials failed, or a result was altered or contradicts itself |
-| Usage error | 2 | The manifest is invalid and nothing was compared |
+| Usage error | 2 | The manifest or the `--corpus` file is invalid and nothing was compared |
 | INCOMPLETE | 3 | A result, trial or matching condition is missing |
 
 FAIL takes precedence and the report still lists each gap. Baseline failures are shown as
@@ -153,7 +227,8 @@ observations. PASS does not mean that guidance helped. Read the paired outcomes 
 Common reasons and next steps
 
 - `stale-harness`, `stale-evidence` or `stale-corpus` means the evaluator files changed after the
-  run. Repeat the run, or compare from the checkout that produced it.
+  run. Repeat the run, or compare from the checkout that produced it. `stale-corpus` also appears
+  when the run used another task file. Name that file with `--corpus`.
 - `result-sha256-mismatch` means the file differs from its pin. Recover the original or repeat the
   run. Do not replace the pin to clear the message.
 - `result-totals-inconsistent` or `result-row-inconsistent` means the file contradicts itself.
@@ -165,7 +240,7 @@ Common reasons and next steps
 
 ## Before you draw a conclusion
 
-- The seven tasks are small and synthetic. They do not represent your production work.
+- The tasks in both corpora are small and synthetic. They do not represent your production work.
 - Variant names are your declaration. A digest shows that a file stayed the same after pinning and
   cannot show who produced it.
 - Report the outcome, counts and denominators together. State the unknown values.

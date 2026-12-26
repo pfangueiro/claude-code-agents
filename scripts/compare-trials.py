@@ -2,7 +2,7 @@
 """Compare saved agent evaluation results across six ways of working.
 
 Usage:
-    compare-trials.py MANIFEST [--json]
+    compare-trials.py MANIFEST [--corpus FILE] [--json]
 
 The command reads result.json files that verified-handoff/scripts/agent_eval.py already
 wrote. It starts no agent, adapter, controller or network call and it writes no file.
@@ -17,14 +17,18 @@ instructions and its candidate arm holds the guided instructions.
     controller   controller-assisted (candidate arm)
 
 The manifest pins each result by SHA-256. A result is used only when its bytes match the
-pin, it came from the evaluator and corpus in this checkout, every planned trial is
-present, and its totals and verdict can be recomputed from its trial rows.
+pin, it came from the evaluator in this checkout and the selected corpus, every planned
+trial is present, and its totals and verdict can be recomputed from its trial rows.
+
+The evaluator's bundled corpus is selected unless --corpus names another file. A result
+recorded with any other corpus bytes is reported as stale-corpus. An unusable --corpus file
+is a usage error, and the bundled corpus is never used in its place.
 
 Outcomes and exit codes
     0 PASS        every applicable comparison is complete and no trial failed in the
                   guided, coordinated or controller-assisted variants
     1 FAIL        such a trial failed, or a result was altered or contradicts itself
-    2 usage       the manifest is invalid and nothing was compared
+    2 usage       the manifest or corpus is invalid and nothing was compared
     3 INCOMPLETE  a result, trial or matching condition is missing
 
 FAIL takes precedence and the report still lists every gap. PASS describes the supplied
@@ -89,7 +93,7 @@ RESULT_KEYS = ('schema', 'started_at', 'ended_at', 'outcome', 'reasons', 'harnes
 SHA256_RE = re.compile(r'[0-9a-f]{64}')
 REASON_RE = re.compile(r'[A-Za-z0-9:_-]{1,120}')
 LIMITATIONS = (
-    'Counts describe seven small synthetic tasks at most and carry no statistical claim.',
+    'Counts describe a few small synthetic tasks from one corpus and carry no statistical claim.',
     'Variant names are declared by the operator. A result records an adapter and cannot prove '
     'which workflow ran behind it.',
     'A matching SHA-256 shows that a file is unchanged since it was pinned. It does not show who '
@@ -526,9 +530,9 @@ def verdict(runs: dict, variants: dict, comparisons: list[dict]) -> tuple[str, l
     return 'FAIL' if failures else 'INCOMPLETE' if gaps else 'PASS', failures, gaps
 
 
-def build_report(manifest_path: Path) -> dict:
+def build_report(manifest_path: Path, corpus_path: Path = agent_eval.DEFAULT_CORPUS) -> dict:
     manifest = load_manifest(manifest_path)
-    corpus, corpus_sha = agent_eval.load_corpus(agent_eval.DEFAULT_CORPUS)
+    corpus, corpus_sha = agent_eval.load_corpus(corpus_path)
     tasks = {task['id']: task for task in corpus}
     runs = {name: load_run(entry, manifest_path.parent, tasks, corpus_sha)
             for name, entry in manifest['runs'].items()}
@@ -591,6 +595,7 @@ def render(report: dict) -> str:
     lines = [f'Outcome {report["outcome"]}']
     lines += [f'  failure {code}' for code in report['failures']]
     lines += [f'  gap {code}' for code in report['gaps']]
+    lines += [f'Corpus {report["corpus_sha256"]} ({report["corpus_tasks"]} tasks)']
     lines += ['', 'Variants'] + [variant_line(*item) for item in report['variants'].items()]
     lines += ['', 'Comparisons'] + [comparison_line(item) for item in report['comparisons']]
     lines += ['', 'Limits'] + [f'  {text}' for text in report['limitations']]
@@ -600,10 +605,12 @@ def render(report: dict) -> str:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split('\n', 1)[0])
     parser.add_argument('manifest', help='comparison manifest (JSON)')
+    parser.add_argument('--corpus', default=agent_eval.DEFAULT_CORPUS,
+                        help='corpus JSON the results were recorded with (default: bundled corpus)')
     parser.add_argument('--json', action='store_true', help='print the full report as JSON')
     args = parser.parse_args(argv)
     try:
-        report = build_report(Path(args.manifest).absolute())
+        report = build_report(Path(args.manifest).absolute(), Path(args.corpus).absolute())
     except Invalid as invalid:
         print(json.dumps({'outcome': 'usage-error', 'reasons': [invalid.code]}), file=sys.stderr)
         return 2
