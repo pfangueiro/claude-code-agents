@@ -106,7 +106,43 @@ class Outcomes(RunnerFixture):
         ''')
         output = self.run_checks('standard', expect=PASS)
         self.assertIn('2 passed, 0 failed, 0 errors, 2 skipped, 0 not run', output)
-        self.run_checks('focus', 'test_skips', expect=INCOMPLETE)
+        self.assertRegex(output, r'(?m)^\[\d/2\] PASS test_a ')
+        self.assertRegex(output, r'(?m)^\[\d/2\] SKIPPED test_skips .*0 passed.*2 skipped')
+        self.assertRegex(output, r'(?m)^PASS 2 modules ')
+        output = self.run_checks('focus', 'test_skips', expect=INCOMPLETE)
+        self.assertRegex(output, r'(?m)^\[1/1\] SKIPPED test_skips .*0 passed.*2 skipped')
+        self.assertRegex(output, r'(?m)^INCOMPLETE 1 modules ')
+        self.assertNotIn('PASS', output)
+
+    def test_module_with_a_pass_and_a_skip_is_shown_as_pass(self):
+        self.write('test_a.py', '''
+            import unittest
+            class Partly(unittest.TestCase):
+                def test_one(self): pass
+                @unittest.skip('planted skip')
+                def test_two(self): pass
+        ''')
+        output = self.run_checks('focus', 'test_a', expect=PASS)
+        self.assertRegex(output, r'(?m)^\[1/1\] PASS test_a .*1 passed.*1 skipped')
+        self.assertNotIn('SKIPPED', output)
+
+    def test_skips_do_not_relabel_a_failed_or_incomplete_module(self):
+        for label, expect, body in (
+                ('FAIL', FAIL, "self.fail('planted failure')"),
+                ('FAIL', FAIL, "raise RuntimeError('planted error')"),
+                ('INCOMPLETE', INCOMPLETE, "self._outcome.result.stop(); self.skipTest('stop')")):
+            with self.subTest(body=body):
+                self.write('test_a.py', f'''
+                    import unittest
+                    class Order(unittest.TestCase):
+                        @unittest.skip('planted skip')
+                        def test_1_skip(self): pass
+                        def test_2_body(self): {body}
+                        def test_3_last(self): self.skipTest('planted skip')
+                ''')
+                output = self.run_checks('focus', 'test_a', expect=expect)
+                self.assertRegex(output, rf'(?m)^\[1/1\] {label} test_a .*0 passed')
+                self.assertNotIn('SKIPPED', output)
 
     def test_subtest_skips_mark_the_parent_skipped_and_never_not_run(self):
         self.write('test_a.py', '''
@@ -251,7 +287,8 @@ class Selection(RunnerFixture):
         self.write('test_a.py', GREEN)
         self.write('mutations.py', "print('PASS: planted control')\n")
         self.assertNotIn('mutation controls', self.run_checks('standard', expect=PASS))
-        self.assertIn('1 mutation controls passed', self.run_checks('full', expect=PASS))
+        output = self.run_checks('full', expect=PASS)
+        self.assertRegex(output, r'(?m)^\[\d/2\] PASS mutations .*1 mutation controls passed')
         self.write('mutations.py', '')
         self.assertIn('no mutation control ran', self.run_checks('full', expect=INCOMPLETE))
         self.write('mutations.py', "raise SystemExit('planted survivor')\n")

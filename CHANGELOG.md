@@ -9,14 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Opt-in verified receipts for the outcome check in both editions (`f0ed97d`).
+- Opt-in verified receipts for the outcome check in both editions (`f0ed97d`, `8c168a6`).
   `outcome.py check FILE --receipts MANIFEST` is for a result that is a commit. Each check
   counted as passed needs a `verified-handoff` v1 receipt for that exact commit, verified
   only by the sibling `evidence.py`. A contradicting receipt is FAIL and a missing or
-  unbound one is INCOMPLETE. The mode runs no check and writes nothing. It shows that the
-  declared command ran on that commit. It does not show who ran it or that the checks
-  cover the criteria, and independent review stays a recorded claim. Without the flag the
-  check behaves as before. Tests are in `tests/codex/test_outcome_receipts.py`.
+  unbound one is INCOMPLETE. Each manifest entry for that commit is verified once per run,
+  and a mistyped reference in the record does not hide a contradicting receipt. The mode
+  runs no check and writes nothing. It shows that the declared command ran on that commit.
+  It does not show who ran it or that the checks cover the criteria, and independent
+  review stays a recorded claim. Without the flag the check behaves as before. Tests are
+  in `tests/codex/test_outcome_receipts.py`.
 
 - Offline comparison of saved evaluator results (`f0ed97d`). `scripts/compare-trials.py
   MANIFEST` reports six variants side by side (Claude and Codex, each plain and guided,
@@ -65,9 +67,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `standard` and `full`, and `--list`. A subset covers that subset only. The required
   maintenance checks in [CONTRIBUTING.md](CONTRIBUTING.md) stand separately. A
   skipped subtest counts its parent test as skipped, unless that test also fails or
-  errors, in which case the failure or error is counted. On Python 3.11, CI runs normal
-  discovery and `tests/codex/mutations.py` directly. On Python 3.12 and 3.14 it uses the
-  runner for the focused mission outcome tests.
+  errors, in which case the failure or error is counted. A module whose tests were all
+  skipped is shown as SKIPPED, and a run with only skipped tests stays INCOMPLETE. On
+  Python 3.11, CI runs normal discovery and `tests/codex/mutations.py` directly. On
+  Python 3.12 and 3.14 it uses the runner for the focused mission outcome tests.
 
 - Outcome check in both editions. `delivery/scripts/outcome.py check FILE` and
   `delivery/references/outcome.md` check a substantial mission outcome before claims are

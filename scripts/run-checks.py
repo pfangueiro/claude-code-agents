@@ -17,6 +17,8 @@ run incomplete.
 
 Counts are per test. Several failing subtests in one test count as one failure. A test with
 any skipped subtest counts as skipped, unless something in it fails or raises an error.
+A module whose tests were all skipped is shown as SKIPPED, and a run with only skipped tests
+is INCOMPLETE.
 Exit status is 0 for PASS, 1 for FAIL, 2 for a usage error and 3 for INCOMPLETE.
 Python 3.11+ standard library only (the suite needs codex/requirements.txt).
 """
@@ -289,6 +291,14 @@ def describe(counts):
     return ', '.join(parts)
 
 
+def module_label(done):
+    """Label for one module's line. It never affects the overall status."""
+    counts = done['counts']
+    if done['status'] == PASS and counts['skipped'] and not counts['passed']:
+        return 'SKIPPED'
+    return LABELS[done['status']]
+
+
 def overall(results):
     statuses = {done['status'] for done in results}
     if FAIL in statuses:
@@ -313,7 +323,7 @@ def execute(units, jobs):
             for future in as_completed(futures):
                 done = future.result()
                 results.append(done)
-                print(f'[{len(results)}/{len(units)}] {LABELS[done["status"]]} {done["name"]} '
+                print(f'[{len(results)}/{len(units)}] {module_label(done)} {done["name"]} '
                       f'{done["seconds"]:.1f}s, {describe(done["counts"])}', flush=True)
                 for text in done['problems']:
                     print(text, flush=True)
