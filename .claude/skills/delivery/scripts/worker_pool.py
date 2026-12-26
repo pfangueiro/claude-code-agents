@@ -87,6 +87,13 @@ single probe turn of its subscription and is not counted in the reported profile
 The reported load is projected from running work, active_load and ready assignments. The
 planner executes nothing.
 
+Every plan also carries ``usage``, a report-only summary that changes no decision. It holds
+``slots`` (limit, reported running and active_load, ready assignments, readiness
+reservations, free and oversubscribed), ``tasks`` by state, ``waiting_reasons``,
+``waiting_on_held`` (tasks behind an attempted one), ``subscriptions`` counts and one
+``by_profile`` row per distinct subscription with aliases folded in and an ``idle_reason``
+when it takes no slot. Unknown quota is counted as unknown and never as available.
+
 Exit 0 with JSON on stdout, 2 with an error code on stderr.
 """
 from __future__ import annotations
@@ -153,6 +160,7 @@ READINESS_KEYS = frozenset({'tasks', 'checked_at', 'reference', 'observation', '
 READINESS_REQUIRED = READINESS_KEYS - {'method'}
 READINESS_METHODS = ('capability_check', 'fallback')
 READINESS_MAX_AGE = 900  # seconds a readiness check stays fresh
+USAGE_KINDS = ('running', 'active_load', 'assigned', 'pending_readiness')  # slots per subscription
 MAX_REFERENCE_CHARS = 256
 MAX_OBSERVATION_CHARS = 1024
 WAITS = ('rate_limited', 'cooldown')  # availabilities that block until a deadline
@@ -779,10 +787,88 @@ def plan(document, profiles: list[dict], now: int, cap: int | None = None) -> di
         _report_state(row, observations.get(canonical(row['label'])), now)
         row['load'] = sum(entry['profile_id'] == row['label'] and entry['state'] == 'launched'
                           for entry in active)
-    return {'schema': SCHEMA, 'execution': 'none', 'now': now, 'max_parallel': spec['max_parallel'],
-            'assignments': assignments, 'pending_readiness': pending, 'waiting': waiting, 'held': held,
-            'running': [task_id for task_id, task in tasks.items() if task['status'] == 'running'],
-            'profiles': report}
+    result = {'schema': SCHEMA, 'execution': 'none', 'now': now, 'max_parallel': spec['max_parallel'],
+              'assignments': assignments, 'pending_readiness': pending, 'waiting': waiting, 'held': held,
+              'running': [task_id for task_id, task in tasks.items() if task['status'] == 'running'],
+              'profiles': report}
+    result['usage'] = _usage(tasks, spec['active_load'], result, alias_of)
+    return result
+
+
+def _idle_reason(row: dict, waiting: list[dict], free: int) -> str:
+    """Why a listed profile takes no slot in this wave. A profile that is not eligible gives
+    its own reason. An eligible one is idle because nothing is left to place, because the
+    wave limit is reached or because every remaining task waits for a dependency."""
+    if not row['eligible']:
+        return row.get('reason') or row['status']
+    if not waiting:
+        return 'no_pending_task'
+    if free == 0 or any(entry['reason'] == 'capacity' for entry in waiting):
+        return 'capacity'
+    return 'dependencies'
+
+
+def _usage(tasks: dict, active_load: dict, result: dict, alias_of: dict) -> dict:
+    """Report-only capacity and usage figures of a finished plan. Nothing here feeds back
+    into routing. Aliases fold into the first label of their subscription, so one
+    subscription is one row and its slots are counted once. Quota is repeated as reported
+    and never estimated."""
+    owners = [row for row in result['profiles'] if 'alias_of' not in row]
+    use = {row['label']: dict.fromkeys(USAGE_KINDS, 0) for row in owners}
+    outside = 0
+    reported = ([(tasks[task_id]['profile'], 'running', 1) for task_id in result['running']]
+                + [(label, 'active_load', count) for label, count in active_load.items()])
+    for label, kind, count in reported:
+        target = alias_of.get(label, label)
+        if target in use:
+            use[target][kind] += count
+        else:
+            outside += count
+    for kind, entries in (('assigned', result['assignments']), ('pending_readiness', result['pending_readiness'])):
+        for entry in entries:
+            use[entry['profile']][kind] += 1
+    limit = result['max_parallel']
+    running, extra = len(result['running']), sum(active_load.values())
+    assigned, pending = len(result['assignments']), len(result['pending_readiness'])
+    projected = running + extra + assigned + pending
+    free = max(0, limit - projected)
+    reasons: dict[str, int] = {}
+    for entry in result['waiting']:
+        reasons[entry['reason']] = reasons.get(entry['reason'], 0) + 1
+    ancestors = _ancestors(tasks)
+    attempted = {task_id for task_id, task in tasks.items() if task['status'] == 'attempted'}
+    by_profile = []
+    for row in owners:
+        label = row['label']
+        entry = {'profile': label, 'subscription': row.get('subscription'),
+                 'aliases': [alias for alias, target in alias_of.items() if target == label],
+                 'eligible': row['eligible'], 'quota': row['quota'], **use[label]}
+        if not any(use[label].values()):
+            entry['idle_reason'] = _idle_reason(row, result['waiting'], free)
+        by_profile.append(entry)
+    eligible = [entry for entry in by_profile if entry['eligible']]
+    unknown = [entry for entry in by_profile if entry['quota'] == 'unknown']
+    return {
+        'slots': {'limit': limit, 'running': running, 'active_load': extra,
+                  'reported_active': running + extra, 'assigned': assigned, 'pending_readiness': pending,
+                  'projected': projected, 'free': free, 'oversubscribed': max(0, projected - limit)},
+        'tasks': {'total': len(tasks),
+                  'completed': sum(task['status'] == 'completed' for task in tasks.values()),
+                  'running': running, 'assigned': assigned, 'pending_readiness': pending,
+                  'waiting': len(result['waiting']), 'held': len(result['held'])},
+        'waiting_reasons': reasons,
+        'waiting_on_held': [entry['task'] for entry in result['waiting']
+                            if entry['reason'] == 'dependencies' and ancestors[entry['task']] & attempted],
+        'subscriptions': {'eligible': len(eligible),
+                          'in_use': sum('idle_reason' not in entry for entry in by_profile),
+                          'idle': sum('idle_reason' in entry for entry in eligible),
+                          'not_eligible': len(by_profile) - len(eligible),
+                          'unknown_quota': sum(entry['eligible'] for entry in unknown),
+                          'projected_on_unknown_quota': sum(entry['assigned'] + entry['pending_readiness']
+                                                            for entry in unknown),
+                          'active_outside_listed': outside},
+        'by_profile': by_profile,
+    }
 
 
 def _recovering(observation: dict | None, now: int) -> bool:
