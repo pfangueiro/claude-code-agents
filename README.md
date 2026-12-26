@@ -852,8 +852,9 @@ For progress while you work, `python3 scripts/run-checks.py` runs parts of the C
 
 `--jobs N` is optional, `--shard I/N` splits `standard` or `full`, and `--list` shows the
 selection. A subset tells you about that subset only. The checks in step 3 stay required
-before a pull request, as [CONTRIBUTING.md](./CONTRIBUTING.md) describes. CI runs the full
-mode on Python 3.11 and the focused outcome checks on Python 3.12 and 3.14.
+before a pull request, as [CONTRIBUTING.md](./CONTRIBUTING.md) describes. On Python 3.11,
+CI runs the Codex suite and its mutation checks directly. On Python 3.12 and 3.14 it uses
+this script for `focus test_mission_outcome`.
 
 Read **[docs/FAILURE-MODES.md](./docs/FAILURE-MODES.md)** before adding any check, guard, or fix —
 it is the taxonomy of the nine defect classes that actually shipped here, with the real examples.

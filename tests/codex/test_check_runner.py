@@ -108,6 +108,67 @@ class Outcomes(RunnerFixture):
         self.assertIn('2 passed, 0 failed, 0 errors, 2 skipped, 0 not run', output)
         self.run_checks('focus', 'test_skips', expect=INCOMPLETE)
 
+    def test_subtest_skips_mark_the_parent_skipped_and_never_not_run(self):
+        self.write('test_a.py', '''
+            import unittest
+            class Skips(unittest.TestCase):
+                def test_every_subtest_skipped(self):
+                    for value in range(2):
+                        with self.subTest(value=value): self.skipTest('planted skip')
+                def test_one_subtest_skipped(self):
+                    for value in range(3):
+                        with self.subTest(value=value):
+                            if value == 1: self.skipTest('planted middle skip')
+        ''')
+        self.write('test_b.py', '''
+            import unittest
+            class Green(unittest.TestCase):
+                def test_subtests(self):
+                    for value in range(2):
+                        with self.subTest(value=value): pass
+        ''')
+        output = self.run_checks('standard', expect=PASS)
+        self.assertIn('1 passed, 0 failed, 0 errors, 2 skipped, 0 not run', output)
+        self.assertEqual(output.count(': planted skip'), 2, output)
+        self.assertRegex(output, r'skip .*test_one_subtest_skipped.*value=1.*: planted middle skip')
+        output = self.run_checks('focus', 'test_a', expect=INCOMPLETE)
+        self.assertIn('0 passed, 0 failed, 0 errors, 2 skipped, 0 not run', output)
+
+    def test_failure_or_error_beats_a_skip_in_the_same_test_in_any_order(self):
+        self.write('test_a.py', '''
+            import unittest
+            class Order(unittest.TestCase):
+                def play(self, *steps):
+                    for step in steps:
+                        with self.subTest(step=step):
+                            if step == 'skip': self.skipTest('planted skip')
+                            if step == 'fail': self.fail('planted failure')
+                            if step == 'error': raise RuntimeError('planted error')
+                def test_skip_then_fail(self): self.play('skip', 'fail', 'pass')
+                def test_fail_then_skip(self): self.play('fail', 'skip', 'pass')
+                def test_skip_then_error(self): self.play('skip', 'error')
+                def test_error_then_skip(self): self.play('error', 'skip')
+                def test_skip_then_body_failure(self):
+                    self.play('skip')
+                    self.fail('planted body failure')
+        ''')
+        output = self.run_checks('standard', expect=FAIL)
+        self.assertIn('0 passed, 3 failed, 2 errors, 0 skipped, 0 not run', output)
+        self.assertEqual(output.count(': planted skip'), 5, output)
+
+    def test_subtest_skip_does_not_hide_a_test_that_never_ran(self):
+        self.write('test_a.py', '''
+            import unittest
+            class Stops(unittest.TestCase):
+                def test_one(self):
+                    with self.subTest(): self.skipTest('planted skip')
+                    self._outcome.result.stop()
+                def test_two(self): pass
+        ''')
+        self.write('test_b.py', GREEN)
+        output = self.run_checks('standard', expect=INCOMPLETE)
+        self.assertIn('2 passed, 0 failed, 0 errors, 1 skipped, 1 not run', output)
+
     def test_broken_class_fixture_fails_and_shows_tests_that_never_ran(self):
         self.write('test_a.py', '''
             import unittest

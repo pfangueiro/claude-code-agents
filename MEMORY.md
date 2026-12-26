@@ -241,8 +241,9 @@ AGENTS.md and relevant source before relying on these notes.
   `--jobs N`, `--shard I/N` on standard and full, `--list`) gives progress during work.
   `standard` matches normal discovery with each module in its own process and `full` adds
   the adapter mutations. A subset is never acceptance. The required gates above and in
-  CONTRIBUTING.md stand separately. CI runs full on Python 3.11 and focused outcome checks
-  on 3.12 and 3.14.
+  CONTRIBUTING.md stand separately. CI runs normal discovery and `mutations.py`
+  directly on Python 3.11, and uses the runner on 3.12 and 3.14 only for
+  `focus test_mission_outcome`.
 - Test failure/destructive paths in disposable homes/projects; `validate.sh` observes
   only — `--heal` is retired (it performs no repair and exits nonzero), so it is never an
   acceptance gate and repair stays an explicit foreground `install.sh --update`.

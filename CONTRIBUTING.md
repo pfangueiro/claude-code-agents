@@ -44,9 +44,18 @@ python3 scripts/run-checks.py full --shard 1/4             # one of four groups,
 Each module gets its own process, home and temp directory. `--jobs` runs modules at the
 same time, and some tests start many processes, so lower it on a busy machine. `--shard`
 splits `standard` or `full` into groups that do not overlap, and every group must pass.
-Add `--list` to see a selection without running it. The exit status is 0 for PASS, 1 for
-FAIL, 2 for a usage error and 3 for INCOMPLETE, which covers empty selections and tests that
-never ran. The two commands above are still required before publishing, and CI runs them.
+A module always stays whole inside one group, so the slowest module limits how much
+sharding can help. Add `--list` to see a selection without running it.
+
+Each test counts once, whatever number of subtests it has. A failure or error anywhere in a
+test decides its result. Otherwise one skipped subtest makes the whole test `skipped`, even
+when its other subtests passed. The output lists every skip with its reason. `not run` is a
+separate count for selected tests that never reached a result.
+
+The exit status is 0 for PASS, 1 for FAIL, 2 for a usage error and 3 for INCOMPLETE. An empty
+selection, a test that never ran and a run with nothing but skips are all INCOMPLETE.
+A run with both passed and skipped tests can still be PASS, so read the skip lines before you
+rely on it. The two commands above are still required before publishing, and CI runs them.
 
 - Branch off `main`. No long-lived feature branches.
 - Use a topic prefix matching the [conventional-commits](https://www.conventionalcommits.org/) scope you'll use in the commit:

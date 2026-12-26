@@ -58,13 +58,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   labels are written by the agent and nothing checks them. Tests are in
   `tests/codex/test_role_reporting.py`.
 
-- Progress runner for the Codex suite. `scripts/run-checks.py` offers `smoke` (a quick
+- Progress runner for the Codex suite (`44a7094`). `scripts/run-checks.py` offers `smoke` (a quick
   subset), `focus` with named modules such as `test_mission_outcome`, `standard` (the
   tests normal discovery finds, with each module in its own process) and `full` (the
   standard set and the adapter mutations), with optional `--jobs N`, `--shard I/N` on
   `standard` and `full`, and `--list`. A subset covers that subset only. The required
-  maintenance checks in [CONTRIBUTING.md](CONTRIBUTING.md) stand separately. CI runs the
-  full mode on Python 3.11 and focused outcome checks on Python 3.12 and 3.14.
+  maintenance checks in [CONTRIBUTING.md](CONTRIBUTING.md) stand separately. A
+  skipped subtest counts its parent test as skipped, unless that test also fails or
+  errors, in which case the failure or error is counted. On Python 3.11, CI runs normal
+  discovery and `tests/codex/mutations.py` directly. On Python 3.12 and 3.14 it uses the
+  runner for the focused mission outcome tests.
 
 - Outcome check in both editions. `delivery/scripts/outcome.py check FILE` and
   `delivery/references/outcome.md` check a substantial mission outcome before claims are

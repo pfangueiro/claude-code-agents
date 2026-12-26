@@ -15,7 +15,8 @@ Before `standard` or `full` starts, the per-module selection is compared with on
 that bridge modules load. A test that is selected and never reaches a result makes the
 run incomplete.
 
-Counts are per test. Several failing subtests in one test count as one failure.
+Counts are per test. Several failing subtests in one test count as one failure. A test with
+any skipped subtest counts as skipped, unless something in it fails or raises an error.
 Exit status is 0 for PASS, 1 for FAIL, 2 for a usage error and 3 for INCOMPLETE.
 Python 3.11+ standard library only (the suite needs codex/requirements.txt).
 """
@@ -98,7 +99,8 @@ class Recorder(unittest.TextTestResult):
         self.skipped_fixtures = []
 
     def _record(self, test, outcome):
-        # A subtest reports through its parent. The first bad outcome of a test stands.
+        # A subtest reports through its parent. The first failure or error of a test stands,
+        # and either one replaces a skip.
         test = getattr(test, 'test_case', test)
         if self.outcomes.get(id(test)) not in ('failed', 'error'):
             self.outcomes[id(test)] = outcome
@@ -128,7 +130,7 @@ class Recorder(unittest.TextTestResult):
         self.skip_notes.append(f'{test.id()}: {reason}')
         if not isinstance(test, unittest.TestCase):
             self.skipped_fixtures.append(test.id())
-        elif not hasattr(test, 'test_case'):
+        else:
             self._record(test, 'skipped')
 
     def addExpectedFailure(self, test, err):
