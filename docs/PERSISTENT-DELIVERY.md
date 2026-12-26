@@ -48,6 +48,9 @@ status, and that of analytics and notifications, is unchanged.
   documents `--match-head-commit`.
 - Native CLIs for each profile you configure. Their interfaces were checked at Claude Code
   2.1.323 and Codex 0.169.0. A newer version is reported, not assumed compatible.
+  In a source checkout, `python3 scripts/check-provider-interfaces.py --claude <path>
+  --codex <path>` compares the executables you name with those versions and with the flags
+  the adapter uses. It starts no session.
 - Your own working credentials, quota and project tools. The controller supplies none of
   them.
 
@@ -584,7 +587,8 @@ checks at the exact commit (`python3 -m unittest discover -s tests/codex -v`,
 `python3 tests/codex/mutations.py`, `./validate.sh`, `bash tests/gap/run.sh`), an
 independent review of that commit and, for runtime claims, a native smoke run with real
 CLIs in a disposable repository. This guide records none of those outcomes; report only
-checks that actually ran.
+checks that actually ran. [NATIVE-VALIDATION.md](NATIVE-VALIDATION.md) gives the steps for
+such a local smoke run, with its approval, acceptance, recovery and cleanup.
 
 ## Limits
 
