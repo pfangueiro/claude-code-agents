@@ -156,6 +156,17 @@ class ReceiptFixture(unittest.TestCase):
         self.assertEqual(done.stderr, '')
         return done.returncode, json.loads(done.stdout), done.stdout
 
+    def install(self, delivery: str, sibling: str | None) -> Path:
+        skills = self.work / 'installed'
+        script = skills / delivery / 'scripts/outcome.py'
+        script.parent.mkdir(parents=True)
+        shutil.copyfile(OUTCOME, script)
+        if sibling:
+            helper = skills / sibling / 'scripts/evidence.py'
+            helper.parent.mkdir(parents=True)
+            shutil.copyfile(EVIDENCE, helper)
+        return script
+
     def expect(self, record, exit_code: int, verdict: str, **options) -> dict:
         code, report, _ = self.run_gate(record, **options)
         self.assertEqual((code, report['verdict']), (exit_code, verdict), report)
@@ -328,6 +339,26 @@ class RejectedReceipts(ReceiptFixture):
         self.finding(report, 'receipt-missing', 'style')
         self.assertEqual(self.states(report), {'behaviour': 'not_met', 'style': 'unresolved'})
 
+    def test_wrong_reference_does_not_hide_a_rejected_receipt(self):
+        log = self.evidence_dir / 'unit/stdout.log'
+        original = log.read_bytes()
+        log.write_text('edited\n', encoding='utf-8')
+        record = self.record()
+        record['checks'][0]['reference'] = 'logs/unit.log'
+        report = self.expect(record, FAIL, 'FAIL')
+        found = self.finding(report, 'receipt-rejected', 'behaviour')
+        state = self.receipt_state(report, 'unit')
+        self.assertEqual(state['status'], 'rejected')
+        for reason in ('reference-not-receipt-path', 'stdout-log-altered'):
+            self.assertEqual(state['reasons'].count(reason), 1)
+            self.assertIn(reason, found['detail'])
+        self.assertEqual([item['id'] for item in report['receipts']['checks']], ['unit', 'lint'])
+        self.assertEqual((report['receipts']['rejected'], report['receipts']['unbound']), (1, 0))
+        self.assertEqual(self.states(report), {'behaviour': 'not_met', 'style': 'met'})
+        log.write_bytes(original)
+        self.expect(record, INCOMPLETE, 'INCOMPLETE')
+        self.expect(self.record(), PASS, 'PASS')
+
 
 class MissingEvidence(ReceiptFixture):
     """Anything absent or not bound to the manifest is missing evidence, never PASS."""
@@ -366,6 +397,22 @@ class MissingEvidence(ReceiptFixture):
                 report = self.incomplete(record, 'receipt-unbound', 'behaviour')
                 self.assertEqual(self.receipt_state(report, 'unit')['reasons'],
                                  ['reference-not-receipt-path'])
+
+    def test_wrong_reference_to_a_missing_receipt_keeps_both_reasons(self):
+        (self.evidence_dir / 'unit/result.json').unlink()
+        record = self.record()
+        record['checks'][0]['reference'] = 'logs/unit.log'
+        report = self.incomplete(record, 'receipt-unbound', 'behaviour')
+        self.assertEqual(self.receipt_state(report, 'unit')['reasons'],
+                         ['reference-not-receipt-path', 'receipt-missing'])
+
+    def test_altered_receipts_from_an_earlier_commit_stay_unbound(self):
+        (self.evidence_dir / 'unit/stdout.log').write_text('edited\n', encoding='utf-8')
+        record = self.record(OTHER_SHA)
+        record['checks'][0]['reference'] = 'logs/unit.log'
+        report = self.incomplete(record, 'receipt-unbound', 'behaviour')
+        self.assertEqual(self.receipt_state(report, 'unit')['reasons'],
+                         ['reference-not-receipt-path', 'manifest-sha-not-result'])
 
     def test_source_only_manifest_entry_is_not_a_commit_receipt(self):
         del self.checks[0]['expectedSha']
@@ -429,17 +476,6 @@ class MissingEvidence(ReceiptFixture):
 class VerifierLocation(ReceiptFixture):
     """The verifier comes only from the sibling skill of the running script."""
 
-    def install(self, delivery: str, sibling: str | None) -> Path:
-        skills = self.work / 'installed'
-        script = skills / delivery / 'scripts/outcome.py'
-        script.parent.mkdir(parents=True)
-        shutil.copyfile(OUTCOME, script)
-        if sibling:
-            helper = skills / sibling / 'scripts/evidence.py'
-            helper.parent.mkdir(parents=True)
-            shutil.copyfile(EVIDENCE, helper)
-        return script
-
     def plant_decoys(self, *folders: Path) -> Path:
         marker = self.work / 'decoy.marker'
         for folder in folders:
@@ -496,6 +532,52 @@ class VerifierLocation(ReceiptFixture):
         report = self.expect(self.record(), INCOMPLETE, 'INCOMPLETE', script=script)
         self.assertEqual(self.finding(report, 'receipt-verifier-unavailable',
                                       'receipts')['detail'], 'verifier-not-loadable')
+
+
+class VerificationCount(ReceiptFixture):
+    """Each manifest entry on the judged commit is verified exactly once per run."""
+
+    def setUp(self):
+        super().setUp()
+        self.script = self.install('delivery', 'verified-handoff')
+        self.calls = self.work / 'calls.log'
+        helper = self.script.parents[2] / 'verified-handoff/scripts/evidence.py'
+        source = helper.read_text(encoding='utf-8')
+        main_guard = "\nif __name__ == '__main__':"
+        self.assertEqual(source.count(main_guard), 1)
+        helper.write_text(source.replace(main_guard, (
+            '\n_real_verify_check = verify_check\n\n\n'
+            'def verify_check(check):\n'
+            f'    with open({str(self.calls)!r}, "a", encoding="utf-8") as handle:\n'
+            '        handle.write(check["label"] + "\\n")\n'
+            '    return _real_verify_check(check)\n\n' + main_guard)), encoding='utf-8')
+
+    def verified_labels(self) -> list[str]:
+        if not self.calls.exists():
+            return []
+        labels = sorted(self.calls.read_text(encoding='utf-8').split())
+        self.calls.unlink()
+        return labels
+
+    def test_recorded_receipts_are_verified_once(self):
+        self.expect(self.record(), PASS, 'PASS', script=self.script)
+        self.assertEqual(self.verified_labels(), ['lint', 'unit'])
+
+    def test_omitted_and_misreferenced_receipts_are_verified_once(self):
+        self.checks.append(self.manifest_check('broken', FAILING))
+        self.save_manifest()
+        record = self.record()
+        record['checks'][0]['reference'] = 'logs/unit.log'
+        report = self.expect(record, FAIL, 'FAIL', script=self.script)
+        self.assertEqual(self.verified_labels(), ['broken', 'lint', 'unit'])
+        self.finding(report, 'receipt-rejected', 'broken')
+        self.finding(report, 'receipt-unbound', 'behaviour')
+        self.assertEqual([item['id'] for item in report['receipts']['checks']],
+                         ['unit', 'lint', 'broken'])
+
+    def test_receipts_for_another_commit_are_not_verified(self):
+        self.expect(self.record(OTHER_SHA), INCOMPLETE, 'INCOMPLETE', script=self.script)
+        self.assertEqual(self.verified_labels(), [])
 
 
 class RecordStillGoverns(ReceiptFixture):

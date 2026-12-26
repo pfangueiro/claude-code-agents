@@ -259,6 +259,9 @@ With the flag the gate adds these rules.
   when its receipt is verified
 - A manifest entry for this commit that the record does not count as passed is verified as
   well, so a failed check cannot be left out of the record
+- A check that cites the wrong `reference` still has its manifest entry for this commit
+  verified. A rejected receipt is a FAIL that lists both reasons. Otherwise the check stays
+  unbound and INCOMPLETE
 
 Verification is done by the verified-handoff verifier and is not repeated here. The gate
 loads `evidence.py` from the sibling skill folder of the running script, which is

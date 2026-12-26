@@ -385,8 +385,11 @@ class _Receipts:
     """Binds recorded checks to one verified-handoff manifest and verifies their receipts.
 
     A recorded check is bound when its ID equals a manifest label, its reference equals that
-    entry's resultFile and the entry's expectedSha equals result.id. Only a bound check is
-    handed to the verifier. Reasons are fixed codes and never echo manifest or receipt text.
+    entry's resultFile and the entry's expectedSha equals result.id. Every entry whose
+    expectedSha equals result.id is verified once per run, also when the record omits it or
+    cites another reference, so neither can hide a rejected receipt. Entries for another
+    commit or an unversioned source are never handed to the verifier. Reasons are fixed codes
+    and never echo manifest or receipt text.
     """
 
     def __init__(self, manifest: Path, script: Path, result_id: str):
@@ -394,6 +397,7 @@ class _Receipts:
         self.problem: tuple[str, str] | None = None
         self.entries: dict[str, dict] = {}
         self.results: dict[str, dict] = {}
+        self.verifications: dict[str, tuple[str, list[str]]] = {}
         self.verify_check = None
         try:
             verifier = _load_verifier(script)
@@ -412,6 +416,13 @@ class _Receipts:
         self.verify_check = verifier.verify_check
 
     def _verified(self, entry: dict) -> tuple[str, list[str]]:
+        """Verifier answer for one manifest entry, read from disk once per run."""
+        label = entry['label']
+        if label not in self.verifications:
+            self.verifications[label] = self._verify(entry)
+        return self.verifications[label]
+
+    def _verify(self, entry: dict) -> tuple[str, list[str]]:
         try:
             status, reasons = self.verify_check(entry)
         except (OSError, ValueError, RecursionError):
@@ -433,7 +444,12 @@ class _Receipts:
             reasons.append('receipt-not-for-a-commit')
         elif entry['expectedSha'] != self.result_id:
             reasons.append('manifest-sha-not-result')
-        return ('unbound', reasons) if reasons else self._verified(entry)
+        else:
+            status, found = self._verified(entry)
+            if not reasons or status == 'rejected':
+                return status, reasons + found
+            reasons += found
+        return 'unbound', reasons
 
     def state(self, check_id: str, reference: str) -> dict:
         """Receipt state of one recorded check, judged once."""
