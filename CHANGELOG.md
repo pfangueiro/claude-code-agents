@@ -7,9 +7,64 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-- Limit mission outcome records to 512 open arrays and objects, counted before parsing, so deeply nested records are INVALID on every supported Python version.
-
 ### Added
+
+- Opt-in verified receipts for the outcome check in both editions (`f0ed97d`).
+  `outcome.py check FILE --receipts MANIFEST` is for a result that is a commit. Each check
+  counted as passed needs a `verified-handoff` v1 receipt for that exact commit, verified
+  only by the sibling `evidence.py`. A contradicting receipt is FAIL and a missing or
+  unbound one is INCOMPLETE. The mode runs no check and writes nothing. It shows that the
+  declared command ran on that commit. It does not show who ran it or that the checks
+  cover the criteria, and independent review stays a recorded claim. Without the flag the
+  check behaves as before. Tests are in `tests/codex/test_outcome_receipts.py`.
+
+- Offline comparison of saved evaluator results (`f0ed97d`). `scripts/compare-trials.py
+  MANIFEST` reports six variants side by side (Claude and Codex, each plain and guided,
+  plus coordinated and controller-assisted), with exit 0 PASS, 1 FAIL, 2 usage error and
+  3 INCOMPLETE. It starts no agent and writes no file. The owner supplies every adapter,
+  no provider results are published, and PASS does not mean that guidance helped. The
+  guide is [docs/EFFECTIVENESS.md](docs/EFFECTIVENESS.md) and the tests are in
+  `tests/codex/test_compare_trials.py`.
+
+- Native CLI interface check and a disposable pilot guide (`27db538`).
+  `scripts/check-provider-interfaces.py --claude PATH` or `--codex PATH` runs only the
+  version and help commands in an empty disposable home and reports whether the flags the
+  controller adapter uses are listed (exit 0 PASS, 1 FAIL, 2 INCOMPLETE). A version other
+  than the checked one is INCOMPLETE. The result covers the interface only and gives no
+  evidence of sign-in, quota or session behavior and no authorization.
+  [docs/NATIVE-VALIDATION.md](docs/NATIVE-VALIDATION.md) describes a local pilot that
+  publishes nothing and records no results. Its session steps use the owner's own account.
+  Tests are in `tests/codex/test_provider_interfaces.py`.
+
+- Capacity and usage summary in worker pool plans (`8e0b950`). Every plan carries a
+  report-only `usage` section that counts free and taken slots, keeps ready assignments
+  apart from reservations that still need a readiness check, and gives an idle reason per
+  subscription row. It changes no assignment. The figures are task counts with no
+  utilization, token, cost or quota estimate, and comparing planned with observed work is
+  a manual review. Tests are in `tests/codex/test_pool_utilization.py`.
+
+- Execution levels in both editions (`cbdd9da`, `1f2121c`). `acceptance-by-task.md` adds
+  simple, standard and complex levels with task types and milestones, and
+  `docs/USER-EXPERIENCE.md` explains them in plain language. The delivery skill adds a
+  table for work with only one provider available. The levels are advice that nothing
+  enforces. A simple change keeps its assigned implementer and every check that applies,
+  and no level removes a role, review, completion record or publication authority. Tests
+  are in `tests/codex/test_execution_levels.py`.
+
+- One role reporting contract (`97f2faf`). The delivery rule gains a *Role reporting*
+  section with the report fields per role and the Reported, Receipt-verified and
+  Independently verified labels. All 13 agents point to it with one line, the Codex build
+  bundles it into `rules.md` and fails when a role lacks the pointer. The report and its
+  labels are written by the agent and nothing checks them. Tests are in
+  `tests/codex/test_role_reporting.py`.
+
+- Progress runner for the Codex suite. `scripts/run-checks.py` offers `smoke` (a quick
+  subset), `focus` with named modules such as `test_mission_outcome`, `standard` (the
+  tests normal discovery finds, with each module in its own process) and `full` (the
+  standard set and the adapter mutations), with optional `--jobs N`, `--shard I/N` on
+  `standard` and `full`, and `--list`. A subset covers that subset only. The required
+  maintenance checks in [CONTRIBUTING.md](CONTRIBUTING.md) stand separately. CI runs the
+  full mode on Python 3.11 and focused outcome checks on Python 3.12 and 3.14.
 
 - Outcome check in both editions. `delivery/scripts/outcome.py check FILE` and
   `delivery/references/outcome.md` check a substantial mission outcome before claims are
@@ -316,6 +371,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Installer lock behavior (`b26159f`). `./install.sh --update` and `--upgrade` now share
+  one lock with the safe updater. A run that finds an existing lock exits `75` and updates
+  nothing, and exit `1` means the lock could not be created or another error stopped the
+  run. Earlier versions removed a lock whose recorded process was gone. The installer now
+  leaves any lock it does not own in place, and recovery is the manual procedure in
+  INSTALL.md (*Installer lock and recovery*). `./framework update` reports an existing
+  lock as INCOMPLETE with exit `2`. The scheduled example in INSTALL.md now keeps stderr
+  so that cron can report a held lock. Tests are in `tests/codex/test_installer_lock.py`.
+
+- Specialist selection guidance (`97f2faf`). `sdlc-patterns.md` now holds one mapping from
+  category to candidate specialists, and neither category nor severity forces a model.
+  The security and documentation agents no longer instruct a model change.
+
 - Agent evaluation support and verification grading now reports deterministic unknowns and
   flags free prose content as unassessed. Verdicts are unchanged, and the cross-domain
   examples are test-only.
@@ -562,6 +630,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   policy and changes no default (input `3618b31`).
 
 ### Fixed
+
+- Mission outcome records are limited to 512 open arrays and objects, counted before
+  parsing, so a deeply nested record is INVALID on every supported Python version
+  (`0f16cc4`).
 
 - `verified-handoff` `evidence.py` v1 keeps the symlink alias of a command, including a
   virtual environment interpreter, and resolves relative PATH entries in the command cwd.

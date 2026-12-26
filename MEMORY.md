@@ -176,6 +176,31 @@ AGENTS.md and relevant source before relying on these notes.
   guarantee, and accounts are never enumerated at startup or install. Controller interfaces
   are unchanged. Editing delivery resources the controller digests needs explicit
   `reconcile`.
+- `outcome.py check FILE --receipts MANIFEST` is opt-in for a result that is a commit.
+  Each check counted as passed needs a v1 receipt for that commit, verified only by the
+  sibling `verified-handoff` (`sdlc-verified-handoff` in Codex) `evidence.py`. Without the
+  flag nothing changes. It verifies execution of the declared command, never the author,
+  check coverage or independent review.
+- Every worker pool plan carries a report-only `usage` summary (slots, ready assignments
+  apart from reservations pending readiness, idle reasons per subscription row). It
+  changes no assignment and holds task counts only, with no utilization, token, cost or
+  quota figure. Planned and observed work are compared by hand after a wave.
+- Role reporting has one source, the *Role reporting* section of `.claude/rules/delivery.md`,
+  bundled into the Codex `rules.md`. Agents carry a one-line pointer and the Codex build
+  fails without it. Execution levels (simple, standard, complex) live in
+  `delivery/references/acceptance-by-task.md`. Both are instructions. A level never removes
+  an assigned role, check, review or authority.
+- `scripts/check-provider-interfaces.py` runs only version and help of a named CLI in a
+  disposable home and reports the adapter's flags (exit 0 PASS, 1 FAIL, 2 INCOMPLETE). It
+  is interface evidence and no authorization. `docs/NATIVE-VALIDATION.md` describes the
+  disposable pilot and records no results.
+- `scripts/compare-trials.py` compares saved evaluator results offline for six variants
+  (`docs/EFFECTIVENESS.md`, exit 0 PASS, 1 FAIL, 2 usage, 3 INCOMPLETE). It starts no agent,
+  ships no adapter and no results are published.
+- `install.sh --update` and `--upgrade` share `~/.claude/.install.lock.d` with the safe
+  updater. An existing lock gives exit `75` with nothing updated, and exit `1` means the
+  lock could not be created or another error occurred. No run removes a lock it does not
+  own. Recovery is manual (INSTALL.md, *Installer lock and recovery*).
 - STOP tests accept a real supervised child that exited before ownership was observed only
   with final stopped-by-file evidence. Test-only, no runtime change.
 - `deep-read` and `investigate` (and their shadowing `codex/overrides/` bodies, so both
@@ -212,6 +237,12 @@ AGENTS.md and relevant source before relying on these notes.
   in `tests/delivery/` through a bridge, so CI runs new cases without a list edit. Native discovery is explicitly skipped without
   a CLI; do not call that an end-to-end pass. Claude checks remain independent:
   `./validate.sh` and `bash tests/gap/run.sh --prove --jobs 4`.
+- `scripts/run-checks.py` (`smoke`, `focus MODULE...`, `standard`, `full`, optional
+  `--jobs N`, `--shard I/N` on standard and full, `--list`) gives progress during work.
+  `standard` matches normal discovery with each module in its own process and `full` adds
+  the adapter mutations. A subset is never acceptance. The required gates above and in
+  CONTRIBUTING.md stand separately. CI runs full on Python 3.11 and focused outcome checks
+  on 3.12 and 3.14.
 - Test failure/destructive paths in disposable homes/projects; `validate.sh` observes
   only — `--heal` is retired (it performs no repair and exits nonzero), so it is never an
   acceptance gate and repair stays an explicit foreground `install.sh --update`.

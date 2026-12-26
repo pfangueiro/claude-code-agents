@@ -104,6 +104,17 @@ input, and the new head needs current evidence and a verdict covering its delta
 - **Default roles.** The rule assigns a default pair: a coordinator that verifies
   independently and a separate implementing execution. Explicit owner or project
   instructions override that pair; the default never starts a dispatcher.
+- **Effort matches the request.** A question gets a direct answer, one known outcome gets
+  a short acceptance list, and dependent or sensitive work gets a plan with recorded
+  decisions. These simple, standard and complex levels are advice to the model. Nothing
+  enforces them and no level removes a check, a review or an assigned role. See
+  [how much process to expect](docs/USER-EXPERIENCE.md#how-much-process-to-expect).
+- **One report per assignment.** Every agent ends assigned work with the same compact
+  report and says how each claim is known. Reported means the author said so,
+  receipt-verified means a saved check result for that exact input shows it, and
+  independently verified means someone else checked the result. The contract lives in the
+  [delivery rule](.claude/rules/delivery.md#role-reporting). The agent writes these labels
+  and nothing checks them. Only the opt-in receipt check below verifies a recorded check.
 - **Material decisions need both providers.** Before dependent work or any effect, Codex
   and an actual Claude execution each state an explicit position on the same material
   decision (scope, architecture, contracts, security or data, risk, checks, effects). A
@@ -129,16 +140,35 @@ input, and the new head needs current evidence and a verdict covering its delta
   Codex review of the integrated candidate. Worktrees are removed only by an explicit
   `cleanup-workspaces` under STOP. No skill, command or agent count changes. See
   [docs/PERSISTENT-DELIVERY.md](docs/PERSISTENT-DELIVERY.md).
+- **Try the controller in a throwaway directory.** `scripts/check-provider-interfaces.py`
+  runs only the version and help commands of a CLI you name and reports whether the flags
+  the controller uses are listed. That is an interface check. It says nothing about
+  sign-in, quota or how a session behaves, and it authorizes nothing. The
+  [native validation guide](docs/NATIVE-VALIDATION.md) then walks through a local pilot
+  that publishes nothing. Its later steps start a real session on your own account, so
+  they stay your choice, and a passing pilot does not authorize a push or a merge.
 - **Outcome check before claims.** For a substantial mission, `delivery/scripts/outcome.py
   check FILE` checks that the written outcome names its criteria, counterexamples, anchored
   evidence and an independent assessment for each, a disposition for every warning, and the
   capabilities actually observed, with no guessed percentages. It checks structure, not
   whether the claims are true. Simple read-only questions are answered directly. Details
   in `delivery/references/outcome.md`.
+- **Optional verified receipts.** When the result is a commit, add `--receipts MANIFEST`
+  to the same command. Every check counted as passed then needs a `verified-handoff`
+  receipt for that exact commit with unaltered logs. The mode is off unless you pass the
+  flag. It shows that the declared command ran on that commit. It does not show who ran
+  it or that the checks cover the criteria, and independent review stays a recorded claim.
+  See [verified receipts](.claude/skills/delivery/references/outcome.md#verified-receipts-for-engineering-work).
 - **Optional worker pool planning.** `delivery/scripts/worker_pool.py` finds profile
   directories offline, probes sign-in only for an owner allowlist, and plans a first wave
   by dependency and load. It executes nothing and guarantees no usage. Owners opt in
   explicitly, and nothing enumerates accounts at startup. See [profile discovery and load balancing](.claude/skills/delivery/references/worker-pool.md).
+  Each plan also carries a `usage` summary. It counts free and taken slots, keeps ready
+  assignments apart from reservations that still need a readiness check, and gives the
+  reason a profile has no work. These are counts of planned tasks. They say nothing about
+  tokens, cost or remaining quota, and comparing a plan with the work that actually ran is
+  a manual review after each wave
+  ([capacity and usage summary](.claude/skills/delivery/references/worker-pool.md#capacity-and-usage-summary)).
 - **Optional references.** `delivery` ships task-specific acceptance guidance and
   optional repository-measurement limits; `verified-handoff` ships an opt-in
   agent-guidance evaluation that compares baseline and candidate instruction files on a
@@ -198,6 +228,7 @@ Both editions share one evidence-based quality contract:
 | Run required checks | `/quality-gate` ([command](.claude/commands/quality-gate.md)), `verified-handoff` receipts | Per-check PASS/FAIL/UNAVAILABLE/NOT_APPLICABLE; overall FAIL, INCOMPLETE or PASS for the completed scope |
 | Decide what counts as done | [Acceptance by task](.claude/skills/delivery/references/acceptance-by-task.md), [repository measurements](.claude/skills/delivery/references/repository-measurements.md) | Task-specific evidence; unknowns are reported, never counted as zero |
 | Compare instruction changes | [Agent evaluation](.claude/skills/verified-handoff/references/agent-evaluation.md) | Opt-in baseline vs candidate on a synthetic corpus; a pilot is not proof of efficacy |
+| Compare ways of working (opt-in) | [Effectiveness guide](docs/EFFECTIVENESS.md) with `scripts/compare-trials.py` | Offline side-by-side report of saved evaluator results for six variants (Claude and Codex, each plain and guided, plus coordinated and controller-assisted). It starts no agent and writes no file. No results are published, and PASS does not mean that guidance helped |
 | Choose a model per task (opt-in) | [Model policy](.claude/skills/delivery/references/model-policy.md) | INHERIT by default; PLAN_READY only for an approved, evaluated binding the exact surface supports; `verify` compares requested and observed model |
 
 The contract uses no grades and no unmeasured metrics. The 2026-10-24 acceptance of this
@@ -351,6 +382,12 @@ conflict rather than being overwritten. [Full Codex instructions](codex/README.m
 | `./install.sh --upgrade` | Migrate from an old per-project install: reconcile, confirm + tear down old copies, then self-verify ([details](./INSTALL.md#upgrading-from-the-old-per-project-framework)) |
 | `./install.sh --uninstall` | Remove the framework from `~/.claude` — snapshots first, asks first ([details](./INSTALL.md#uninstallation)) |
 | `./install.sh --help` | Show all options |
+
+`--update` and `--upgrade` share one installer lock with the safe updater. A run that finds
+an existing lock exits `75` and updates nothing. Exit `1` means the lock could not be
+created or another error stopped the run. The installer never removes a lock it cannot
+prove is unused, so a lock left by a crash is cleared by hand with the steps in
+[Installer lock and recovery](./INSTALL.md#installer-lock-and-recovery).
 
 ### Verify Installation
 
@@ -803,6 +840,20 @@ Installed only with `./install.sh --with-analytics` (default-off); the collector
 3. Run `./validate.sh`, `bash tests/gap/run.sh --prove --jobs 4` and the Codex suite ([what to test](./CONTRIBUTING.md#what-to-test-before-opening-a-pr))
 4. Commit your changes (`git commit -m 'feat: add my feature'`)
 5. Push and open a Pull Request
+
+For progress while you work, `python3 scripts/run-checks.py` runs parts of the Codex suite.
+
+| Mode | What it runs |
+|---|---|
+| `smoke` | A quick subset |
+| `focus test_mission_outcome` | The test modules you name |
+| `standard` | The tests that normal discovery finds, with each module in its own process |
+| `full` | The standard set and the adapter mutations |
+
+`--jobs N` is optional, `--shard I/N` splits `standard` or `full`, and `--list` shows the
+selection. A subset tells you about that subset only. The checks in step 3 stay required
+before a pull request, as [CONTRIBUTING.md](./CONTRIBUTING.md) describes. CI runs the full
+mode on Python 3.11 and the focused outcome checks on Python 3.12 and 3.14.
 
 Read **[docs/FAILURE-MODES.md](./docs/FAILURE-MODES.md)** before adding any check, guard, or fix —
 it is the taxonomy of the nine defect classes that actually shipped here, with the real examples.

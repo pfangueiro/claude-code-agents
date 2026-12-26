@@ -129,6 +129,16 @@ opt-in and never automatic in ordinary delivery or CI, and it is not an OS sandb
 true) and the opt-in `scripts/worker_pool.py` with `references/worker-pool.md` (offline
 profile directory discovery, sign-in probes only for an owner allowlist, a first-wave plan
 by dependency and load, no executor and no usage guarantee, no account listing at startup).
+Each plan carries a `usage` summary of free and taken slots, ready assignments, reservations
+that still need a readiness check and the reason a profile has no work. It counts planned
+tasks and says nothing about tokens, cost or quota. `outcome.py check FILE --receipts
+MANIFEST` is an opt-in mode for a result that is a commit. Each check counted as passed
+then needs a receipt verified by the sibling `sdlc-verified-handoff` skill. Without the
+flag the check behaves as before. `references/acceptance-by-task.md` adds simple, standard
+and complex execution levels, which are advice and remove no gate. Every specialist guide
+and native definition points to the *Role reporting* contract in `.codex/framework/rules.md`,
+and the build fails when a role lacks that pointer. The agent writes the report and its
+Reported, Receipt-verified and Independently verified labels, and nothing checks them.
 These are workflow procedures: loading one runs nothing, and no watcher, daemon,
 auto-merge, scheduler or hook trust is added. Project instructions supply the base
 branch, required checks and release policy.
@@ -301,6 +311,24 @@ Validation:
 python3 -m unittest discover -s tests/codex -v
 python3 tests/codex/mutations.py
 ```
+
+These two commands are the required adapter checks. For progress while you work,
+`python3 scripts/run-checks.py` offers `smoke` (a quick subset), `focus` followed by
+module names such as `test_mission_outcome`, `standard` (the tests normal discovery
+finds, with each module in its own process) and `full` (the standard set and the adapter
+mutations). `--jobs N` is optional, `--shard I/N` applies to `standard` and `full`, and
+`--list` shows the selection. A subset reports on that subset only, and the required
+maintenance checks in [CONTRIBUTING.md](../CONTRIBUTING.md) stand separately.
+
+From the source checkout, `scripts/check-provider-interfaces.py --codex /absolute/path/to/codex`
+runs only the version and help commands in an empty disposable home and reports whether
+the flags the controller adapter uses are listed. PASS needs the checked version, and
+another version gives INCOMPLETE. It covers the interface only and never sign-in, quota,
+session behavior or permission to run anything
+([native validation](../docs/NATIVE-VALIDATION.md)). `scripts/compare-trials.py` reads saved
+evaluator results offline and reports six variants side by side, including `codex-baseline`
+and `codex-guided` ([effectiveness guide](../docs/EFFECTIVENESS.md)). The repository ships
+no provider adapter and publishes no results.
 
 `unittest discover -s tests/codex` also loads every test in
 `tests/delivery/test_resources.py` through a bridge module and runs the incremental
