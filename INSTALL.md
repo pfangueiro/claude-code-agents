@@ -377,8 +377,11 @@ If you want a scheduled explicit reconcile, add your own cron entry (this runs t
 installer on your schedule — it is not background self-heal):
 
 ```cron
-17 * * * * cd /path/to/claude-code-agents && ./install.sh --update >/dev/null 2>&1
+17 * * * * cd /path/to/claude-code-agents && ./install.sh --update >/dev/null
 ```
+
+Errors stay on stderr so that cron can report them. A run that finds an
+[installer lock](#installer-lock-and-recovery) exits `75` and updates nothing.
 
 ## Alternate Claude profile homes
 
@@ -413,6 +416,17 @@ python3 scripts/install-profile.py --claude-home "$PROFILE" --check     # nonzer
 ## Upgrading an existing installation
 
 Updating is **explicit**. Nothing pulls, installs or repairs in the background: the SessionStart check and the opt-in watchdog only **report** drift to `framework-health.jsonl`. For the observers, settings-sync-wipe recovery and snapshot restore commands, see **[SELF-HEALING.md](./SELF-HEALING.md)**.
+
+**Which command keeps my settings?** Run these from the source checkout.
+
+| Command | Your settings and customized files |
+|---|---|
+| `./framework status` | Changes nothing. Shows what is installed and what needs attention. |
+| `./framework update sync` | Changes nothing in your installation. Shows the planned update. |
+| `./framework update sync --yes` | Backs up each file it replaces. Never rewrites `settings.json`. Refuses when the update would need a settings change or would overwrite a file you modified. |
+| `./install.sh --update` (older broad updater) | Takes no backup. Replaces files that share a framework name and resets the framework keys in `settings.json`, including `.permissions`. |
+
+Start with the first three. Use the broad updater only when you accept those replacements, for example to repair framework settings, and follow the numbered steps below.
 
 **Safe update for an existing installation (recommended).** In plain words, ask the agent: *"Update the installed framework and preserve my settings."* Behind that, the source checkout's `./framework update` runs the safe updater (`scripts/framework_update.py`). It updates the integrations already installed in your home to the checked-out commit. It never pulls, checks out or newly installs anything, so first bring the checkout to a reviewed `main` revision whose CI passed using the inspect-before-pull part of step 1 below (an empty `git status --short`, the pre-pull checks, then `git pull --ff-only`). Then:
 
@@ -547,6 +561,43 @@ python3 "$CLAUDE_HOME/skills/delivery/scripts/controller.py" status --state /abs
 
 If it reports `HOLD`, the updated runtime or rules differ from the recorded context, and new execution stays held until you reconcile explicitly under STOP. Unfinished plans then need an explicit `cleanup-workspaces`, a new authority and `readmit`; no installer removes a worktree. See [Updates](docs/PERSISTENT-DELIVERY.md#5-updates) in the operator guide. Never edit files inside the state directory.
 
+### Installer lock and recovery
+
+`./install.sh --update` and `./install.sh --upgrade` hold the lock directory `~/.claude/.install.lock.d` while they work. `./framework update apply` and `./framework update sync --yes` take the same lock when they write. A plain `./install.sh`, `--migrate-legacy` and `--uninstall` do not take it, so do not run them beside another installer.
+
+| Exit status of `--update` or `--upgrade` | Meaning |
+|---|---|
+| `0` | The run completed. |
+| `75` | A lock already exists. Nothing was updated. |
+| `1` | The lock could not be created, or another error stopped the run. Read the message on stderr. |
+| `129`, `130` or `143` | A hangup, Ctrl-C or termination signal stopped the run. The lock is released, but the update may be partial. Run it again. |
+
+`./framework update` reports an existing lock as INCOMPLETE and exits `2`.
+
+If the message names a running pid, wait for that run to finish and try again. A crash, a power loss or `kill -9` can leave a lock behind. The installer never removes such a lock for you, because it cannot prove that no other run is using it. Recover by hand.
+
+1. Look at the lock and its recorded pid.
+
+   ```bash
+   ls -la ~/.claude/.install.lock.d
+   cat ~/.claude/.install.lock.d/pid
+   ```
+
+2. Check that no installer or updater is running. If the recorded pid is alive, read its command, since the system can reuse an old number for an unrelated program.
+
+   ```bash
+   ps -p "$(cat ~/.claude/.install.lock.d/pid)" -o pid,command
+   ps -axo pid,command | grep -E '[i]nstall\.sh|[f]ramework(_update\.py)? .*(update|apply|sync)'
+   ```
+
+3. Only when neither command shows an installer or updater, remove the lock and run your update again.
+
+   ```bash
+   rm -f ~/.claude/.install.lock.d/pid && rmdir ~/.claude/.install.lock.d
+   ```
+
+`rmdir` refuses a directory that holds anything else. If it refuses, or if the lock path is a file or a symbolic link, find out what created it before you move it aside.
+
 ### Recovering from an ownership conflict
 
 A refusal writes nothing. Never delete or edit `.sdlc-delivery/manifest.json` or the Codex ownership metadata, and never bypass the refusal. First, prove what the conflicting bytes are. `<rel>` is the path in the message, relative to the Claude home:
@@ -607,8 +658,9 @@ What the installer actually guarantees — and, just as importantly, what it doe
   untouched rather than truncated.
 - **Snapshot-first teardown.** The legacy-migration paths (`--upgrade`, `--migrate-legacy`) abort
   and remove nothing if the pre-teardown snapshot cannot be written and read back.
-- **Concurrency-locked.** A `mkdir`-based lock (with stale-PID recovery) keeps a manual run from
-  racing another run (or the hourly watchdog's validation, when installed) on `settings.json`.
+- **Update lock.** `--update`, `--upgrade` and the safe updater share one lock, so they do not
+  write framework files at the same time. A run that finds a lock stops with exit status `75`
+  and changes nothing. See [Installer lock and recovery](#installer-lock-and-recovery).
 - **Verified after install.** The bare install checks that `agents/`, `skills/`, `commands/`,
   `rules/`, `hooks/` and `settings.json` are present, and reports warnings if not.
 
