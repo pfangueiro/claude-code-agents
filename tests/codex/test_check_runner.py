@@ -1,0 +1,266 @@
+"""Executable tests for scripts/run-checks.py.
+
+Small disposable repositories hold a copy of the runner and a few test modules with known
+outcomes. The partition case reads the actual suite and runs none of its tests.
+"""
+from __future__ import annotations
+
+from collections import Counter
+import importlib.util
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import textwrap
+import unittest
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[2]
+SCRIPT = ROOT / 'scripts/run-checks.py'
+PASS, FAIL, USAGE, INCOMPLETE = 0, 1, 2, 3
+
+GREEN = '''
+    import unittest
+    class Green(unittest.TestCase):
+        def test_one(self): pass
+        def test_two(self): pass
+'''
+MIXED = '''
+    import unittest
+    class Mixed(unittest.TestCase):
+        def test_pass(self): pass
+        def test_fail(self): self.fail('planted failure')
+        def test_error(self): raise RuntimeError('planted error')
+        @unittest.skip('planted skip')
+        def test_skip(self): pass
+        @unittest.expectedFailure
+        def test_known(self): self.fail('known')
+        @unittest.expectedFailure
+        def test_surprise(self): pass
+        def test_subtests(self):
+            for value in range(3):
+                with self.subTest(value=value):
+                    self.assertEqual(value, 0)
+'''
+
+
+class RunnerFixture(unittest.TestCase):
+    def setUp(self):
+        made = tempfile.TemporaryDirectory()
+        self.addCleanup(made.cleanup)
+        self.base = Path(made.name).resolve()
+        self.repo = self.base / 'repo'
+        self.tests = self.repo / 'tests/codex'
+        self.tests.mkdir(parents=True)
+        (self.repo / 'scripts').mkdir()
+        shutil.copy(SCRIPT, self.repo / 'scripts')
+        self.home = self.base / 'home'
+        self.home.mkdir()
+
+    def write(self, name, source):
+        path = self.tests / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(textwrap.dedent(source))
+
+    def run_checks(self, *args, expect):
+        env = dict(os.environ, HOME=str(self.home), CODEX_HOME=str(self.home / 'codex'))
+        done = subprocess.run([sys.executable, str(self.repo / 'scripts/run-checks.py'), *args],
+                              cwd=self.base, env=env, capture_output=True, text=True, timeout=60)
+        output = done.stdout + done.stderr
+        self.assertEqual(done.returncode, expect, output)
+        return output
+
+
+class Outcomes(RunnerFixture):
+    def test_green_modules_pass_with_counts_and_timings(self):
+        self.write('test_a.py', GREEN)
+        self.write('test_b.py', GREEN)
+        output = self.run_checks('standard', '--jobs', '2', expect=PASS)
+        self.assertRegex(output, r'\[2/2\] PASS test_[ab] \d+\.\ds, 2 passed')
+        self.assertIn('4 passed, 0 failed, 0 errors, 0 skipped, 0 not run', output)
+        self.assertEqual(list(self.repo.rglob('__pycache__')), [])
+
+    def test_mixed_outcomes_are_counted_per_test_and_fail(self):
+        self.write('test_a.py', GREEN)
+        self.write('test_mixed.py', MIXED)
+        output = self.run_checks('standard', expect=FAIL)
+        self.assertIn('PASS test_a ', output)
+        self.assertIn('4 passed, 3 failed, 1 errors, 1 skipped, 0 not run', output)
+        self.assertIn('Not passing: test_mixed', output)
+        for text in ('planted failure', 'planted error', 'planted skip', 'unexpected success'):
+            self.assertIn(text, output)
+
+    def test_skipped_class_counts_each_test_and_a_run_of_only_skips_is_incomplete(self):
+        self.write('test_a.py', GREEN)
+        self.write('test_skips.py', '''
+            import unittest
+            class Skips(unittest.TestCase):
+                @classmethod
+                def setUpClass(cls): raise unittest.SkipTest('no tool')
+                def test_one(self): pass
+                def test_two(self): pass
+        ''')
+        output = self.run_checks('standard', expect=PASS)
+        self.assertIn('2 passed, 0 failed, 0 errors, 2 skipped, 0 not run', output)
+        self.run_checks('focus', 'test_skips', expect=INCOMPLETE)
+
+    def test_broken_class_fixture_fails_and_shows_tests_that_never_ran(self):
+        self.write('test_a.py', '''
+            import unittest
+            class Broken(unittest.TestCase):
+                @classmethod
+                def setUpClass(cls): raise RuntimeError('planted fixture error')
+                def test_one(self): pass
+                def test_two(self): pass
+        ''')
+        output = self.run_checks('standard', expect=FAIL)
+        self.assertIn('0 passed, 0 failed, 1 errors, 0 skipped, 2 not run', output)
+        self.assertIn('planted fixture error', output)
+
+    def test_run_that_stops_early_is_incomplete(self):
+        self.write('test_a.py', '''
+            import unittest
+            class Stops(unittest.TestCase):
+                def test_one(self): self._outcome.result.stop()
+                def test_two(self): pass
+        ''')
+        output = self.run_checks('standard', expect=INCOMPLETE)
+        self.assertIn('1 passed, 0 failed, 0 errors, 0 skipped, 1 not run', output)
+
+    def test_worker_that_exits_zero_without_a_result_fails(self):
+        self.write('test_a.py', '''
+            import os, unittest
+            class Exits(unittest.TestCase):
+                def test_one(self): os._exit(0)
+        ''')
+        output = self.run_checks('standard', expect=FAIL)
+        self.assertIn('worker stopped without a result (exit 0)', output)
+
+    def test_nonzero_worker_exit_after_green_tests_fails(self):
+        self.write('test_a.py', '''
+            import atexit, os, unittest
+            atexit.register(lambda: os.environ.get('LATE') and os._exit(5))
+            class Late(unittest.TestCase):
+                def test_one(self): os.environ['LATE'] = '1'
+        ''')
+        self.assertIn('worker exit 5', self.run_checks('standard', expect=FAIL))
+
+
+class Selection(RunnerFixture):
+    def test_import_error_fails_the_group_and_not_an_unrelated_focus(self):
+        self.write('test_a.py', GREEN)
+        self.write('test_broken.py', 'import module_that_does_not_exist\n')
+        output = self.run_checks('standard', expect=FAIL)
+        self.assertIn('test modules failed to load', output)
+        self.assertIn('module_that_does_not_exist', output)
+        self.assertNotIn('start ', output)
+        self.run_checks('focus', 'test_a', expect=PASS)
+
+    def test_empty_selections_are_incomplete(self):
+        self.run_checks('standard', expect=INCOMPLETE)
+        self.write('test_a.py', GREEN)
+        self.assertIn('shard 2/2 is empty',
+                      self.run_checks('standard', '--shard', '2/2', expect=INCOMPLETE))
+        self.write('test_empty.py', 'import unittest\n')
+        self.assertIn('no tests selected in: test_empty',
+                      self.run_checks('standard', expect=INCOMPLETE))
+
+    def test_usage_errors(self):
+        self.write('test_a.py', GREEN)
+        self.assertIn('no such test module: test_typo',
+                      self.run_checks('focus', 'test_a', 'test_typo', expect=USAGE))
+        for args in (('focus',), ('standard', 'test_a'), ('focus', 'test_a', '--shard', '1/2'),
+                     ('standard', '--shard', '0/2'), ('standard', '--shard', '3/2'),
+                     ('standard', '--jobs', '0')):
+            with self.subTest(args=args):
+                self.run_checks(*args, expect=USAGE)
+
+    def test_tests_that_only_normal_discovery_finds_make_the_group_incomplete(self):
+        self.write('test_a.py', GREEN)
+        self.run_checks('standard', '--list', expect=PASS)
+        self.write('nested/__init__.py', '')
+        self.write('nested/test_b.py', GREEN)
+        self.assertIn('normal discovery has 4', self.run_checks('standard', expect=INCOMPLETE))
+
+    def test_mutation_controls_run_in_full_only_and_must_report(self):
+        self.write('test_a.py', GREEN)
+        self.write('mutations.py', "print('PASS: planted control')\n")
+        self.assertNotIn('mutation controls', self.run_checks('standard', expect=PASS))
+        self.assertIn('1 mutation controls passed', self.run_checks('full', expect=PASS))
+        self.write('mutations.py', '')
+        self.assertIn('no mutation control ran', self.run_checks('full', expect=INCOMPLETE))
+        self.write('mutations.py', "raise SystemExit('planted survivor')\n")
+        self.assertIn('planted survivor', self.run_checks('full', expect=FAIL))
+
+
+class Isolation(RunnerFixture):
+    def test_each_module_gets_its_own_empty_home_and_temp_directory(self):
+        source = '''
+            import os, tempfile, unittest
+            from pathlib import Path
+            class Isolated(unittest.TestCase):
+                def test_places(self):
+                    self.assertNotIn('CODEX_HOME', os.environ)
+                    for place in (Path.home(), Path(tempfile.gettempdir())):
+                        self.assertEqual(list(place.iterdir()), [])
+                        (place / 'marker').write_text('used')
+        '''
+        self.write('test_a.py', source)
+        self.write('test_b.py', source)
+        self.run_checks('standard', '--jobs', '2', expect=PASS)
+        self.assertEqual(list(self.home.iterdir()), [])
+
+
+class ActualSuite(unittest.TestCase):
+    def test_shards_partition_normal_discovery_including_bridges(self):
+        spec = importlib.util.spec_from_file_location('run_checks_under_test', SCRIPT)
+        runner = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(runner)
+        probe = '''
+import json, sys, unittest
+def ids(suite):
+    for item in suite:
+        if isinstance(item, unittest.TestSuite): yield from ids(item)
+        else: yield item.id()
+found = list(ids(unittest.defaultTestLoader.discover('tests/codex')))
+open(sys.argv[1], 'w').write(json.dumps(found))
+'''
+        with tempfile.TemporaryDirectory() as made:
+            output = Path(made) / 'ids.json'
+            subprocess.run([sys.executable, '-B', '-c', probe, str(output)], cwd=ROOT, check=True,
+                           capture_output=True, timeout=120)
+            normal = Counter(json.loads(output.read_text()))
+        units = runner.inventory()
+        for total in (1, 2, 4, 7):
+            with self.subTest(total=total):
+                groups = [runner.shard(units, index, total) for index in range(1, total + 1)]
+                names = [name for group in groups for name in group]
+                self.assertEqual(sorted(names), sorted(units))
+                self.assertEqual(Counter(test for group in groups for tests in group.values()
+                                         for test in tests), normal)
+                reordered = dict(reversed(units.items()))
+                self.assertEqual(groups[0], runner.shard(reordered, 1, total))
+        for bridge in ('delivery_test_resources.', 'delivery_test_model_policy.'):
+            self.assertTrue(any(test.startswith(bridge) for test in normal), bridge)
+        self.assertLessEqual(set(runner.SMOKE), set(units))
+
+
+class ContinuousIntegration(unittest.TestCase):
+    def test_full_discovery_stays_and_newer_interpreters_run_the_outcome_module(self):
+        workflow = yaml.safe_load((ROOT / '.github/workflows/validate.yml').read_text())
+        steps = workflow['jobs']['codex-adapter']['steps']
+        runs = [step.get('run', '') for step in steps]
+        self.assertIn('.ci-codex-env/bin/python -m unittest discover -s tests/codex -v', runs)
+        self.assertIn('.ci-codex-env/bin/python tests/codex/mutations.py', runs)
+        targeted = 'python -B scripts/run-checks.py focus test_mission_outcome'
+        versions = [before['with']['python-version'] for before, after in zip(steps, steps[1:])
+                    if after.get('run') == targeted]
+        self.assertEqual(versions, ['3.12', '3.14'])
+
+
+if __name__ == '__main__':
+    unittest.main()

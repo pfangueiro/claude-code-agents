@@ -31,6 +31,23 @@ For Codex development, use Python 3.11+ with `codex/requirements.txt`, then run
 An isolated native CLI discovery test runs when Codex is installed; CI explicitly skips
 that native test when no CLI exists. Do not call that skip an end-to-end pass.
 
+While you work, `scripts/run-checks.py` runs the same tests with progress, module timings
+and exact counts. Use the Python environment that has `codex/requirements.txt` installed.
+
+```bash
+python3 scripts/run-checks.py smoke                        # a few quick modules
+python3 scripts/run-checks.py focus test_lint test_status  # only the modules you name
+python3 scripts/run-checks.py standard --jobs 4            # every test that discovery finds
+python3 scripts/run-checks.py full --shard 1/4             # one of four groups, with mutations.py included
+```
+
+Each module gets its own process, home and temp directory. `--jobs` runs modules at the
+same time, and some tests start many processes, so lower it on a busy machine. `--shard`
+splits `standard` or `full` into groups that do not overlap, and every group must pass.
+Add `--list` to see a selection without running it. The exit status is 0 for PASS, 1 for
+FAIL, 2 for a usage error and 3 for INCOMPLETE, which covers empty selections and tests that
+never ran. The two commands above are still required before publishing, and CI runs them.
+
 - Branch off `main`. No long-lived feature branches.
 - Use a topic prefix matching the [conventional-commits](https://www.conventionalcommits.org/) scope you'll use in the commit:
   - `feat/<scope>` — user-visible new capability
