@@ -14,8 +14,9 @@ One per delivery, amended in place.
   (acceptance by task, *Execution levels*).
 - **Unknowns:** requirements and taste judgments not yet resolved. They stay unknown until
   resolved and are never reported as met.
-- **Readiness:** per profile and material capability, the benign task that ran and its
-  result (acceptance by task, *Capability readiness*).
+- **Readiness:** per profile and material capability, the exact setup (cwd or linked
+  worktree, path, launch flags, permission and effect), the benign task that ran and its
+  result. Each gap names its owner and next step (acceptance by task, *Capability readiness*).
 - **Worker pool:** inherited single account, or the approved routing source with
   discovered profiles, assignments, unknown or blocked profiles and the limits applied
   (SKILL.md *Worker pool*).
@@ -37,7 +38,8 @@ One per delivery, amended in place.
   log path, any reconciliation, the state (agreed, held INCOMPLETE, escalated to the
   owner) and what would reopen it. Unknown stays unknown; never infer agreement.
 - **Checks:** predeclared commands, the gate each one feeds and the one role that
-  runs it; other roles cite its receipt (reuse rules in `acceptance-by-task.md`).
+  runs it; other roles cite its receipt (*Evidence by outcome* and the reuse checklist in
+  `acceptance-by-task.md`).
 - **Manifest:** expected changed paths.
 - **Gaps:** unavailable providers, reviewers or checks, by name.
 

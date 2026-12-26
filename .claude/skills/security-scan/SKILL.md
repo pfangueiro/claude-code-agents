@@ -141,7 +141,7 @@ other non-npm project appear audited because only §3's npm branch happened to b
 
 ## Integration
 
-- Complements the **security-auditor** agent (which uses Opus for maximum intelligence)
+- Supplies evidence to the **security-auditor** agent, whose qualified review a scan never replaces
 - Works with the `file-protection.sh` hook (which blocks edits to .env, *.key, *.pem)
 - Works with the `smart-guard.sh` hook (which audits dangerous operations)
 - Follows the project's `security.md` rules

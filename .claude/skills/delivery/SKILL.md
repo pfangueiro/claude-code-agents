@@ -24,9 +24,20 @@ until a real tool call or process does it and its receipt is collected.
   requirement is FAIL. Missing evidence is INCOMPLETE. FAIL dominates when both apply, and
   the missing evidence is still listed. No unearned assertion. A state such as met, ready,
   reviewed or passed is reported only from recorded evidence. Before relying on a provider
-  or tool, follow *Capability readiness* in acceptance by task.
+  or tool, follow *Capability readiness* in acceptance by task for the exact profile,
+  checkout, path, launch flags and effect. A successful Read does not prove an Edit.
 
 ## Roles
+
+```text
+Codex coordinates  -->  Claude implements  -->  Codex verifies in a fresh session
+contract, checks        change, receipts        source, diff, receipts, verdict
+                               ^                            |
+                               +---- blocker or new head ---+
+```
+
+The diagram shows the default roles and starts nothing. The verifying session authored none
+of the work, and each new head needs its own checks and verdict.
 
 - Default: Codex coordinates and independently verifies; an actual Claude
   execution implements. Only explicit owner or project instructions override it.

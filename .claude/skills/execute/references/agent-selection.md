@@ -51,11 +51,11 @@ Is the task a simple, directed action?
         ├── Code review → code-quality agent
         ├── Performance work → performance-optimizer agent
         ├── Architecture design → architecture-planner agent
-        ├── Security audit / auth / OWASP → security-auditor agent (Opus, mandatory)
+        ├── Security audit / auth / OWASP → security-auditor agent (qualified review is mandatory)
         ├── DevOps/CI/CD → devops-automation agent
         ├── Reliability, SLO/SLI, runbooks → sre-specialist agent
         ├── Docs, README, API reference → documentation-maintainer agent
-        ├── Author a new agent definition → meta-agent agent (Opus)
+        ├── Author a new agent definition → meta-agent agent
         └── Production incident → incident-commander agent
 ```
 
@@ -199,6 +199,10 @@ not a review. Run the scanner where the project requires it *and* the agent, bec
 The `**Model:**` lines above are each agent definition's static frontmatter default: a
 compatible starting point, not a calibrated optimum or a capability ranking. Model and effort
 are separate choices.
+
+Haiku, Sonnet and Opus are model aliases. The mandatory part of security work is the
+independent, qualified security expertise. Running a particular alias neither supplies that
+expertise nor replaces the review.
 
 - **Default: inherit.** Omit the `Agent` `model` parameter; the agent's frontmatter default or
   the session model applies, and the report records the model actually observed.
