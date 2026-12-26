@@ -90,7 +90,10 @@ runs automatically. If you want it, set it up separately for each repository and
 with local profiles, authority files and state. It provides no remote, fleet or task
 migration. Do not copy controller ledgers, locks, Git bindings or linked worktrees to
 another laptop. Requirements and setup are in the
-[operator guide](docs/PERSISTENT-DELIVERY.md#requirements).
+[operator guide](docs/PERSISTENT-DELIVERY.md#requirements). Installation does not show that a
+controller session may edit files on this laptop. Before the first real run, you can check
+one edit in a throwaway repository with the [edit pilot](docs/EDIT-PILOT.md). Its probe
+starts one real Claude session on your account, so it runs only when you approve it.
 
 **Optional model policy.** Model and effort are inherited from each CLI's configuration unless
 you opt in once with a private owner file, `~/.config/sdlc/model-policy.json`

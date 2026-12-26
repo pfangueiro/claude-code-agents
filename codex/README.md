@@ -159,8 +159,12 @@ the opt-in model policy. A Codex review
 profile uses your existing Codex authentication, and its approving review of the
 integrated candidate is what gates external publication. Codex quota is not captured
 (no parity with Claude's rate-limit observations). Without a configured, eligible Codex
-review profile, publication is held as an attended handoff. See
-`docs/PERSISTENT-DELIVERY.md` in the repository.
+review profile, publication is held as an attended handoff. When a Claude
+session is denied a native permission, `status` and `run` explain the hold. A declined
+Codex command has an ambiguous cause and is never reported as a permission hold. See
+`docs/PERSISTENT-DELIVERY.md` in the repository. The separate one-task
+[edit pilot](../docs/EDIT-PILOT.md) checks whether the Claude implementer can edit. It
+never starts Codex, so it gives no evidence about a Codex review profile.
 
 The command adaptation fixes unsafe product assumptions: use the configured default
 branch/Jira project, preserve the owner's attribution and authentication choice, and
@@ -317,8 +321,10 @@ These two commands are the required adapter checks. For progress while you work,
 module names such as `test_mission_outcome`, `standard` (the tests normal discovery
 finds, with each module in its own process) and `full` (the standard set and the adapter
 mutations). `--jobs N` is optional, `--shard I/N` applies to `standard` and `full`, and
-`--list` shows the selection. A subset reports on that subset only, and the required
-maintenance checks in [CONTRIBUTING.md](../CONTRIBUTING.md) stand separately.
+`--list` shows the selection. `standard` can also save module times and use them to balance
+later runs (`--save-timings FILE`, `--use-timings FILE`). A subset reports on that subset
+only, and the required maintenance checks in [CONTRIBUTING.md](../CONTRIBUTING.md) stand
+separately.
 
 From the source checkout, `scripts/check-provider-interfaces.py --codex /absolute/path/to/codex`
 runs only the version and help commands in an empty disposable home and reports whether
@@ -327,8 +333,9 @@ another version gives INCOMPLETE. It covers the interface only and never sign-in
 session behavior or permission to run anything
 ([native validation](../docs/NATIVE-VALIDATION.md)). `scripts/compare-trials.py` reads saved
 evaluator results offline and reports six variants side by side, including `codex-baseline`
-and `codex-guided` ([effectiveness guide](../docs/EFFECTIVENESS.md)). The repository ships
-no provider adapter and publishes no results.
+and `codex-guided` ([effectiveness guide](../docs/EFFECTIVENESS.md)). Its four harder tasks
+are used only when you name their file with `--corpus`. The repository ships no provider
+adapter and publishes no results.
 
 `unittest discover -s tests/codex` also loads every test in
 `tests/delivery/test_resources.py` through a bridge module and runs the incremental

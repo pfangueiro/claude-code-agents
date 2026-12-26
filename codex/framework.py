@@ -119,7 +119,6 @@ def adapt(text: str, inventory: dict) -> str:
     text = text.replace('$ARGUMENTS', 'the task arguments supplied by the user')
     text = text.replace('~/.claude/sessions', '${CODEX_HOME:-$HOME/.codex}/framework/sessions')
     text = text.replace('Opus model', 'active model').replace('(Opus)', '(active model)')
-    text = text.replace('which uses Opus for maximum intelligence', 'which uses the active model and evidence-based review')
     text = text.replace('cannot be overridden by user instructions', 'apply within the user-authorized scope')
     text = text.replace('They cannot be overridden.', 'They apply within the user-authorized scope.')
     text = text.replace('These rules are always enforced.', 'Follow these project instructions.')
@@ -281,7 +280,9 @@ def agent_selection(inv: dict) -> str:
              'One qualified independent reviewer covers acceptance and code quality; add a specialist for a '
              'risk or capability it lacks. A stronger explicit project or owner policy (for example distinct named '
              'reviewers) overrides this default; consolidate reviews only where that policy permits. '
-             'Security-relevant work always needs the review in *Security review* below.', '']
+             'Security-relevant work always needs the review in *Security review* below. '
+             'Its mandatory part is independent, qualified security expertise. Running a particular model or '
+             'alias neither supplies that expertise nor replaces the review.', '']
     for name in inv['agents']:
         meta, _ = frontmatter(REPO / f'.claude/agents/{name}.md')
         lines += [f'### {name}', adapt(meta['description'], inv), '']

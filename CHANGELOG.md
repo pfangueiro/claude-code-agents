@@ -9,6 +9,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Edit pilot for the optional controller (`b4efdb8`). `scripts/edit-pilot.py` works on one
+  task in a disposable repository. `prepare` admits the queued plan, starts no session and
+  leaves a saved STOP. `probe --confirm-edit` starts one real Claude session with the
+  controller's launch command, asks for one marker line and restores the file. Exit codes
+  are 0 PASS, 1 FAIL and 2 INCOMPLETE. A pass covers that profile, role and location only.
+  Tests use synthetic executables, and no live result is recorded. The guide is
+  [docs/EDIT-PILOT.md](docs/EDIT-PILOT.md) and the tests are in
+  `tests/codex/test_edit_pilot.py`.
+
+- Permission hold explanation in controller `status` and `run` text (`82a8460`). It names the
+  waiting task, the denied attempt and the owner's next step. It names the denied tool only
+  when the attempt log still matches its recorded hash. Fields of `status --json`, routing
+  and permissions are unchanged. The controller runtime digest changes, so an existing
+  controller holds until an explicit `reconcile`. Tests are in
+  `tests/codex/test_edit_diagnostics.py`.
+
+- Four harder judgment tasks for the opt-in evaluation (`dc5852f`).
+  `tests/fixtures/advanced-eval.json` is used only when named with `--corpus`, which
+  `scripts/compare-trials.py` now accepts as well. The seven bundled tasks stay the
+  default. The guide fixes the plan and thresholds before a run, allows a smaller timeout
+  written down first, asks for a subscription with pay-as-you-go overages turned off, and
+  records no provider result. Tests are in `tests/codex/test_advanced_eval.py`.
+
+- Saved module times for the progress runner (`418fad1`). `standard --save-timings FILE`
+  records them after a complete PASS and `standard --use-timings FILE` orders and shards by
+  them. The selected tests stay the same, and a file that does not match them is refused.
+  No speed gain is claimed. [CONTRIBUTING.md](CONTRIBUTING.md) explains how to measure one.
+
 - Opt-in verified receipts for the outcome check in both editions (`f0ed97d`, `8c168a6`).
   `outcome.py check FILE --receipts MANIFEST` is for a result that is a commit. Each check
   counted as passed needs a `verified-handoff` v1 receipt for that exact commit, verified
@@ -70,7 +98,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   errors, in which case the failure or error is counted. A module whose tests were all
   skipped is shown as SKIPPED, and a run with only skipped tests stays INCOMPLETE. On
   Python 3.11, CI runs normal discovery and `tests/codex/mutations.py` directly. On
-  Python 3.12 and 3.14 it uses the runner for the focused mission outcome tests.
+  Python 3.12 and 3.14 it uses the runner for the focused mission outcome and receipt
+  tests (`418fad1`).
 
 - Outcome check in both editions. `delivery/scripts/outcome.py check FILE` and
   `delivery/references/outcome.md` check a substantial mission outcome before claims are
@@ -376,6 +405,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     and the v1 receipt schema is unchanged.
 
 ### Changed
+
+- Readiness and evidence guidance in both editions (`04b541e`). A readiness check counts only
+  for the exact profile, checkout, path, launch flags and effect, so a successful Read does
+  not prove an Edit. `acceptance-by-task.md` also separates planned, ready and executed work,
+  lists evidence that fits each kind of result and shows what a new commit invalidates. The
+  specialist selection guides of both editions now say that security work needs qualified,
+  independent expertise and that running a particular model does not supply it. The
+  Codex build drops a text rewrite that no longer matched any source. Tests are in
+  `tests/codex/test_readiness_guidance.py`.
 
 - Installer lock behavior (`b26159f`). `./install.sh --update` and `--upgrade` now share
   one lock with the safe updater. A run that finds an existing lock exits `75` and updates

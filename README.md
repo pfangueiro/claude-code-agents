@@ -147,6 +147,16 @@ input, and the new head needs current evidence and a verdict covering its delta
   [native validation guide](docs/NATIVE-VALIDATION.md) then walks through a local pilot
   that publishes nothing. Its later steps start a real session on your own account, so
   they stay your choice, and a passing pilot does not authorize a push or a merge.
+- **Prove one edit before a controller run.** A session that can read a file may still be
+  refused an edit. The [edit pilot](docs/EDIT-PILOT.md) checks this with one small task in
+  a throwaway repository, separate from the two-task pilot above. Its `prepare` step
+  starts no session. Its `probe` step starts one real Claude session and needs your
+  approval. A pass covers that profile, role and location only. If a controller run is
+  refused a permission, `status` and `run` show which task waits and what to do next, and
+  they name the refused tool only when the saved log proves it
+  ([recovery steps](docs/PERSISTENT-DELIVERY.md#when-a-permission-is-denied)). Offline
+  tests and these guides do not show that the controller works on your machine. Only a
+  live run that you approve can show that.
 - **Outcome check before claims.** For a substantial mission, `delivery/scripts/outcome.py
   check FILE` checks that the written outcome names its criteria, counterexamples, anchored
   evidence and an independent assessment for each, a disposition for every warning, and the
@@ -228,7 +238,7 @@ Both editions share one evidence-based quality contract:
 | Run required checks | `/quality-gate` ([command](.claude/commands/quality-gate.md)), `verified-handoff` receipts | Per-check PASS/FAIL/UNAVAILABLE/NOT_APPLICABLE; overall FAIL, INCOMPLETE or PASS for the completed scope |
 | Decide what counts as done | [Acceptance by task](.claude/skills/delivery/references/acceptance-by-task.md), [repository measurements](.claude/skills/delivery/references/repository-measurements.md) | Task-specific evidence; unknowns are reported, never counted as zero |
 | Compare instruction changes | [Agent evaluation](.claude/skills/verified-handoff/references/agent-evaluation.md) | Opt-in baseline vs candidate on a synthetic corpus; a pilot is not proof of efficacy |
-| Compare ways of working (opt-in) | [Effectiveness guide](docs/EFFECTIVENESS.md) with `scripts/compare-trials.py` | Offline side-by-side report of saved evaluator results for six variants (Claude and Codex, each plain and guided, plus coordinated and controller-assisted). It starts no agent and writes no file. No results are published, and PASS does not mean that guidance helped |
+| Compare ways of working (opt-in) | [Effectiveness guide](docs/EFFECTIVENESS.md) with `scripts/compare-trials.py` | Offline side-by-side report of saved evaluator results for six variants (Claude and Codex, each plain and guided, plus coordinated and controller-assisted). It starts no agent and writes no file. No results are published, and PASS does not mean that guidance helped. Four [harder judgment tasks](docs/EFFECTIVENESS.md#advanced-judgment-pilot) are used only when you name their file with `--corpus` |
 | Choose a model per task (opt-in) | [Model policy](.claude/skills/delivery/references/model-policy.md) | INHERIT by default; PLAN_READY only for an approved, evaluated binding the exact surface supports; `verify` compares requested and observed model |
 
 The contract uses no grades and no unmeasured metrics. The 2026-10-24 acceptance of this
@@ -851,10 +861,13 @@ For progress while you work, `python3 scripts/run-checks.py` runs parts of the C
 | `full` | The standard set and the adapter mutations |
 
 `--jobs N` is optional, `--shard I/N` splits `standard` or `full`, and `--list` shows the
-selection. A subset tells you about that subset only. The checks in step 3 stay required
-before a pull request, as [CONTRIBUTING.md](./CONTRIBUTING.md) describes. On Python 3.11,
-CI runs the Codex suite and its mutation checks directly. On Python 3.12 and 3.14 it uses
-this script for `focus test_mission_outcome`.
+selection. With `standard` you can also save module times from a passing run with
+`--save-timings FILE` and balance later runs with `--use-timings FILE`. The tests stay the
+same, and any speed gain is something to measure on your own machine. A subset tells you
+about that subset only. The checks in step 3 stay required before a pull request, as
+[CONTRIBUTING.md](./CONTRIBUTING.md) describes. On Python 3.11, CI runs the Codex suite and
+its mutation checks directly. On Python 3.12 and 3.14 it uses this script for
+`focus test_mission_outcome test_outcome_receipts`.
 
 Read **[docs/FAILURE-MODES.md](./docs/FAILURE-MODES.md)** before adding any check, guard, or fix —
 it is the taxonomy of the nine defect classes that actually shipped here, with the real examples.

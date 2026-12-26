@@ -118,8 +118,9 @@ each time a person changed, corrected or unblocked a running trial.
 ## Advanced judgment pilot
 
 `tests/fixtures/advanced-eval.json` holds four harder tasks. It is used only when you name it with
-`--corpus`, and the seven bundled tasks stay the default. No provider has run this pilot. Offline
-tests confirm that the grader accepts the right answers and rejects chosen wrong ones.
+`--corpus`, and the seven bundled tasks stay the default. Installing or using the framework never
+runs it. This guide records no provider result for this pilot. Offline tests confirm that the
+grader accepts the right answers and rejects chosen wrong ones.
 
 | Task | What it separates |
 |---|---|
@@ -136,9 +137,12 @@ later change starts a new plan and a new run.
 - **Tasks** are the four above, with this corpus SHA-256.
   `2904d4f77b19fa40e6d19fe0919065e02828e643f3c48187f997f4c8a0ad612e`
 - **Size** is 2 trials for each task and arm, which makes 16 Claude calls and 8 pairs.
-- **Time budget** is 300 seconds per call, so at most 80 minutes of agent time in total.
-- **Spending budget** is an amount you write down first. The evaluator does not enforce it. Your
-  adapter must return `unavailable` without calling the provider once the amount is reached.
+- **Time budget** is 300 seconds per call, so at most 80 minutes of agent time in total. You may
+  choose a smaller limit. Write it in the plan before the first call and pass the same number to
+  `--timeout`. A call that reaches the limit counts as unavailable and leaves the pilot INCOMPLETE.
+- **Spending** is limited by your account. Use a subscription with pay-as-you-go overages turned
+  off, and check that setting yourself before the first call. The evaluator enforces no monetary
+  cap. When the subscription limit is reached, your adapter must return `unavailable`.
 - **Attempts** are one per trial. Do not retry, replace or drop a trial. Keep a stopped run.
 - **Open values** are the model, the adapter version and the SHA-256 of both instruction files.
 
