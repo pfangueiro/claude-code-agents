@@ -36,6 +36,53 @@ An opt-in baseline/candidate comparison is described in verified-handoff's
 `references/agent-evaluation.md`; it supplements, never replaces, the task-specific
 acceptance above.
 
+## Execution levels
+
+A level sets how much planning and reporting a request gets. It is advice for the
+coordinator. Nothing enforces it, and it never sets the model policy's risk class. Choose
+by consequence, how easily the result can be undone and how many parts depend on each other.
+
+| Level | Fits | Work and report |
+| --- | --- | --- |
+| Simple | A question, a lookup, or one small reversible change with an obvious check | Answer or make the change directly and run the check it affects. No plan, worker, milestone or completion record. |
+| Standard | One outcome with a known approach | A short acceptance list, the selected checks and the milestones below. |
+| Complex | Dependent tasks, an open material decision, or an effect that is sensitive or hard to undo | The outcome contract, a task split, recorded decisions and the milestones below. |
+
+- Every level keeps the gates that already apply. Project checks, security review,
+  independent review, completion records and publication authority have their own rules, and
+  a small change can need all of them.
+- A change to security, user data, a public contract or a live system is never simple.
+- Raise the level when evidence shows more risk or more dependent parts, and say why.
+  Lower it only before work starts.
+
+Classify the request by the result asked for. Row names refer to the tables in this file.
+A request with two types meets the evidence for both.
+
+| Type | Usual level | Evidence to use |
+| --- | --- | --- |
+| Question | Simple | A direct answer from the source that settles it, with unknowns stated. |
+| Research | Standard | *Research* row |
+| Bug | Standard | *Bug fix* row, after the *Support investigation* row when the cause is unknown |
+| Feature | Standard, or complex across components | *Feature* row |
+| Refactor | Standard, or complex across components | *Refactor* row |
+| Architecture | Complex | Options compared against the stated constraints, the reason each rejected option fails, and what would reopen the choice. Follow *Material-decision agreement* in the delivery skill. |
+| Incident | Complex | *Support investigation* row for the cause and *Operations* row for the live state. Urgency grants no authority for a live change. |
+| Security | Complex | *Security review* section, plus the row for the underlying change |
+| Infrastructure | Standard, or complex on a live system | *Deployment* row for a release and *Operations* row for a changed system |
+| Creative | Standard, or simple for a short piece | *Creative* row |
+
+Use the *Performance* row for speed or cost work and the *Other* row for anything else.
+
+Report a milestone when the state changes, at standard and complex levels. The labels are
+the ones defined in the delivery rule's *Role reporting*.
+
+| Milestone | Reported by | Label it can carry |
+| --- | --- | --- |
+| Implemented | Implementer | Reported |
+| Checked | Role that owns the check | Receipt-verified, for the exact input in the receipt |
+| Reviewed | Reviewer who authored none of the work | Independently verified, for the exact result reviewed |
+| Published, merged or deployed | Coordinator | Receipt-verified, from the observed state of the target |
+
 ## Missions beyond code
 
 The same outcome-first evidence applies to every mission (code, creative, research,

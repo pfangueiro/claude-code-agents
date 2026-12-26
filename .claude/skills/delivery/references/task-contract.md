@@ -10,6 +10,8 @@ One per delivery, amended in place.
 - **Outcome:** the observable result that counts as done.
 - **Intent:** what was asked, in the requester's terms, and the plausible substitutions it
   rules out (acceptance by task, *Missions beyond code*).
+- **Level and type:** simple, standard or complex with the reason, and the task type
+  (acceptance by task, *Execution levels*).
 - **Unknowns:** requirements and taste judgments not yet resolved. They stay unknown until
   resolved and are never reported as met.
 - **Readiness:** per profile and material capability, the benign task that ran and its
@@ -30,7 +32,7 @@ One per delivery, amended in place.
 - **Authorization:** effects allowed (commit, push, PR, merge, release, deploy)
   and who granted them. Unlisted effects are not authorized.
 - **Decisions:** each material decision (SKILL.md *Material-decision agreement*):
-  one-line statement, proposer, the Codex and the Claude position (agree, disagree,
+  one-line statement, the premise and input it rests on, proposer, the Codex and the Claude position (agree, disagree,
   unavailable or unknown) each with a short evidence ref such as a message, commit or
   log path, any reconciliation, the state (agreed, held INCOMPLETE, escalated to the
   owner) and what would reopen it. Unknown stays unknown; never infer agreement.

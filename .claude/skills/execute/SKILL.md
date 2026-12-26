@@ -31,7 +31,7 @@ The phases below name the concerns an orchestrated goal works through: understan
 Understand the goal before decomposing it.
 
 1. Parse `$ARGUMENTS` as the goal statement
-2. Identify the goal type (feature, bugfix, refactor, research, migration, infrastructure, creative, operations, other). Creative, research and operations goals use the delivery skill's `references/acceptance-by-task.md` (*Missions beyond code*) and skip engineering ceremony that does not apply
+2. Identify the task type and level (simple, standard or complex) with the delivery skill's `references/acceptance-by-task.md` (*Execution levels*), and report its milestones as states change. A simple request takes the direct path in the Pre-Flight Gate. Creative, research and operations goals use the delivery skill's `references/acceptance-by-task.md` (*Missions beyond code*) and skip engineering ceremony that does not apply
 3. Explore the codebase to understand current state — use Glob, Grep, Read, or the Explore agent for broad searches
 4. Check existing skills, memory files, and CLAUDE.md for relevant patterns
 5. If the goal is ambiguous, use AskUserQuestion to clarify scope — do NOT guess
