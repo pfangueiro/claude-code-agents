@@ -12,6 +12,10 @@ It builds on the pilot in [NATIVE-VALIDATION.md](NATIVE-VALIDATION.md) and uses 
 Steps 1 to 3 start no model session. Step 4 starts one real Claude session with your
 account and quota. This guide records no results. Report only what you ran and saw.
 
+The whole pilot spends at most two Claude turns. The probe in step 4 is one. The single
+implementation attempt after step 5 is the other, if you decide to continue. The
+controller's own check and the Codex review come after that and are not counted here.
+
 ## What the helper does
 
 `scripts/edit-pilot.py` has two commands for an operator who is present.
@@ -19,16 +23,20 @@ account and quota. This guide records no results. Report only what you ran and s
 | Command | What it does | What it never does |
 | --- | --- | --- |
 | `prepare --state ABS` | Admits the one queued plan, creates the plan and task worktrees with the controller's own steps, checks what the controller checks before a launch and leaves a saved STOP | Claims an attempt, starts a session, commits or integrates |
-| `probe --state ABS --evidence NEW_ABS_DIR --confirm-edit` | Starts one Claude session in the task worktree with the controller's launch command, asks it to append one marker comment to `calc.py`, checks the result and removes the marker again | Writes to the ledger, runs, resumes, retries or refreshes anything |
+| `probe --state ABS --evidence ABS_PARENT/edit-evidence --confirm-edit` | Starts one Claude session in the task worktree with the controller's launch command, asks it to append one marker comment to `calc.py`, checks the result and removes the marker again. It runs once for each prepared state | Writes to the ledger, runs, resumes, retries or refreshes anything |
 
 | Outcome | Exit | Meaning |
 | --- | --- | --- |
 | PASS | 0 | The step did what it is for |
-| FAIL | 1 | A confirmed failure, such as a refused edit or a fixture outside the contract |
-| INCOMPLETE | 2 | Nothing was proven, for example a timeout, a held lock or a missing opt-in |
+| FAIL | 1 | A confirmed failure, such as a changed file nobody asked for or a fixture outside the contract |
+| INCOMPLETE | 2 | Nothing was proven, for example a refused edit, a timeout, a signal, a held lock or a missing opt-in |
 
 The helper adds no permission flag, changes no settings file and reads no credentials. It
 works only on the fixture described here and is no check for a real repository.
+
+A refused edit under your real profile is a gap in your own native settings. Nothing in this
+repository may close it for you. The helper, the controller and every agent leave your
+settings alone, and you decide whether to grant a scoped permission.
 
 ## What you need
 
@@ -106,7 +114,9 @@ The policy must have exactly these values. `prepare` refuses any other shape.
 | `delivery` | `null` |
 
 The plan has one task with id `fix-add` and `write_scope` `["calc.py"]`. Its `base_sha` is
-the commit you just made.
+the commit you just made. The objective tells the implementation session to use the Read and
+Edit tools only. It needs no Bash, because the controller runs the `calc` check itself and
+Codex reviews the result independently.
 
 ```bash
 python3 - <<'EOF'
@@ -138,7 +148,9 @@ plan = {
     'version': 1, 'id': 'pilot-1', 'objective': 'Fix add.',
     'input_revision': 'edit-pilot-guide', 'base_sha': os.environ['BASE'],
     'tasks': [
-        {'id': 'fix-add', 'objective': 'Make add return the sum of its arguments.',
+        {'id': 'fix-add',
+         'objective': 'Make add in calc.py return the sum of its arguments. Use only the Read '
+                      'tool and the Edit tool. Do not use Bash or any other tool.',
          'kind': 'bugfix', 'depends_on': [], 'write_scope': ['calc.py'], 'resources': [],
          'checks': ['calc'], 'acceptance': ['add(2, 3) returns 5']}]}
 with open(f"{os.environ['PILOT']}/plan.json", 'x') as handle:
@@ -191,13 +203,27 @@ This starts one real Claude session. You must be present and you must pass
 python3 "$TOOL" probe --state "$PILOT/state" --evidence "$PILOT/edit-evidence" --confirm-edit
 ```
 
-`--evidence` names a directory that does not exist yet, outside the state and the
-repository. The raw session logs and `report.json` go there and nowhere else.
+`--evidence` must be exactly the directory `edit-evidence` beside the state, and it must not
+exist yet. The raw session logs and `report.json` go there and nowhere else.
 
 Before the session starts, `probe` takes the controller's repository lock and checks that
 the state is still stopped, the policy and the runtime are unchanged, the single task is
 pending with no attempt and no open effect, and the task worktree is the one the ledger
 recorded, clean, on its branch and at the plan base. Any gap ends the probe before a launch.
+
+### One probe for each prepared state
+
+The helper creates `edit-evidence` right before the launch. From then on the probe of this
+state is used, whatever the result. A later `probe` is refused before any launch, and so is
+any other directory name. A refusal before the launch creates nothing, so you can correct
+the cause and run the probe once. For another probe, start again from step 1 in a new
+directory.
+
+The directory is the only record of the used probe. The helper writes no other control
+file and never changes the ledger or the state. Someone with your user account who deletes
+or renames the directory by hand removes that record, and the helper cannot prevent it.
+
+### The session
 
 The session runs in the task worktree with the command the controller would use, the
 configured Claude executable and its config directory, and the time limit from the policy.
@@ -207,8 +233,9 @@ The prompt asks for one Read and one Edit that appends a line such as
 PASS needs all of the following.
 
 - The session ended with a successful result and its processes are gone.
-- The log shows exactly one Edit of this `calc.py` that returned without an error, and no
-  tool other than Read and Edit.
+- The log is intact and shows exactly one Edit call of this `calc.py` whose new text holds
+  the marker. The result with the same call id reports no error. No tool other than Read and
+  Edit was called.
 - `calc.py` held the original bytes followed by the exact marker line, and nothing else in
   the worktree changed.
 - The marker was removed, `calc.py` again holds the original bytes, and HEAD, branch, index
@@ -218,20 +245,53 @@ PASS needs all of the following.
 | Result | Exit | What happened |
 | --- | --- | --- |
 | `edit_confirmed` | 0 | Edit works in this launch context |
-| `edit_denied` | 1 | Claude refused the edit under its permission rules |
 | `no_edit` | 1 | The session ended well and the file is unchanged |
 | `tool_outside_probe` | 1 | The session used a tool other than Read and Edit |
 | `drift` | 1 | The file holds unknown content, another path changed or the restore could not be verified |
+| `edit_denied` | 2 | Claude refused the edit under its permission rules. The permission is yours to decide |
 | `terminal_...` | 2 | The session did not end with a clean result, for example a timeout, sign-in or quota |
-| `edit_evidence_gap` | 2 | The file changed and the log does not show the Edit |
+| `edit_evidence_gap` | 2 | The file changed and the log does not prove the Edit, or the log has a line or a tool record the helper cannot vouch for |
+| `interrupted` | 2 | A signal reached the helper. See the next section |
+| `not_launched` | 2 | No session was shown to start. The report names the failed step |
+| `step_failed` | 2 | A step after the launch failed. The report names it |
 | `process_unsettled` | 2 | A process could not be shown to have ended. Nothing was restored |
 
-The helper removes the marker only when the file holds exactly the original bytes plus that
-marker. It never overwrites other content, deletes a stray file or follows a link. After
-`drift` or `process_unsettled`, look at the worktree and the report yourself.
+The helper removes the marker only when the session is shown to have ended and the file
+holds exactly the original bytes plus that marker. It does so before it reads the log. It
+never overwrites other content, deletes a stray file or follows a link. After `drift`,
+`step_failed` or `process_unsettled`, look at the worktree and the report yourself.
+
+Once the launch step begins, the helper writes `report.json` for every result. The report
+holds the outcome, the signals, each failed step and what was restored. If the report itself
+cannot be written, the helper says so and ends with exit 2.
+
+The line that starts with `terminal:` in the output shows only how the session ended. It
+proves no edit. Only the PASS conditions above do.
 
 Every outcome other than PASS is a hold. Do not continue with this state. The helper does
 not retry and the state stays stopped.
+
+### Signals and their limits
+
+Ctrl-C, a closed terminal and `kill` send SIGINT, SIGHUP or SIGTERM. During the probe the
+helper only records them, so a second or third signal cannot cut the teardown short. It then
+does the following in order.
+
+1. It asks the session to stop through the controller's own lifecycle. The session's
+   supervisor ends its own process group. The helper signals no process itself.
+2. It waits a bounded time until that group is shown to be empty.
+3. It removes the exact marker if the file holds it, and only when step 2 succeeded.
+4. It writes the report, releases the repository lock and ends with `interrupted` and exit 2.
+
+A signal that arrives before the launch ends the probe with exit 2, starts nothing and
+leaves the probe unused. If the session cannot be shown to have ended, the result is
+`process_unsettled` and the file is left as it is.
+
+Some losses cannot be handled. SIGKILL, a crash of the helper, a power loss or a full disk
+end it without teardown. The session may then run until the time limit in the policy, while
+the lock is free. The marker may still be in `calc.py` and there may be no report. Treat the
+state as used. Check for a remaining `claude` process, look at the worktree, and start again
+from step 1 in a new directory.
 
 ## 5. After the probe
 
@@ -240,7 +300,13 @@ the fix itself, sign-in for later sessions or a real repository.
 
 Continuing is your own decision and uses the controller commands in
 [NATIVE-VALIDATION.md](NATIVE-VALIDATION.md). After `resume` and `run --once` the task gets
-its single implementation attempt.
+its single implementation attempt. That attempt is the second and last Claude turn of this
+pilot. It uses Read and Edit only, as the objective in step 2 says. The controller's check
+and the Codex review follow and are separate from these two turns.
+
+If the probe or the attempt reports a refused edit, stop there. The permission gap is in
+your native settings under your real profile. Never let a tool or an agent fix it
+automatically. Decide it yourself, then start a new pilot from step 1.
 
 To end the pilot without running it, remove the worktrees and delete the directory. Check
 the printed path first.
@@ -261,7 +327,17 @@ executables and a disposable home. They start no real session.
 cd "$SRC" && python3 -B -m unittest discover -s tests/codex -p test_edit_pilot.py -v
 ```
 
-They cover a passing probe with a clean restore, a refused edit, a session that edits
-nothing, a forbidden tool, unknown file content that is left alone, a stray file, a
-timeout, a missing opt-in, unsafe evidence paths, a dirty worktree, a resumed controller and
-four fixtures that `prepare` refuses.
+Each trial that starts the synthetic Claude uses its own prepared state, because a state has
+one probe. The tests cover the following.
+
+- A passing probe with a clean restore, and the refusal of every later probe.
+- A refused edit, a session that edits nothing and a forbidden tool.
+- Tool records the helper cannot vouch for, such as a result for another call id, a result
+  whose error flag is no boolean, an Edit without the marker and a log line that is no JSON.
+- Unknown file content that is left alone, a stray file and a timeout.
+- SIGTERM, SIGHUP and SIGINT sent in a row to a probe whose toy session has edited the file
+  and is still running. The session must be gone, the marker removed, the report written and
+  the lock free when the helper ends.
+- Refusals before any launch that leave the probe unused. These are a missing opt-in, a wrong
+  or existing evidence directory, a held lock, a dirty worktree and a resumed controller.
+- Four fixtures that `prepare` refuses.

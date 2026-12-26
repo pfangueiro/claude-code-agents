@@ -18,6 +18,13 @@ lock, reads the ledger read-only and writes its logs under --evidence only. It p
 when a successful Edit appended the exact marker line to calc.py and the original bytes
 were restored and verified. It never runs, resumes, retries or refreshes anything.
 
+A prepared state gets one probe. --evidence must be the directory edit-evidence beside the
+state, and it must not exist yet. A refusal before the launch leaves it absent.
+
+SIGINT, SIGHUP and SIGTERM during the probe are recorded and never unwind it. The session
+is asked to stop through its own lifecycle and is drained before the lock is released. The
+result is then INCOMPLETE. SIGKILL or a lost machine cannot be handled (see the guide).
+
 Exit 0 PASS, 1 FAIL (a confirmed failure), 2 INCOMPLETE (nothing proven). The tool adds
 no permission flag and writes no settings. It is not a check for real repositories.
 """
@@ -27,8 +34,10 @@ import json
 import os
 from pathlib import Path
 import secrets
+import signal
 import stat
 import sys
+import time
 
 RUNTIME_DIR = Path(__file__).resolve().parents[1] / '.claude' / 'skills' / 'delivery' / 'scripts'
 sys.path.insert(0, str(RUNTIME_DIR))
@@ -52,6 +61,9 @@ ALLOWED_TOOLS = frozenset({'Read', 'Edit'})
 ACTOR = 'edit-pilot'
 PREPARE_PASSES = 8
 SETTLE_MARGIN = 30.0
+POLL_SECONDS = 0.1
+EVIDENCE_NAME = 'edit-evidence'
+SIGNALS = (signal.SIGINT, signal.SIGHUP, signal.SIGTERM)
 STREAM_LIMIT = 16 << 20
 ENGINE_ERRORS = (LedgerError, EngineError, inputs.InputError, inbox.RequestError, fx.SpecError,
                  fx.ToolchainError, process.ProcessError, cli.CliError, OSError)
@@ -73,6 +85,29 @@ class Pilot(Exception):
     def __init__(self, outcome, code, detail=''):
         super().__init__(f'{code}: {detail}' if detail else code)
         self.outcome = outcome
+
+
+class Interrupts:
+    """Records SIGINT, SIGHUP and SIGTERM while a probe owns a session. A handler only
+    notes the signal, so a repeated one cannot unwind the teardown. A signal that was
+    already ignored stays ignored. The earlier handlers return on exit."""
+
+    def __init__(self):
+        self.seen, self._previous = [], {}
+
+    def _note(self, signum, _frame):
+        self.seen.append(signal.Signals(signum).name)
+
+    def __enter__(self):
+        for signum in SIGNALS:
+            if signal.getsignal(signum) is not signal.SIG_IGN:
+                self._previous[signum] = signal.signal(signum, self._note)
+        return self
+
+    def __exit__(self, *_exc):
+        for signum, handler in self._previous.items():
+            signal.signal(signum, signal.SIG_DFL if handler is None else handler)
+        return False
 
 
 def _report(outcome, message):
@@ -280,16 +315,29 @@ def cmd_prepare(args):
 
 # ---- probe --------------------------------------------------------------------------
 
-def _evidence_dir(text, state, roots):
-    """Create the new private evidence directory outside the state and every repository root."""
+def _evidence_path(text, state):
+    """The one evidence directory of a prepared state. It is the fixed sibling of the
+    state and must not exist, so a state that was probed once refuses every later probe."""
     path = cli._abs_arg(text, '--evidence')
-    parent = os.path.dirname(path)
-    if os.path.lexists(path) or not os.path.isdir(parent) or os.path.realpath(parent) != parent:
-        raise Pilot('FAIL', 'evidence_path', '--evidence must be a new directory under an existing '
-                    'symlink-free parent')
+    parent = os.path.dirname(state)
+    if path != os.path.join(parent, EVIDENCE_NAME) or os.path.realpath(parent) != parent:
+        raise Pilot('FAIL', 'evidence_path', f'--evidence must be {EVIDENCE_NAME} beside the state, '
+                    'under a symlink-free parent. Nothing ran')
+    if os.path.lexists(path):
+        raise Pilot('FAIL', 'evidence_path', '--evidence exists. A prepared state gets one probe and '
+                    'this one is used. Nothing ran')
+    return path
+
+
+def _claim_evidence(path, state, roots):
+    """Create the private evidence directory. This spends the single probe of the state."""
     if ledger_mod._overlaps(path, [state, *roots]):
         raise Pilot('FAIL', 'evidence_inside', '--evidence must be outside the state and the repository')
-    return private_dir(path, 'new')
+    try:
+        return private_dir(path, 'new')
+    except EngineError as err:
+        raise Pilot('FAIL', 'evidence_path', f'--evidence could not be created new ({err.code}). '
+                    'Nothing ran') from err
 
 
 def _ledger_mark(ledger, state):
@@ -380,135 +428,233 @@ def _restore(path, original, edited):
     return 'restored'
 
 
-def _launch(context, attempts_root, prompt):
-    """One native session through the provider lifecycle the controller uses. Returns
-    (attempt path, settlement, provider outcome or None)."""
+def _await_settled(owned, timeout, interrupts):
+    """Poll the owned session until it is finalizable. A recorded signal or the time limit
+    publishes STOP once through the owned lifecycle. Its bootstrap then ends its own
+    process group, and this waits a bounded drain for that. Nothing is signalled here.
+    Returns (last recovery, stop status or None)."""
+    limit = time.monotonic() + timeout + providers.DEFAULT_TERM_GRACE + providers.DEFAULT_LINGER \
+        + SETTLE_MARGIN
+    stop_status, drain_until = None, None
+    while True:
+        recovery = owned.poll()
+        if recovery.state in process.FINALIZABLE_STATES:
+            break
+        live = recovery.state in process.ACTIVE_STATES or (
+            recovery.state == 'unknown' and recovery.identity_status != 'not-owned')
+        now = time.monotonic()
+        if not live or (stop_status is not None and now >= drain_until):
+            break
+        if stop_status is None and (interrupts.seen or now >= limit):
+            stop_status, drain_until = owned.request_stop(), now + engine_mod.DRAIN
+        time.sleep(POLL_SECONDS)
+    return recovery, stop_status
+
+
+def _launch(context, attempts_root, prompt, interrupts, report):
+    """One native session through the provider lifecycle the controller uses. Facts go
+    into the report as they become known, so an error at any step keeps them. Returns
+    (attempt path, provider outcome or None)."""
     profile, timeout = context['profile'], context['timeout']
     invocation = providers.Invocation(profile['provider'], profile['executable'], context['worktree'],
                                       prompt, f'pilot-{secrets.token_hex(4)}', profile['config_dir'])
     attempt = providers.create_attempt(attempts_root, invocation, timeout_seconds=timeout)
+    report['attempt'] = str(attempt)
     pending = providers.spawn(attempt)
     try:
+        if interrupts.seen:
+            providers.request_stop(attempt)  # the release below then refuses and nothing launches
         owned = pending.release()
     except BaseException:
         pending.abort()
         raise
-    budget = timeout + providers.DEFAULT_TERM_GRACE + providers.DEFAULT_LINGER + SETTLE_MARGIN
+    report['launched'] = True
     try:
-        settled = providers.settle(owned, budget, engine_mod.DRAIN)
-    except KeyboardInterrupt:
-        settled = providers.settle(owned, 0.0, engine_mod.DRAIN)
-        settled = providers.Settlement(settled.state, 'interrupted', settled.identity_status, False,
-                                       settled.stop_status)
-    outcome = None
-    if settled.state in process.FINALIZABLE_STATES:
-        outcome = engine_mod.Engine._finalize_native(attempt, owned)
-    return attempt, settled, outcome
+        recovery, report['stop_status'] = _await_settled(owned, timeout, interrupts)
+    except BaseException:
+        report['stop_status'] = owned.request_stop()  # no drain follows and the hold says so
+        raise
+    report['lifecycle_state'] = recovery.state
+    if recovery.state not in process.FINALIZABLE_STATES:
+        return attempt, None
+    return attempt, engine_mod.Engine._finalize_native(attempt, owned)
 
 
-def _tool_calls(attempt, outcome):
-    """(calls, results) from the hashed native stdout: every tool_use block the assistant
-    sent and whether each tool_result came back as an error."""
+def _tool_evidence(attempt, outcome):
+    """(calls, results, problem) from the hashed native stdout. calls are the tool_use
+    blocks the assistant sent, results maps a call id to whether its tool_result was an
+    error. Reading stops at the first shape it cannot vouch for and names it as the
+    problem. A result counts only for a call id seen before it, once, with a boolean
+    is_error. An absent is_error means no error."""
     reference = (outcome.raw_logs or {}).get('stdout')
     data = _read_plain(providers.process_attempt(attempt) / process.STDOUT, STREAM_LIMIT)
-    if reference is None or data is None or hashlib.sha256(data).hexdigest() != reference['sha256']:
-        return None, None
+    if not isinstance(reference, dict) or data is None \
+            or hashlib.sha256(data).hexdigest() != reference.get('sha256'):
+        return [], {}, 'the stream does not match its recorded hash'
     calls, results = [], {}
-    for line in data.splitlines():
+    for number, line in enumerate(data.splitlines(), start=1):
+        if not line.strip():
+            continue
         try:
             event = json.loads(line)
         except ValueError:
+            return calls, results, f'line {number} is not JSON'
+        if not isinstance(event, dict):
+            return calls, results, f'line {number} is not an object'
+        kind = event.get('type')
+        if kind not in ('assistant', 'user'):
             continue
-        message = event.get('message') if isinstance(event, dict) else None
+        message = event.get('message')
         content = message.get('content') if isinstance(message, dict) else None
-        for block in content if isinstance(content, list) else []:
-            if not isinstance(block, dict):
-                continue
-            if event.get('type') == 'assistant' and block.get('type') == 'tool_use':
-                calls.append({'id': block.get('id'), 'name': block.get('name'),
-                              'input': block.get('input') if isinstance(block.get('input'), dict) else {}})
-            elif event.get('type') == 'user' and block.get('type') == 'tool_result':
-                results[block.get('tool_use_id')] = block.get('is_error') is True
-    return calls, results
+        if isinstance(content, str):
+            continue
+        if not isinstance(content, list) or not all(isinstance(block, dict) for block in content):
+            return calls, results, f'line {number} has no content blocks'
+        for block in content:
+            if kind == 'assistant' and block.get('type') == 'tool_use':
+                ident, name, given = block.get('id'), block.get('name'), block.get('input')
+                if type(ident) is not str or not ident or type(name) is not str \
+                        or not isinstance(given, dict) or any(call['id'] == ident for call in calls):
+                    return calls, results, f'line {number} holds an invalid tool_use'
+                calls.append({'id': ident, 'name': name, 'input': given})
+            elif kind == 'user' and block.get('type') == 'tool_result':
+                ident, error = block.get('tool_use_id'), block.get('is_error', False)
+                if type(ident) is not str or ident in results or type(error) is not bool \
+                        or all(call['id'] != ident for call in calls):
+                    return calls, results, f'line {number} holds an invalid tool_result'
+                results[ident] = error
+    return calls, results, None
 
 
-def _edit_proven(calls, results, worktree):
-    target = os.path.join(worktree, TARGET)
+def _edit_proven(calls, results, worktree, marker):
+    """True for exactly one Edit call that names this calc.py, carries the marker in its
+    new text and has its own result without an error."""
     edits = [call for call in calls if call['name'] == 'Edit']
-    if len(edits) != 1 or type(edits[0]['input'].get('file_path')) is not str:
+    if len(edits) != 1:
         return False
-    named = os.path.realpath(os.path.join(worktree, edits[0]['input']['file_path']))
-    return named == target and results.get(edits[0]['id']) is False
+    given = edits[0]['input']
+    if type(given.get('file_path')) is not str or type(given.get('new_string')) is not str:
+        return False
+    named = os.path.realpath(os.path.join(worktree, given['file_path']))
+    return (named == os.path.join(worktree, TARGET) and marker in given['new_string']
+            and results.get(edits[0]['id']) is False)
 
 
 def _verdict(report):
-    """(outcome, code) from the collected facts. Order matters: an unsettled process or a
-    drifted tree decides before anything the stream says."""
-    if not report['settled']:
+    """(outcome, code) from the collected facts. Order matters. A process that is not
+    shown to have ended, an interruption and a failed step decide before anything the
+    tree or the stream says, and none of them can pass."""
+    if report['launched'] and not report['settled']:
         return 'INCOMPLETE', 'process_unsettled'
+    if report['signals']:
+        return 'INCOMPLETE', 'interrupted'
+    if not report['launched']:
+        return 'INCOMPLETE', 'not_launched'
+    if report['errors']:
+        return 'INCOMPLETE', 'step_failed'
     if report['file'] == 'unrecognized' or report['restore'] in ('unsafe', 'unrecognized') \
             or report['other_changes'] or not report['tree_restored']:
         return 'FAIL', 'drift'
     if report['category'] == 'permission_denied':
-        return 'FAIL', 'edit_denied'
+        return 'INCOMPLETE', 'edit_denied'
     if report['forbidden_tools']:
         return 'FAIL', 'tool_outside_probe'
     if report['category'] != 'success' or not report['execution_admitted']:
         return 'INCOMPLETE', f"terminal_{report['category']}"
     if report['file'] == 'original':
         return 'FAIL', 'no_edit'
-    if not report['edit_proven']:
+    if report['tool_evidence'] != 'ok' or not report['edit_proven']:
         return 'INCOMPLETE', 'edit_evidence_gap'
     if not report['ledger_unchanged']:
         return 'INCOMPLETE', 'ledger_changed'
     return 'PASS', 'edit_confirmed'
 
 
-def _run_probe(ledger, state, context, evidence):
-    worktree, profile = context['worktree'], context['profile']
+def _inspect_and_restore(report, context, repository, edited):
+    """Read the settled file, cut the exact marker off again and verify the tree. The
+    restore needs no Git, so a Git call that a terminal signal ends cannot skip it."""
+    worktree = context['worktree']
     target = os.path.join(worktree, TARGET)
+    report['file'] = {CALC: 'original', edited: 'edited'}.get(_read_plain(target), 'unrecognized')
+    if report['file'] == 'edited':
+        report['restore'] = _restore(target, CALC, edited)
+    after = _tree_facts(worktree)
+    known = [f' M {TARGET}'] if report['file'] == 'unrecognized' else []
+    report['other_changes'] = [item for item in after['status'] if item not in known] + [
+        key for key in ('head', 'branch', 'index') if after[key] != context['facts'][key]]
+    report['tree_restored'] = (_read_plain(target) == CALC and after == context['facts']
+                               and _tree_facts(repository) == context['repository'])
+
+
+def _read_tools(report, attempt, outcome, marker):
+    calls, results, problem = _tool_evidence(attempt, outcome)
+    report['tools'] = [call['name'] for call in calls]
+    report['forbidden_tools'] = sorted(set(report['tools']) - ALLOWED_TOOLS)
+    report['tool_evidence'] = 'ok' if problem is None else problem
+    report['edit_proven'] = problem is None and _edit_proven(calls, results, report['worktree'], marker)
+
+
+def _step(report, name, action, *args):
+    """Run one step of the probe. A failure is kept in the report and can never pass."""
+    try:
+        return action(*args)
+    except Exception as err:  # every step failure must reach the report with its name
+        detail = getattr(err, 'code', None) or str(err) or 'no detail'
+        report['errors'].append(f'{name}: {type(err).__name__}: {detail}'[:400])
+        return None
+
+
+def _run_probe(ledger, state, context, evidence, interrupts):
+    """The single probe. It always returns a report with an outcome. The marker is cut
+    off before the stream is read, and only after the session is shown to have ended."""
+    worktree, profile = context['worktree'], context['profile']
     marker = MARKER_PREFIX + secrets.token_hex(8)
     edited = CALC + marker.encode() + b'\n'
-    mark = _ledger_mark(ledger, state)
-    started = ledger_mod._now()
-    attempt, settled, outcome = _launch(context, private_dir(os.path.join(evidence, 'attempts'), 'new'),
-                                        PROMPT.format(target=target, marker=marker))
-    gap = engine_mod._lifecycle_gap('native', str(attempt))
-    report = {'version': 1, 'started_at': started, 'state': state, 'plan_id': context['plan'],
+    report = {'version': 2, 'started_at': ledger_mod._now(), 'state': state, 'plan_id': context['plan'],
               'task_id': TASK_ID, 'role': 'implement', 'worktree': worktree, 'head': context['facts']['head'],
               'branch': context['facts']['branch'], 'profile': profile, 'marker': marker,
-              'attempt': str(attempt), 'argv': list(providers.build_launch(providers.Invocation(
-                  profile['provider'], profile['executable'], worktree, 'x', 'argv', profile['config_dir'])).argv),
-              'lifecycle_state': settled.state, 'lifecycle_gap': gap,
-              'settled': bool(settled.settled and outcome is not None and gap is None),
-              'category': None, 'execution_admitted': False, 'reasons': [], 'session_id': None,
-              'observed_model': None, 'tools': [], 'forbidden_tools': [], 'edit_proven': False,
-              'file': 'unread', 'restore': 'not-attempted', 'other_changes': [], 'tree_restored': False,
+              'attempt': None, 'argv': None, 'launched': False, 'stop_status': None,
+              'lifecycle_state': None, 'lifecycle_gap': None, 'settled': False, 'signals': [],
+              'errors': [], 'category': None, 'execution_admitted': False, 'reasons': [],
+              'session_id': None, 'observed_model': None, 'tools': [], 'forbidden_tools': [],
+              'tool_evidence': 'not-read', 'edit_proven': False, 'file': 'unread',
+              'restore': 'not-attempted', 'other_changes': [], 'tree_restored': False,
               'ledger_unchanged': False}
+    mark = _step(report, 'ledger', _ledger_mark, ledger, state)
+    report['argv'] = _step(report, 'argv', lambda: list(providers.build_launch(providers.Invocation(
+        profile['provider'], profile['executable'], worktree, 'x', 'argv', profile['config_dir'])).argv))
+    attempt, outcome = None, None
+    if not report['errors']:
+        attempt, outcome = _step(report, 'launch', lambda: _launch(
+            context, private_dir(os.path.join(evidence, 'attempts'), 'new'),
+            PROMPT.format(target=os.path.join(worktree, TARGET), marker=marker), interrupts,
+            report)) or (None, None)
     if outcome is not None:
+        report['lifecycle_gap'] = engine_mod._lifecycle_gap('native', str(attempt))
+        report['settled'] = report['lifecycle_gap'] is None
         report.update(category=outcome.category, execution_admitted=outcome.execution_admitted,
                       reasons=list(outcome.reasons), session_id=outcome.session_id,
                       observed_model=outcome.observed_model)
-        calls, results = _tool_calls(attempt, outcome)
-        if calls is not None:
-            report['tools'] = [call['name'] for call in calls]
-            report['forbidden_tools'] = sorted({str(call['name']) for call in calls} - ALLOWED_TOOLS)
-            report['edit_proven'] = _edit_proven(calls, results, worktree)
     if report['settled']:
-        content = _read_plain(target)
-        report['file'] = {CALC: 'original', edited: 'edited'}.get(content, 'unrecognized')
-        after = _tree_facts(worktree)
-        expected = [f' M {TARGET}'] if report['file'] != 'original' else []
-        report['other_changes'] = [item for item in after['status'] if item not in expected] + [
-            key for key in ('head', 'branch', 'index') if after[key] != context['facts'][key]]
-        if report['file'] == 'edited':
-            report['restore'] = _restore(target, CALC, edited)
-        report['tree_restored'] = (_read_plain(target) == CALC and _tree_facts(worktree) == context['facts']
-                                   and _tree_facts(ledger.policy['repository']) == context['repository'])
-    report['ledger_unchanged'] = _ledger_mark(ledger, state) == mark
+        _step(report, 'restore', _inspect_and_restore, report, context, ledger.policy['repository'], edited)
+        _step(report, 'tools', _read_tools, report, attempt, outcome, marker)
+    report['ledger_unchanged'] = mark is not None and _step(report, 'ledger', _ledger_mark, ledger, state) == mark
+    report['signals'] = list(interrupts.seen)
     report['outcome'], report['code'] = _verdict(report)
     report['ended_at'] = ledger_mod._now()
     return report
+
+
+HOLDS = {
+    'process_unsettled': 'A session process was not shown to have ended and may still run. Nothing was '
+                         'restored. Look at the worktree and the report first. ',
+    'interrupted': 'A signal stopped the probe. A started session was asked to stop and was shown to '
+                   'have ended before the lock was released. ',
+    'not_launched': 'No session was shown to start. The report names the step that failed. ',
+    'step_failed': 'A step after the launch failed and the report names it. ',
+    'edit_denied': 'The session was refused the edit. Decide the native permission yourself, because '
+                   'this tool never changes it. ',
+}
 
 
 def cmd_probe(args):
@@ -516,32 +662,46 @@ def cmd_probe(args):
     if not args.confirm_edit:
         raise Pilot('INCOMPLETE', 'not_confirmed', 'probe starts a real session that edits a file; '
                     'pass --confirm-edit to run it. Nothing ran')
+    evidence = _evidence_path(args.evidence, state)
     ledger = cli._open(state, readonly=True)
     lock = None
-    try:
-        lock = ledger_mod._acquire(ledger.common_dir)
-        context = _probe_context(ledger, state)
-        roots = ledger_mod._repository_roots(ledger.policy['repository'], ledger.common_dir)
-        evidence = _evidence_dir(args.evidence, state, roots)
-        report = _run_probe(ledger, state, context, evidence)
-        path = os.path.join(evidence, 'report.json')
-        write_new(path, (json.dumps(report, indent=2, sort_keys=True) + '\n').encode())
-    finally:
-        if lock is not None:
-            ledger_mod._release(lock)
-        ledger.close()
+    with Interrupts() as interrupts:  # the earlier handlers return only after the lock is released
+        try:
+            lock = ledger_mod._acquire(ledger.common_dir)
+            context = _probe_context(ledger, state)
+            roots = ledger_mod._repository_roots(ledger.policy['repository'], ledger.common_dir)
+            if interrupts.seen:
+                raise Pilot('INCOMPLETE', 'interrupted', f'{interrupts.seen[0]} arrived before the launch. '
+                            'Nothing ran and the probe of this state is unused')
+            _claim_evidence(evidence, state, roots)
+            report = _run_probe(ledger, state, context, evidence, interrupts)
+            path = os.path.join(evidence, 'report.json')
+            try:
+                write_new(path, (json.dumps(report, indent=2, sort_keys=True) + '\n').encode())
+            except OSError as err:
+                raise Pilot('INCOMPLETE', 'report_unwritten', f"the probe ended as {report['outcome']} "
+                            f"{report['code']} and its report could not be written "
+                            f'({type(err).__name__}). Hold and do not continue with this state') from err
+        finally:
+            if lock is not None:
+                ledger_mod._release(lock)
+            ledger.close()
     profile = report['profile']
     print(f"worktree: {report['worktree']}\nhead: {report['head']}\n"
           f"profile: {profile['id']} ({profile['provider']}, implement)\n"
           f"terminal: {report['category']} (lifecycle {report['lifecycle_state']})\n"
-          f"tools: {', '.join(map(str, report['tools'])) or 'none seen'}\n"
+          f"signals: {', '.join(report['signals']) or 'none'}\n"
+          f"tools: {', '.join(report['tools']) or 'none seen'}\n"
           f"file: {report['file']}; restore: {report['restore']}; tree restored: {report['tree_restored']}\n"
           f"report: {path}")
+    for error in report['errors']:
+        print(f'failed step: {error}')
     if report['outcome'] == 'PASS':
         return _report('PASS', 'a successful Edit appended the marker and the original bytes were '
                        'restored and verified. The state is still stopped; continuing is your decision')
-    return _report(report['outcome'], f"{report['code']}; hold. Do not continue with this state. "
-                   'Nothing was retried and the state is still stopped')
+    return _report(report['outcome'], f"{report['code']}; hold. {HOLDS.get(report['code'], '')}"
+                   'Do not continue with this state. Nothing was retried, the state is still stopped '
+                   'and its single probe is used')
 
 
 def build_parser():
@@ -552,7 +712,8 @@ def build_parser():
     prepare.add_argument('--state', required=True, help='absolute state directory')
     probe = sub.add_parser('probe', help='start one native session that appends a marker to calc.py')
     probe.add_argument('--state', required=True, help='absolute state directory')
-    probe.add_argument('--evidence', required=True, help='new absolute directory for private logs')
+    probe.add_argument('--evidence', required=True,
+                       help='the new directory edit-evidence beside the state, for private logs')
     probe.add_argument('--confirm-edit', action='store_true',
                        help='required: you attend this run and accept one edit of the toy calc.py')
     return parser
