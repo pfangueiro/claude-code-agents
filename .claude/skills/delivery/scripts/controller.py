@@ -22,6 +22,7 @@ import signal
 import sqlite3
 import sys
 import threading
+import time
 
 RUNTIME_DIR = Path(__file__).resolve().parent
 if str(RUNTIME_DIR) not in sys.path:
@@ -849,6 +850,35 @@ def cmd_submit(args):
     return _report_queued(queued, f'plan_digest: {plan_digest}', control)
 
 
+REFRESHABLE_STATES = ('cooldown', 'rate_limited', 'auth_hold', 'permission_hold')
+CLOCK_MARGIN_SECONDS = 0.01  # the wall clock may trail the monotonic wait very slightly
+
+
+def _refresh_time(state, profile_id):
+    """Observed whole second for a refresh of ``profile_id``.
+
+    Requests carry whole seconds and outcomes carry milliseconds. A refresh in the second
+    that ended the current restriction would therefore look older than it, so this waits
+    once, for at most that second, and then reads the clock again. It never returns a time
+    the clock has not reached, and it does not follow outcomes recorded during the wait."""
+    ledger = _open(state, readonly=True)
+    try:
+        current = _latest_observations(ledger.status()).get(profile_id)
+    finally:
+        ledger.close()
+    now = time.time()
+    if current is None or current['availability'] not in REFRESHABLE_STATES:
+        return int(now)
+    required = math.floor(current['ended_at']) + 1
+    if 0 < required - now <= 1:
+        time.sleep(required - now + CLOCK_MARGIN_SECONDS)  # sleep is measured monotonically
+        now = time.time()
+    if not required <= now <= inbox.MAX_EPOCH:
+        raise CliError('INCOMPLETE', 'refresh_clock', 'the system clock is not past the end of the '
+                       'recorded restriction; nothing was queued. Check the clock and retry')
+    return int(now)
+
+
 def cmd_refresh_profile(args):
     state = _abs_arg(args.state, '--state')
     actor = _actor(args.actor)
@@ -858,8 +888,9 @@ def cmd_refresh_profile(args):
     if profile is None:
         raise CliError('FAIL', 'unknown_profile', 'no such profile in the current policy; '
                        'nothing was queued')
+    requested_at = _refresh_time(state, profile['id'])
     queued = inbox.enqueue(state, inbox.refresh_request(profile['id'], profile['provider'],
-                                                        actor, context))
+                                                        actor, context, requested_at))
     _say(REFRESH_NOTE)
     return _report_queued(queued, f"profile: {profile['id']} ({profile['provider']})", control)
 

@@ -228,6 +228,14 @@ from `HEAD`, setup, submit and run refuse (`dirty_instructions`). Commit the fil
 - An auth or permission failure holds that profile until you queue an explicit refresh:
   `refresh-profile --state <dir> --profile <id> --actor <name>`. A refresh does not log in
   or verify anything. It lets the next real task probe again.
+- A refresh request carries whole seconds and replaces only a restriction that ended
+  earlier. When the profile's recorded cooldown, quota limit or hold ended in the current
+  second, the command waits once for the next second, about one second at most. If the clock
+  is still not past that end, it exits INCOMPLETE and queues nothing. An outcome that ended
+  after the refresh still wins. The command cannot see an outcome the controller has not
+  recorded yet. If that outcome ended in the same second or later, the refresh is ignored as
+  stale, so check `status` after the next run and queue another refresh if the restriction
+  is still shown.
 - An optional Codex review profile uses your existing Codex authentication. It is not
   another Claude account. Adding or removing a profile later is a policy change (section 6).
 

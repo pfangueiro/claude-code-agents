@@ -125,9 +125,17 @@ class NoNativeRetries(harness.ControllerHarness):
         self.assert_blocked(first, 'implement')
         self.assertEqual(self.attempts('implement')[0]['attribution'], 'availability')
         # The refresh ends the profile cooldown, so only the switch can block what follows.
+        [cooldown] = self.status()['status']['observations']
+        self.assertEqual(cooldown['data']['availability'], 'cooldown')
         self.expect_cli(0, 'refresh-profile', '--profile', 'solo', '--actor', 'fixture-owner')
+        [requested_at] = [row['summary']['requested_at'] for row in self.status()['requests']
+                          if row['action'] == 'refresh_profile']
+        self.assertGreater(requested_at, cooldown['data']['ended_at'])
         self.assert_blocked(self.run_switch(), 'implement')
         self.assertEqual(self.sessions('implement'), [], 'the restart started a session')
+        [current] = self.status()['status']['observations']
+        self.assertEqual((current['data']['source'], current['data']['ended_at']),
+                         ('operator_refresh', requested_at), 'the refresh did not end the cooldown')
         # Control. max_attempts 1 alone lets the excused attempt be repeated.
         legacy = self.run_once()
         self.assertEqual(legacy.returncode, 0, legacy.stderr[-3000:])
@@ -307,6 +315,131 @@ class NoNativeRetries(harness.ControllerHarness):
         parse = cli.build_parser().parse_args
         self.assertIs(parse(['run', '--state', '/s', '--once']).no_native_retries, False)
         self.assertIs(parse(['run', '--state', '/s', '--once', SWITCH]).no_native_retries, True)
+
+
+# Runs the real refresh-profile command with a scripted clock in the CLI module only. The
+# ledger, the request inbox and its consumer keep the real clock. A read beyond the scripted
+# ones fails the command, so repeated waiting cannot pass.
+CLOCK_SCRIPT = r'''
+import json, sys
+from types import SimpleNamespace
+runtime, state, case = sys.argv[1], sys.argv[2], json.loads(sys.argv[3])
+sys.path.insert(0, runtime)
+import controller
+import controller_ledger as ledger_mod
+import controller_requests as inbox
+import controller_routing as routing
+
+profile = case['profile']
+probe = ledger_mod.Ledger.open(state, readonly=True)
+common, policy = probe.common_dir, probe.policy
+probe.close()
+identity, _ = controller._identity(policy)
+
+
+def leased(action):
+    with ledger_mod.ControllerLock(common, state, identity=identity) as ledger:
+        return action(ledger)
+
+
+def outcome(name):
+    if name in case:
+        category, ended = case[name]
+        leased(lambda ledger: ledger.observe(profile, routing.observation_from_outcome(
+            'claude', category, None, ended, ended)))
+
+
+def sleep(seconds):
+    waits.append(seconds)
+    outcome('during')
+
+
+def consume(ledger):
+    inbox.consume_pending(ledger, identity, on_refresh=lambda request: ledger.observe(
+        request.profile_id, routing.observation_from_operator_refresh(request.provider, request.requested_at)))
+    return [[row['data']['source'], row['data']['ended_at'], row['reason']]
+            for row in ledger.observation_history(profile)]
+
+
+waits, clock = [], iter(case['clock'])
+outcome('before')
+controller.time = SimpleNamespace(time=lambda: next(clock), sleep=sleep)
+code = controller.main(['refresh-profile', '--state', state, '--profile', profile, '--actor', 'owner'])
+queued = [row['summary']['requested_at'] for row in inbox.list_requests(state)
+          if row['summary']['profile_id'] == profile]
+outcome('after')
+print(json.dumps({'code': code, 'waits': waits, 'queued': queued, 'history': leased(consume)}))
+'''
+
+
+class RefreshClock(harness.ControllerHarness):
+    """refresh-profile requests a whole second that is later than the recorded restriction."""
+
+    def refresh_cases(self, cases):
+        """Run every (name, case) on its own profile and yield the case, its parsed result and
+        its error text, which starts with the case name."""
+        for index, (_name, case) in enumerate(cases):
+            case['profile'] = f'p{index}'
+            self.profile(case['profile'], 'claude', {})
+        self.setup_controller({})
+        for name, case in cases:
+            done = subprocess.run([sys.executable, '-I', '-B', '-c', CLOCK_SCRIPT, str(self.runtime),
+                                   str(self.state), json.dumps(case)], env=self.env, cwd=self.root,
+                                  capture_output=True, text=True, timeout=120, check=False)
+            detail = f'{name}: {done.stderr[-3000:]}'
+            self.assertEqual(done.returncode, 0, detail)
+            yield case, json.loads(done.stdout.splitlines()[-1]), detail
+
+    def test_refresh_in_the_ending_second_waits_once_and_is_admitted(self):
+        cases = [(category, {'before': (category, 100.68), 'clock': [100.70, 101.02], 'gap': 0.30})
+                 for category in ('unavailable', 'rate_limited', 'auth_required', 'permission_denied')]
+        cases.append(('integral end', {'before': ('unavailable', 100.0), 'clock': [100.0, 101.02], 'gap': 1.0}))
+        cases.append(('late wake', {'before': ('unavailable', 100.68), 'clock': [100.70, 103.5], 'gap': 0.30}))
+        for case, result, stderr in self.refresh_cases(cases):
+            observed = int(case['clock'][-1])
+            self.assertEqual((result['code'], result['queued']), (0, [observed]), stderr)
+            self.assertEqual(len(result['waits']), 1)
+            self.assertAlmostEqual(result['waits'][0], case['gap'], delta=0.05)
+            self.assertGreaterEqual(result['waits'][0], case['gap'] - 1e-6)
+            self.assertEqual(result['history'][-1], ['operator_refresh', observed, 'admitted'])
+
+    def test_refresh_does_not_wait_without_need(self):
+        cases = [('next second reached', {'before': ('unavailable', 100.68), 'clock': [101.0]}),
+                 ('long after', {'before': ('permission_denied', 100.68), 'clock': [250.9]}),
+                 ('usable profile', {'before': ('success', 100.68), 'clock': [100.70]}),
+                 ('unknown availability', {'before': ('failed', 100.68), 'clock': [100.70]}),
+                 ('never observed', {'clock': [100.70]})]
+        for case, result, stderr in self.refresh_cases(cases):
+            self.assertEqual((result['code'], result['waits'], result['queued']),
+                             (0, [], [int(case['clock'][0])]), stderr)
+
+    def test_unusable_clock_queues_nothing(self):
+        before = ('unavailable', 100.68)
+        cases = [('stalled', {'before': before, 'clock': [100.70, 100.70], 'waits': 1}),
+                 ('set back during the wait', {'before': before, 'clock': [100.70, 40.0], 'waits': 1}),
+                 ('invalid after the wait', {'before': before, 'clock': [100.70, float('inf')], 'waits': 1}),
+                 ('set back before the command', {'before': before, 'clock': [99.9], 'waits': 0}),
+                 ('far-future end', {'before': ('unavailable', 5000.5), 'clock': [100.70], 'waits': 0}),
+                 ('invalid', {'before': before, 'clock': [float('nan')], 'waits': 0})]
+        for case, result, stderr in self.refresh_cases(cases):
+            self.assertEqual((result['code'], result['queued'], len(result['waits'])),
+                             (2, [], case['waits']), stderr)
+            self.assertIn('INCOMPLETE: refresh_clock', stderr)
+            self.assertIn('nothing was queued', stderr)
+            self.assertEqual([row[0] for row in result['history']], ['outcome'])
+
+    def test_later_or_unseen_outcomes_still_win(self):
+        cases = [('recorded during the wait', {'before': ('unavailable', 100.68), 'clock': [100.70, 101.02],
+                                               'during': ('unavailable', 101.4), 'waits': 1}),
+                 ('recorded after the request', {'before': ('unavailable', 100.68), 'clock': [101.2],
+                                                 'after': ('permission_denied', 101.4), 'waits': 0}),
+                 ('ended in the same second and not yet recorded', {
+                     'clock': [100.70], 'after': ('unavailable', 100.68), 'waits': 0})]
+        for case, result, stderr in self.refresh_cases(cases):
+            observed = int(case['clock'][-1])
+            self.assertEqual((result['code'], result['queued'], len(result['waits'])),
+                             (0, [observed], case['waits']), stderr)
+            self.assertEqual(result['history'][-1], ['operator_refresh', observed, 'stale'])
 
 
 if __name__ == '__main__':

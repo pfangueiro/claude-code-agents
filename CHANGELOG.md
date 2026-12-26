@@ -692,6 +692,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Controller `refresh-profile` directly after a failure. Requests carry whole seconds, so a
+  refresh in the second that ended a cooldown, quota limit or hold was recorded as older and
+  ignored without a message. The command now waits once for the next second, about one second
+  at most. If the clock is still not past that end, it exits INCOMPLETE and queues nothing.
+  Later outcomes still win, and the ledger, request format and routing are unchanged. The
+  controller runtime digest changes, so an existing controller holds until an explicit
+  `reconcile`. Tests are in `tests/codex/test_no_native_retries.py`.
+
 - Controller verdict when the attempt budget is spent but no failure stands. With
   `max_attempts` 1, a successful implementation whose review was missing ended FAIL. It now
   ends INCOMPLETE, with and without `--no-native-retries`. A spent budget also no longer
