@@ -23,7 +23,8 @@ state, and it must not exist yet. A refusal before the launch leaves it absent.
 
 SIGINT, SIGHUP and SIGTERM during the probe are recorded and never unwind it. The session
 is asked to stop through its own lifecycle and is drained before the lock is released. The
-result is then INCOMPLETE. SIGKILL or a lost machine cannot be handled (see the guide).
+result is then INCOMPLETE, or FAIL when the settled tree shows drift. SIGQUIT, SIGKILL and a
+lost machine are not handled, and prepare handles no SIGTERM or SIGHUP (see the guide).
 
 Exit 0 PASS, 1 FAIL (a confirmed failure, which includes a proven refusal of the Edit), 2
 INCOMPLETE (nothing proven, which includes any other refused permission). The tool adds
@@ -567,21 +568,28 @@ def _edit_refused(calls, results, denials, worktree):
         (call['id'], 'Edit') in denials and _names_target(call, worktree) for call in edits)
 
 
+def _drifted(report):
+    """True when a finished check of the settled tree found drift. The defaults of a report
+    ('unread', 'not-attempted', no changes, None) mean the check did not run and prove nothing."""
+    return (report['file'] == 'unrecognized' or report['restore'] in ('unsafe', 'unrecognized')
+            or bool(report['other_changes']) or report['tree_restored'] is False)
+
+
 def _verdict(report):
     """(outcome, code) from the collected facts. Order matters. A process that is not
-    shown to have ended, an interruption and a failed step decide before anything the
-    tree or the stream says, and none of them can pass."""
+    shown to have ended decides first. Drift found after that stays a failure, whatever
+    signal or failed step came with it. An interruption and a failed step decide before
+    anything else the tree or the stream says, and neither can pass."""
     if report['launched'] and not report['settled']:
         return 'INCOMPLETE', 'process_unsettled'
+    if report['launched'] and _drifted(report):
+        return 'FAIL', 'drift'
     if report['signals']:
         return 'INCOMPLETE', 'interrupted'
     if not report['launched']:
         return 'INCOMPLETE', 'not_launched'
-    if report['errors']:
+    if report['errors'] or report['tree_restored'] is None:
         return 'INCOMPLETE', 'step_failed'
-    if report['file'] == 'unrecognized' or report['restore'] in ('unsafe', 'unrecognized') \
-            or report['other_changes'] or not report['tree_restored']:
-        return 'FAIL', 'drift'
     if report['category'] == 'permission_denied':
         # Any further reason, such as a missing terminal, means the session did not end cleanly.
         if report['edit_refused'] and report['file'] == 'original' \
@@ -642,7 +650,7 @@ def _run_probe(ledger, state, context, evidence, interrupts):
     worktree, profile = context['worktree'], context['profile']
     marker = MARKER_PREFIX + secrets.token_hex(8)
     edited = CALC + marker.encode() + b'\n'
-    report = {'version': 3, 'started_at': ledger_mod._now(), 'state': state, 'plan_id': context['plan'],
+    report = {'version': 4, 'started_at': ledger_mod._now(), 'state': state, 'plan_id': context['plan'],
               'task_id': TASK_ID, 'role': 'implement', 'worktree': worktree, 'head': context['facts']['head'],
               'branch': context['facts']['branch'], 'profile': profile, 'marker': marker,
               'attempt': None, 'argv': None, 'launched': False, 'stop_status': None,
@@ -650,7 +658,7 @@ def _run_probe(ledger, state, context, evidence, interrupts):
               'errors': [], 'category': None, 'execution_admitted': False, 'reasons': [],
               'session_id': None, 'observed_model': None, 'tools': [], 'forbidden_tools': [],
               'tool_evidence': 'not-read', 'edit_proven': False, 'edit_refused': False, 'file': 'unread',
-              'restore': 'not-attempted', 'other_changes': [], 'tree_restored': False,
+              'restore': 'not-attempted', 'other_changes': [], 'tree_restored': None,
               'ledger_unchanged': False}
     mark = _step(report, 'ledger', _ledger_mark, ledger, state)
     report['argv'] = _step(report, 'argv', lambda: list(providers.build_launch(providers.Invocation(
@@ -680,10 +688,14 @@ def _run_probe(ledger, state, context, evidence, interrupts):
 HOLDS = {
     'process_unsettled': 'A session process was not shown to have ended and may still run. Nothing was '
                          'restored. Look at the worktree and the report first. ',
-    'interrupted': 'A signal stopped the probe. A started session was asked to stop and was shown to '
-                   'have ended before the lock was released. ',
+    'drift': 'The worktree or the repository differs from its state before the probe. The probe removes '
+             'only its own marker, so any other change is still there. Look at the worktree and the '
+             'report, and keep both. ',
+    'interrupted': 'A signal reached the probe. A started session was shown to have ended before the '
+                   'lock was released. Look at the worktree and the report. ',
     'not_launched': 'No session was shown to start. The report names the step that failed. ',
-    'step_failed': 'A step after the launch failed and the report names it. ',
+    'step_failed': 'A step after the launch failed and the report names it. Look at the worktree and '
+                   'the report. ',
     'edit_denied': 'Claude refused the Edit of calc.py and the log proves it. Only this probe failed. '
                    'The dependent delivery is INCOMPLETE because no implementation ran. Decide the '
                    'native permission yourself, because this tool never changes it. ',
@@ -715,7 +727,8 @@ def cmd_probe(args):
             try:
                 write_new(path, (json.dumps(report, indent=2, sort_keys=True) + '\n').encode())
             except OSError as err:
-                raise Pilot('INCOMPLETE', 'report_unwritten', f"the probe ended as {report['outcome']} "
+                outcome = 'FAIL' if report['code'] == 'drift' else 'INCOMPLETE'
+                raise Pilot(outcome, 'report_unwritten', f"the probe ended as {report['outcome']} "
                             f"{report['code']} and its report could not be written "
                             f'({type(err).__name__}). Hold and do not continue with this state') from err
         finally:

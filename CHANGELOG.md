@@ -9,20 +9,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `run --once --no-native-retries` for the optional controller. It starts at most one
-  implementation and one review session per task, counting every attempt in the ledger across
-  runs and contexts. A blocked retry is FAIL after a recorded failure of the work and
+- `run --once --no-native-retries` for the optional controller (`24361bd`). It starts at most
+  one implementation and one review session per task, counting every attempt in the ledger
+  across runs and contexts. A blocked retry is FAIL after a recorded failure of the work and
   INCOMPLETE otherwise. Checks and reviews stay required. The switch must be supplied on each
   command, is never passed to a native CLI and changes nothing when absent. The controller
   runtime digest changes, so an existing controller holds until an explicit `reconcile`.
   [docs/PERSISTENT-DELIVERY.md](docs/PERSISTENT-DELIVERY.md) lists the limits, and the tests
   are in `tests/codex/test_no_native_retries.py`.
 
-- Edit pilot for the optional controller (`b4efdb8`). `scripts/edit-pilot.py` works on one
-  task in a disposable repository. `prepare` admits the queued plan, starts no session and
-  leaves a saved STOP. `probe --confirm-edit` starts one real Claude session with the
-  controller's launch command, asks for one marker line and restores the file. Exit codes
-  are 0 PASS, 1 FAIL and 2 INCOMPLETE. A pass covers that profile, role and location only.
+- Edit pilot for the optional controller (`b4efdb8`, `2879f3c`, `44759ea`).
+  `scripts/edit-pilot.py` works on one task in a disposable repository. `prepare` admits the
+  queued plan, starts no session and leaves a saved STOP when it ends by itself.
+  `probe --confirm-edit` starts one real Claude session with the controller's launch command,
+  asks for one marker line and removes it again. Each prepared state has one probe. Exit
+  codes are 0 PASS, 1 FAIL and 2 INCOMPLETE. A refused Edit is FAIL only when the log proves
+  it. SIGINT, SIGHUP and SIGTERM stop and drain the session and give INCOMPLETE. Drift found
+  after the session ended is FAIL, also after a signal, another failed step or an unwritten
+  report, and an unfinished check is never counted as drift. The guide covers an abruptly
+  ended `prepare`, a probe spent before its session starts and a worktree that cleanup
+  refuses to remove. A pass covers that profile, role and location only.
   Tests use synthetic executables, and no live result is recorded. The guide is
   [docs/EDIT-PILOT.md](docs/EDIT-PILOT.md) and the tests are in
   `tests/codex/test_edit_pilot.py`.

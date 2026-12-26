@@ -29,7 +29,7 @@ also starts real Codex review sessions with your account and quota, and explains
 | --- | --- | --- |
 | PASS | 0 | The step did what it is for |
 | FAIL | 1 | A confirmed failure, such as a proven refusal of the Edit, a changed file nobody asked for or a fixture outside the contract |
-| INCOMPLETE | 2 | Nothing was proven, for example a refusal the log does not tie to the Edit, a timeout, a signal, a held lock or a missing opt-in |
+| INCOMPLETE | 2 | Nothing was proven, for example a refusal the log does not tie to the Edit, a timeout, a signal without confirmed drift, a held lock or a missing opt-in |
 
 The helper adds no permission flag, changes no settings file and reads no credentials. It
 works only on the fixture described here and is no check for a real repository.
@@ -195,9 +195,21 @@ nothing when any of these is true.
 
 On PASS it prints the plan, the task, the task worktree, its branch and HEAD, and the
 profile with its executable and config directory. The state is now stopped, with one
-pending task and no attempt. If `prepare` ends after it admitted the plan and without a
-PASS, the state is stopped as well. Treat that state as used and start again from step 1
-in a new directory.
+pending task and no attempt.
+
+An ordinary refusal or error after the plan was admitted also leaves the state stopped.
+`prepare` has no handler for SIGTERM or SIGHUP, so `kill` or a closed terminal can end it at
+once. SIGQUIT, SIGKILL, a crash or a power loss can do the same. The plan may then be admitted
+while the control still says `running`. If `prepare` ended without a PASS and without one of
+the refusals listed above, save the STOP yourself and read the status.
+
+```bash
+python3 -B "$CTL" stop --state "$PILOT/state"
+python3 -B "$CTL" status --state "$PILOT/state"
+```
+
+Never use `resume`, `run` or `probe` on that state. Keep the directory while you need it, or
+clean up with step 6. For another pilot, start again from step 1 in a new directory.
 
 ## 4. Probe
 
@@ -252,15 +264,22 @@ PASS needs all of the following.
 | `edit_confirmed` | 0 | Edit works in this launch context |
 | `no_edit` | 1 | The session ended well and the file is unchanged |
 | `tool_outside_probe` | 1 | The session used a tool other than Read and Edit |
-| `drift` | 1 | The file holds unknown content, another path changed or the restore could not be verified |
+| `drift` | 1 | The session ended and a check found unknown content in the file, another change in the worktree or the repository, or a marker that could not be removed. A signal or another failed step does not change this result |
 | `edit_denied` | 1 | Claude refused the Edit of `calc.py` and the log proves it. The permission is yours to decide |
 | `permission_unproven` | 2 | Claude refused a permission and the log does not prove a refused Edit of `calc.py`. The tool may be another one or unknown |
 | `terminal_...` | 2 | The session did not end with a clean result, for example a timeout, sign-in or quota |
 | `edit_evidence_gap` | 2 | The file changed and the log does not prove the Edit, or the log has a line or a tool record the helper cannot vouch for |
-| `interrupted` | 2 | A signal reached the helper. See the next section |
+| `interrupted` | 2 | A signal reached the helper and no drift was found. The check may be unfinished, and the report names a step that failed. See the next section |
 | `not_launched` | 2 | No session was shown to start. The report names the failed step |
-| `step_failed` | 2 | A step after the launch failed. The report names it |
-| `process_unsettled` | 2 | A process could not be shown to have ended. Nothing was restored |
+| `step_failed` | 2 | A step after the launch failed and no drift was found. The report names the step |
+| `process_unsettled` | 2 | A process could not be shown to have ended. Nothing was checked or restored |
+| `ledger_changed` | 2 | The Edit worked and the ledger or the request inbox is not shown to be unchanged |
+| `report_unwritten` | 1 or 2 | The report could not be written. The exit is 1 after `drift` and 2 after any other result. The message names the result |
+
+The table lists the results after the helper has created `edit-evidence`. `process_unsettled`
+decides before every other result, because a running session can still change the tree.
+`drift` comes next, then `interrupted`, `not_launched` and `step_failed`. A check that did not
+finish counts as missing and never as drift. The report then shows `tree_restored` as `null`.
 
 `edit_denied` needs a denial record from Claude that names the Edit tool and the id of an
 Edit call of this `calc.py`. Every Edit call must have ended with an error, the file must be
@@ -273,12 +292,14 @@ implementation, because none ran.
 
 The helper removes the marker only when the session is shown to have ended and the file
 holds exactly the original bytes plus that marker. It does so before it reads the log. It
-never overwrites other content, deletes a stray file or follows a link. After `drift`,
-`step_failed` or `process_unsettled`, look at the worktree and the report yourself.
+never overwrites other content, deletes a stray file or follows a link. After every result
+other than PASS, look at the worktree and the report yourself. This includes `interrupted`,
+because a signal can arrive together with a failed step.
 
-Once the launch step begins, the helper writes `report.json` for every result. The report
-holds the outcome, the signals, each failed step and what was restored. If the report itself
-cannot be written, the helper says so and ends with exit 2.
+Once the launch step begins, the helper tries to write `report.json` for every result. The
+report holds the outcome, the signals, each failed step and what was restored. After
+`report_unwritten`, keep the message from the terminal, because an existing `report.json` may
+be empty or cut off.
 
 The line that starts with `terminal:` in the output shows only how the session ended. It
 proves no edit. Only the PASS conditions above do.
@@ -296,17 +317,26 @@ does the following in order.
    supervisor ends its own process group. The helper signals no process itself.
 2. It waits a bounded time until that group is shown to be empty.
 3. It removes the exact marker if the file holds it, and only when step 2 succeeded.
-4. It writes the report, releases the repository lock and ends with `interrupted` and exit 2.
+4. It writes the report and releases the repository lock. It ends with `interrupted` and
+   exit 2, or with `drift` and exit 1 when the check found drift.
 
-A signal that arrives before the launch ends the probe with exit 2, starts nothing and
-leaves the probe unused. If the session cannot be shown to have ended, the result is
-`process_unsettled` and the file is left as it is.
+If the session cannot be shown to have ended, the result is `process_unsettled` and the file
+is left as it is.
 
-Some losses cannot be handled. SIGKILL, a crash of the helper, a power loss or a full disk
-end it without teardown. The session may then run until the time limit in the policy, while
-the lock is free. The marker may still be in `calc.py` and there may be no report. Treat the
-state as used. Check for a remaining `claude` process, look at the worktree, and start again
-from step 1 in a new directory.
+A signal before the session starts has one of two effects. The directory `edit-evidence`
+shows which one.
+
+- If it is noticed before the helper creates `edit-evidence`, nothing runs and the probe stays
+  unused.
+- If it is noticed after that and before the session is released, no session starts and the
+  probe is spent. The result is `interrupted`. Start again from step 1 in a new directory.
+
+Some losses cannot be handled. SIGQUIT (often Ctrl-\\), SIGKILL, a crash of the helper or a
+power loss end it without teardown. The session may then run until the time limit in the
+policy, while the lock is free. The marker may still be in `calc.py` and there may be no
+report. Treat the state as used. Run `stop` and `status` as in step 3, check for a remaining
+`claude` process and look at the worktree. For another pilot, start again from step 1 in a
+new directory.
 
 ## 5. After the probe
 
@@ -365,10 +395,18 @@ python3 -B "$CTL" cleanup-workspaces --state "$PILOT/state" --plan-id pilot-1 --
 python3 -B "$CTL" status --state "$PILOT/state"
 ```
 
+Before you run it after `process_unsettled` or a lost helper, make sure that no session of
+this pilot is still running.
+
 Go on only when `cleanup-workspaces` ended with PASS and the status shows no unresolved
-attempts or effects. After `process_unsettled` or a lost helper, make sure first that no
-session of this pilot is still running. The next block deletes the directory only when its
-own file from step 1 names exactly this path. An empty, wrong or linked path is refused.
+attempts or effects. `cleanup-workspaces` keeps a worktree that holds a change, such as after
+`drift`, and it ends without a PASS. Then stop here. Leave the state saved as STOP, keep the
+whole pilot directory with its worktree and evidence, and hand it to the person responsible
+for the pilot, who decides on a manual recovery. Do the same after any other refusal. Never
+force the removal, skip to the next block or try the pilot again on this state.
+
+The next block deletes the directory only when its own file from step 1 names exactly this
+path. An empty, wrong or linked path is refused.
 
 ```bash
 if [ -n "${PILOT:-}" ] && [ ! -L "$PILOT" ] \
@@ -403,6 +441,11 @@ one probe. The tests cover the following.
 - SIGTERM, SIGHUP and SIGINT sent in a row to a probe whose toy session has edited the file
   and is still running. The session must be gone, the marker removed, the report written and
   the lock free when the helper ends.
+- SIGTERM sent to a probe whose toy session has written unknown content. The result is `drift`
+  and the content stays.
+- Overlaps of drift, signals, failed steps, unfinished checks, a process not shown to have
+  ended and a session that was never released, with a synthetic launch and synthetic Git facts.
+- A report that cannot be written, after `drift` and after a passing probe.
 - Refusals before any launch that leave the probe unused. These are a missing opt-in, a wrong
   or existing evidence directory, a held lock, a dirty worktree and a resumed controller.
 - Four fixtures that `prepare` refuses.

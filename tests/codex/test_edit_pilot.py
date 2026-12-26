@@ -10,6 +10,7 @@ its own fixture. The signal test owns its toy processes and waits until they are
 """
 import datetime
 import fcntl
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -20,7 +21,9 @@ import subprocess
 import sys
 import tempfile
 import time
+from types import SimpleNamespace
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 PILOT = ROOT / 'scripts' / 'edit-pilot.py'
@@ -62,7 +65,7 @@ emit({{'type': 'system', 'subtype': 'init', 'session_id': session, 'cwd': os.get
       'model': 'synthetic-fixture', 'tools': []}})
 denials = []
 tool(1, 'Read', error=behavior == 'deny-read', file_path=target)
-if behavior in ('edit', 'drift', 'bash', 'edit-sleep', 'bad-line'):
+if behavior in ('edit', 'drift', 'bash', 'edit-sleep', 'edit-report', 'bad-line'):
     append_marker()
     tool(2, 'Edit', file_path=target, old_string='', new_string=marker)
 if behavior == 'wrong-id':
@@ -82,7 +85,7 @@ if behavior == 'drift':
         handle.write('stray\\n')
 if behavior == 'bash':
     tool(3, 'Bash', command='true')
-if behavior == 'garble':
+if behavior.startswith('garble'):
     with open(target, 'w') as handle:
         handle.write('garbled\\n')
     tool(2, 'Edit', file_path=target, old_string='', new_string=marker)
@@ -105,9 +108,11 @@ if behavior == 'deny-then-edit':
     tool(3, 'Edit', file_path=target, old_string='', new_string=marker)
 if behavior == 'deny-cut':
     raise SystemExit(0)
-if behavior == 'edit-sleep':
+if behavior in ('garble-report', 'edit-report'):  # a file at the report path blocks the report
+    open(os.path.join(os.path.dirname(home), 'edit-evidence', 'report.json'), 'x').close()
+if behavior in ('edit-sleep', 'garble-sleep'):
     open(os.path.join(home, 'edited'), 'w').close()
-if behavior in ('sleep', 'edit-sleep', 'deny-sleep'):
+if behavior in ('sleep', 'edit-sleep', 'garble-sleep', 'deny-sleep'):
     time.sleep(120)
 emit({{'type': 'result', 'subtype': 'success', 'is_error': False, 'session_id': session,
       'result': 'done', 'permission_denials': denials}})
@@ -443,8 +448,9 @@ class EditPilotTest(unittest.TestCase):
         self.assertEqual(fixture.status()['status']['control'], 'running')
         self.assertFalse(fixture.evidence.exists())
 
-    def test_signals_stop_and_drain_the_session_before_the_lock_is_released(self):
-        fixture, worktree, _ = self.prepared('edit-sleep')
+    def interrupt(self, fixture, signals):
+        """Probe a toy session that changes calc.py and keeps running, then send the signals.
+        Returns (exit code, stderr, session pid)."""
         pilot = subprocess.Popen([sys.executable, '-I', '-B', str(PILOT), *fixture.probe_args()],
                                  env=fixture.env, cwd=fixture.root, stdout=subprocess.PIPE,
                                  stderr=subprocess.PIPE, text=True, start_new_session=True)
@@ -452,11 +458,18 @@ class EditPilotTest(unittest.TestCase):
         self.wait_for((fixture.root / 'claude' / 'edited').exists, 60, 'the toy session did not edit')
         session = fixture.launches()[0]['pid']
         self.assertTrue(alive(session))
-        for signum in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
-            pilot.send_signal(signum)  # a repeated signal must not cut the teardown short
+        for signum in signals:
+            pilot.send_signal(signum)
             time.sleep(0.05)
         _, stderr = pilot.communicate(timeout=90)
-        self.assertEqual(pilot.returncode, 2, stderr[-3000:])
+        return pilot.returncode, stderr, session
+
+    def test_signals_stop_and_drain_the_session_before_the_lock_is_released(self):
+        fixture, worktree, _ = self.prepared('edit-sleep')
+        # A repeated signal must not cut the teardown short.
+        code, stderr, session = self.interrupt(
+            fixture, (signal.SIGTERM, signal.SIGHUP, signal.SIGINT, signal.SIGTERM))
+        self.assertEqual(code, 2, stderr[-3000:])
         self.assertFalse(alive(session), 'the session outlived the interrupted probe')
         self.assertIn('interrupted; hold', stderr)
         report = fixture.report()
@@ -483,6 +496,33 @@ class EditPilotTest(unittest.TestCase):
         self.assertEqual((worktree / 'calc.py').read_text(), 'garbled\n')
         self.assertEqual(fixture.status()['status']['attempts'], [])
         self.assertEqual(fixture.status()['status']['control'], 'stopped')
+
+    def test_a_signal_does_not_hide_unrecognized_content(self):
+        fixture, worktree, _ = self.prepared('garble-sleep')
+        code, stderr, session = self.interrupt(fixture, (signal.SIGTERM,))
+        self.assertEqual(code, 1, stderr[-3000:])
+        self.assertFalse(alive(session), 'the session outlived the interrupted probe')
+        report = fixture.report()
+        self.assertEqual((report['outcome'], report['code']), ('FAIL', 'drift'))
+        self.assertEqual((report['signals'], report['settled'], report['stop_status']),
+                         (['SIGTERM'], True, 'owned'))
+        self.assertEqual((report['file'], report['restore']), ('unrecognized', 'not-attempted'))
+        self.assertEqual((worktree / 'calc.py').read_text(), 'garbled\n')
+        fcntl.flock(fixture.lock(), fcntl.LOCK_UN)  # the lock is free again
+        self.assert_untouched(fixture, 1)
+        self.assert_probe_used(fixture, 1)
+
+    def test_an_unwritten_report_hides_no_drift_and_never_passes(self):
+        for behavior, code, ended in (('garble-report', 1, 'FAIL drift'),
+                                      ('edit-report', 2, 'PASS edit_confirmed')):
+            with self.subTest(behavior):
+                fixture, _, _ = self.prepared(behavior)
+                held = fixture.expect(code, fixture.probe())
+                self.assertIn('report_unwritten', held.stderr)
+                self.assertIn(f'the probe ended as {ended}', held.stderr)
+                self.assertEqual((fixture.evidence / 'report.json').read_bytes(), b'')
+                self.assert_untouched(fixture, 1)
+                self.assert_probe_used(fixture, 1)
 
     def test_a_stray_file_fails_and_is_left_in_place(self):
         fixture, worktree, _ = self.prepared('drift')
@@ -530,6 +570,110 @@ class EditPilotTest(unittest.TestCase):
         self.assertEqual([item['status'] for item in report['requests']], ['pending'])
         self.assertEqual(fixture.launches(), [])
         self.assertFalse((fixture.root / 'codex' / 'launched').exists())
+
+
+class VerdictOverlapTest(unittest.TestCase):
+    """The real step order, restore and verdict of a probe with a synthetic launch and
+    synthetic Git facts. No process starts. Every report begins with the helper's defaults."""
+
+    @classmethod
+    def setUpClass(cls):
+        spec = importlib.util.spec_from_file_location('edit_pilot_under_test', PILOT)
+        cls.pilot = importlib.util.module_from_spec(spec)
+        with mock.patch.object(sys, 'path', list(sys.path)):
+            spec.loader.exec_module(cls.pilot)
+
+    def probe(self, content='edited', signals=(), launch='ended', gap=None, status=(), moved=False,
+              unread=None, tools_fail=False):
+        """One report. launch is 'ended', 'unended', 'refused' or 'lost'. unread names the tree
+        whose Git facts cannot be read after the launch."""
+        pilot = self.pilot
+        root = Path(os.path.realpath(tempfile.mkdtemp(prefix='edit-pilot-verdict-')))
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        target = root / 'calc.py'
+        target.write_text(CALC)
+        clean = {'head': 'h', 'branch': 'b', 'status': [], 'index': 'i'}
+        context = {'plan': 'pilot-1', 'worktree': str(root), 'facts': clean, 'repository': clean,
+                   'timeout': 1.0, 'profile': {'id': 'claude-1', 'provider': 'claude',
+                                               'executable': '/synthetic', 'config_dir': None}}
+
+        def session(_context, _attempts, prompt, interrupts, report):
+            interrupts.seen.extend(signals)
+            if launch == 'refused':
+                raise RuntimeError('the release was refused')
+            report['launched'] = True
+            if content == 'edited':
+                marker = re.search(r'^# edit-pilot-marker [0-9a-f]+$', prompt, re.M).group(0)
+                target.write_text(f'{CALC}{marker}\n')
+            elif content == 'garbled':
+                target.write_text('garbled\n')
+            if launch == 'lost':
+                raise RuntimeError('the session was lost')
+            outcome = SimpleNamespace(category='interrupted' if signals else 'success', reasons=[],
+                                      execution_admitted=True, session_id=None, observed_model=None)
+            return root / 'attempt', outcome if launch == 'ended' else None
+
+        def facts(path):
+            name = 'worktree' if path == str(root) else 'repository'
+            if name == unread:
+                raise RuntimeError(f'git could not read the {name}')
+            if name == 'repository':
+                return {**clean, 'head': 'moved' if moved else 'h'}
+            return {**clean, 'status': [*status, *([' M calc.py'] if content == 'garbled' else [])]}
+
+        def tools(report, *_args):
+            if tools_fail:
+                raise RuntimeError('the log could not be read')
+            report.update(tools=['Read', 'Edit'], tool_evidence='ok', edit_proven=True)
+
+        ledger = SimpleNamespace(policy={'repository': '/synthetic-repository'})
+        with mock.patch.multiple(pilot, _launch=session, _tree_facts=facts, _read_tools=tools,
+                                 _ledger_mark=lambda *_args: 'mark'), \
+                mock.patch.object(pilot.providers, 'build_launch', return_value=SimpleNamespace(argv=[])), \
+                mock.patch.object(pilot.engine_mod, '_lifecycle_gap', return_value=gap):
+            return pilot._run_probe(ledger, '/synthetic-state', context, str(root), SimpleNamespace(seen=[]))
+
+    def assert_verdict(self, verdict, **options):
+        with self.subTest(**options):
+            report = self.probe(**options)
+            self.assertEqual((report['outcome'], report['code']), verdict, report['errors'])
+            return report
+
+    def test_the_synthetic_probe_can_pass(self):
+        self.assert_verdict(('PASS', 'edit_confirmed'))
+
+    def test_verified_drift_outranks_a_signal_and_other_errors(self):
+        term, stray = ('SIGTERM',), ('?? extra.txt',)
+        for options in ({'content': 'garbled', 'signals': term},
+                        {'content': 'garbled', 'tools_fail': True},
+                        {'content': 'garbled', 'signals': term, 'unread': 'worktree'},
+                        {'status': stray, 'signals': term},
+                        {'status': stray, 'unread': 'repository'},
+                        {'moved': True, 'signals': term},
+                        {'moved': True, 'tools_fail': True}):
+            self.assert_verdict(('FAIL', 'drift'), **options)
+
+    def test_an_inspection_that_did_not_finish_proves_no_drift(self):
+        for tree in ('worktree', 'repository'):
+            self.assert_verdict(('INCOMPLETE', 'step_failed'), unread=tree)
+            self.assert_verdict(('INCOMPLETE', 'interrupted'), unread=tree, signals=('SIGINT',))
+        self.assertIsNone(self.probe(unread='worktree')['tree_restored'])
+        self.assert_verdict(('INCOMPLETE', 'step_failed'), tools_fail=True)
+
+    def test_an_ordinary_signal_is_an_interruption(self):
+        self.assert_verdict(('INCOMPLETE', 'interrupted'), signals=('SIGTERM',))
+        self.assert_verdict(('INCOMPLETE', 'interrupted'), signals=('SIGHUP',), content='original')
+
+    def test_an_unsettled_process_decides_before_the_tree(self):
+        for options in ({'gap': 'group_not_empty'}, {'launch': 'unended'}, {'launch': 'lost'}):
+            for signals in ((), ('SIGTERM',)):
+                report = self.assert_verdict(('INCOMPLETE', 'process_unsettled'), content='garbled',
+                                             signals=signals, **options)
+                self.assertEqual((report['file'], report['restore']), ('unread', 'not-attempted'))
+
+    def test_a_launch_that_was_never_released_proves_no_drift(self):
+        self.assert_verdict(('INCOMPLETE', 'not_launched'), launch='refused')
+        self.assert_verdict(('INCOMPLETE', 'interrupted'), launch='refused', signals=('SIGTERM',))
 
 
 class GuideCleanupTest(unittest.TestCase):
