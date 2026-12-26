@@ -12,9 +12,9 @@ It builds on the pilot in [NATIVE-VALIDATION.md](NATIVE-VALIDATION.md) and uses 
 Steps 1 to 3 start no model session. Step 4 starts one real Claude session with your
 account and quota. This guide records no results. Report only what you ran and saw.
 
-The whole pilot spends at most two Claude turns. The probe in step 4 is one. The single
-implementation attempt after step 5 is the other, if you decide to continue. The
-controller's own check and the Codex review come after that and are not counted here.
+The whole pilot is meant to spend at most two Claude sessions. The probe in step 4 is one.
+The single implementation attempt in step 5 is the other, if you decide to continue. Step 5
+also starts real Codex review sessions with your account and quota, and explains them.
 
 ## What the helper does
 
@@ -28,8 +28,8 @@ controller's own check and the Codex review come after that and are not counted 
 | Outcome | Exit | Meaning |
 | --- | --- | --- |
 | PASS | 0 | The step did what it is for |
-| FAIL | 1 | A confirmed failure, such as a changed file nobody asked for or a fixture outside the contract |
-| INCOMPLETE | 2 | Nothing was proven, for example a refused edit, a timeout, a signal, a held lock or a missing opt-in |
+| FAIL | 1 | A confirmed failure, such as a proven refusal of the Edit, a changed file nobody asked for or a fixture outside the contract |
+| INCOMPLETE | 2 | Nothing was proven, for example a refusal the log does not tie to the Edit, a timeout, a signal, a held lock or a missing opt-in |
 
 The helper adds no permission flag, changes no settings file and reads no credentials. It
 works only on the fixture described here and is no check for a real repository.
@@ -43,7 +43,8 @@ settings alone, and you decide whether to grant a scoped permission.
 - macOS or Linux, Python 3.11 or newer as `python3`, and Git 2.38 or newer
 - a clean checkout of this repository
 - a Claude Code install that you have signed in to, for step 4
-- a Codex executable path for the review profile. The pilot never starts it
+- a Codex executable path for the review profile. Steps 1 to 4 never start it. If you
+  continue with step 5, it must be a Codex install that you have signed in to
 
 Set these values in the terminal you will use. Use canonical paths without symlinks.
 
@@ -62,7 +63,8 @@ project.
 
 ```bash
 umask 077
-PILOT="$(cd "$(mktemp -d)" && pwd -P)"
+PILOT="$(mktemp -d)" && PILOT="$(cd "$PILOT" && pwd -P)" \
+  && printf '%s\n' "$PILOT" > "$PILOT/edit-pilot-directory"
 CTL="$SRC/.claude/skills/delivery/scripts/controller.py"
 TOOL="$SRC/scripts/edit-pilot.py"
 export PILOT CLAUDE_BIN CODEX_BIN PYTHONDONTWRITEBYTECODE=1
@@ -96,6 +98,9 @@ printf '{"permissions":{"allow":["Edit(/calc.py)"]}}\n' > "$PILOT/repo/.claude/s
 git -C "$PILOT/repo" add -A
 git -C "$PILOT/repo" commit -q -m "test: pilot origin with a known bug"
 ```
+
+The printed pilot directory must not be empty. The file `edit-pilot-directory` in it holds
+its own path. Step 6 deletes a directory only when that file names it.
 
 ## 2. Create the state and queue the plan
 
@@ -138,7 +143,7 @@ policy = {
 with open(f'{pilot}/policy.json', 'x') as handle:
     json.dump(policy, handle, indent=2)
 EOF
-python3 "$CTL" init --policy "$PILOT/policy.json" --state "$PILOT/state"
+python3 -B "$CTL" init --policy "$PILOT/policy.json" --state "$PILOT/state"
 
 BASE="$(git -C "$PILOT/repo" rev-parse HEAD)"
 export BASE
@@ -156,7 +161,7 @@ plan = {
 with open(f"{os.environ['PILOT']}/plan.json", 'x') as handle:
     json.dump(plan, handle, indent=2)
 EOF
-DIGEST="$(python3 "$CTL" digest --plan "$PILOT/plan.json" --policy "$PILOT/policy.json")"
+DIGEST="$(python3 -B "$CTL" digest --plan "$PILOT/plan.json" --policy "$PILOT/policy.json")"
 export DIGEST
 python3 - <<'EOF'
 import datetime, json, os
@@ -166,8 +171,8 @@ authority = {'version': 1, 'plan_digest': os.environ['DIGEST'],
 with open(f"{os.environ['PILOT']}/authority.json", 'x') as handle:
     json.dump(authority, handle, indent=2)
 EOF
-python3 "$CTL" submit --state "$PILOT/state" --plan "$PILOT/plan.json" --authority "$PILOT/authority.json"
-python3 "$CTL" status --state "$PILOT/state"
+python3 -B "$CTL" submit --state "$PILOT/state" --plan "$PILOT/plan.json" --authority "$PILOT/authority.json"
+python3 -B "$CTL" status --state "$PILOT/state"
 ```
 
 The status must show one pending request, no plans and no attempts. Do not start `run`.
@@ -175,7 +180,7 @@ The status must show one pending request, no plans and no attempts. Do not start
 ## 3. Prepare
 
 ```bash
-python3 "$TOOL" prepare --state "$PILOT/state"
+python3 -B "$TOOL" prepare --state "$PILOT/state"
 ```
 
 `prepare` works under the controller's repository lock. It refuses with exit 1 and changes
@@ -200,7 +205,7 @@ This starts one real Claude session. You must be present and you must pass
 `--confirm-edit`. Without that flag nothing runs and the exit code is 2.
 
 ```bash
-python3 "$TOOL" probe --state "$PILOT/state" --evidence "$PILOT/edit-evidence" --confirm-edit
+python3 -B "$TOOL" probe --state "$PILOT/state" --evidence "$PILOT/edit-evidence" --confirm-edit
 ```
 
 `--evidence` must be exactly the directory `edit-evidence` beside the state, and it must not
@@ -248,13 +253,23 @@ PASS needs all of the following.
 | `no_edit` | 1 | The session ended well and the file is unchanged |
 | `tool_outside_probe` | 1 | The session used a tool other than Read and Edit |
 | `drift` | 1 | The file holds unknown content, another path changed or the restore could not be verified |
-| `edit_denied` | 2 | Claude refused the edit under its permission rules. The permission is yours to decide |
+| `edit_denied` | 1 | Claude refused the Edit of `calc.py` and the log proves it. The permission is yours to decide |
+| `permission_unproven` | 2 | Claude refused a permission and the log does not prove a refused Edit of `calc.py`. The tool may be another one or unknown |
 | `terminal_...` | 2 | The session did not end with a clean result, for example a timeout, sign-in or quota |
 | `edit_evidence_gap` | 2 | The file changed and the log does not prove the Edit, or the log has a line or a tool record the helper cannot vouch for |
 | `interrupted` | 2 | A signal reached the helper. See the next section |
 | `not_launched` | 2 | No session was shown to start. The report names the failed step |
 | `step_failed` | 2 | A step after the launch failed. The report names it |
 | `process_unsettled` | 2 | A process could not be shown to have ended. Nothing was restored |
+
+`edit_denied` needs a denial record from Claude that names the Edit tool and the id of an
+Edit call of this `calc.py`. Every Edit call must have ended with an error, the file must be
+unchanged and the session must have ended cleanly. A refused Read, a denial that names no
+tool, an Edit of another file or a session that was cut off never counts as a refused Edit.
+
+`edit_denied` is a failure of this probe only. Nothing that depends on the probe may
+proceed. Report the delivery that waits for it as INCOMPLETE. It is no failure of an
+implementation, because none ran.
 
 The helper removes the marker only when the session is shown to have ended and the file
 holds exactly the original bytes plus that marker. It does so before it reads the log. It
@@ -298,24 +313,70 @@ from step 1 in a new directory.
 A PASS tells you that Edit works for this toy in this launch context. It says nothing about
 the fix itself, sign-in for later sessions or a real repository.
 
-Continuing is your own decision and uses the controller commands in
-[NATIVE-VALIDATION.md](NATIVE-VALIDATION.md). After `resume` and `run --once` the task gets
-its single implementation attempt. That attempt is the second and last Claude turn of this
-pilot. It uses Read and Edit only, as the objective in step 2 says. The controller's check
-and the Codex review follow and are separate from these two turns.
+Continue only after a PASS. Continuing is your own decision. The run needs both `--once` and
+`--no-native-retries`. Check first that your checkout has the second flag. If the next
+command prints nothing, do not resume.
+
+```bash
+python3 -B "$CTL" run --help | grep -e --no-native-retries
+```
+
+`max_attempts` of 1 is not enough on its own. It counts only attempts that gave a wrong
+result. A refused permission, a quota or sign-in problem, a timeout or a failed launch puts
+the task back in the queue without using it up, and the controller could then start another
+Claude session. `--no-native-retries` is there to prevent that second start.
+
+```bash
+python3 -B "$CTL" resume --state "$PILOT/state"
+python3 -B "$CTL" run --state "$PILOT/state" --once --no-native-retries
+python3 -B "$CTL" stop --state "$PILOT/state"
+python3 -B "$CTL" status --state "$PILOT/state"
+```
+
+Run `stop` and `status` after every result of `run`, PASS included. `run` does not save a
+STOP when it ends by itself. Do not start `run` a second time for this pilot.
+
+The implementation attempt is the second and last Claude session. It uses Read and Edit
+only, as the objective in step 2 says. When it succeeds, two separate stages follow. Both
+are required, and neither replaces the other.
+
+| Stage | What the controller checks | What Codex reviews |
+| --- | --- | --- |
+| Task | The `calc` check on the commit of `fix-add` | That commit against the statement of work, in its own session |
+| Candidate | The `calc` check again on the integrated result | The whole integrated result from the plan base, in a new session |
+
+A complete run therefore starts at least two Codex sessions. An approved task does not
+approve the candidate, even when the plan has one task. Without both reviews the delivery is
+INCOMPLETE. Then accept the result yourself as in step 6 of
+[NATIVE-VALIDATION.md](NATIVE-VALIDATION.md), for `calc.py` and `test_calc` only.
 
 If the probe or the attempt reports a refused edit, stop there. The permission gap is in
 your native settings under your real profile. Never let a tool or an agent fix it
 automatically. Decide it yourself, then start a new pilot from step 1.
 
-To end the pilot without running it, remove the worktrees and delete the directory. Check
-the printed path first.
+## 6. Clean up
+
+Clean up after any result once you no longer need the evidence. Deleting the directory also
+deletes `edit-evidence`, the ledger and the logs, so copy what you want to keep first.
 
 ```bash
-python3 "$CTL" cleanup-workspaces --state "$PILOT/state" --plan-id pilot-1 --actor owner
-python3 "$CTL" status --state "$PILOT/state"
-echo "$PILOT"
-rm -rf "$PILOT"
+python3 -B "$CTL" stop --state "$PILOT/state"
+python3 -B "$CTL" cleanup-workspaces --state "$PILOT/state" --plan-id pilot-1 --actor owner
+python3 -B "$CTL" status --state "$PILOT/state"
+```
+
+Go on only when `cleanup-workspaces` ended with PASS and the status shows no unresolved
+attempts or effects. After `process_unsettled` or a lost helper, make sure first that no
+session of this pilot is still running. The next block deletes the directory only when its
+own file from step 1 names exactly this path. An empty, wrong or linked path is refused.
+
+```bash
+if [ -n "${PILOT:-}" ] && [ ! -L "$PILOT" ] \
+  && [ "$(cat "$PILOT/edit-pilot-directory" 2>/dev/null)" = "$PILOT" ]; then
+  rm -rf -- "$PILOT"
+else
+  echo "refused, this is not the pilot directory" >&2
+fi
 ```
 
 ## Tests
@@ -331,7 +392,11 @@ Each trial that starts the synthetic Claude uses its own prepared state, because
 one probe. The tests cover the following.
 
 - A passing probe with a clean restore, and the refusal of every later probe.
-- A refused edit, a session that edits nothing and a forbidden tool.
+- A proven refusal of the Edit in both record forms, which fails.
+- Refusals that prove no refused Edit and stay INCOMPLETE. These are a refused Read, a denial
+  without a tool, another call id, another file, a result without an error, a session cut off
+  before its end, a timeout and a refusal followed by a successful Edit.
+- A session that edits nothing and a forbidden tool.
 - Tool records the helper cannot vouch for, such as a result for another call id, a result
   whose error flag is no boolean, an Edit without the marker and a log line that is no JSON.
 - Unknown file content that is left alone, a stray file and a timeout.
@@ -341,3 +406,4 @@ one probe. The tests cover the following.
 - Refusals before any launch that leave the probe unused. These are a missing opt-in, a wrong
   or existing evidence directory, a held lock, a dirty worktree and a resumed controller.
 - Four fixtures that `prepare` refuses.
+- The delete block of step 6, run with a recording `rm` against empty, wrong and linked paths.

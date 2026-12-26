@@ -13,6 +13,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import signal
 import subprocess
@@ -23,6 +24,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 PILOT = ROOT / 'scripts' / 'edit-pilot.py'
+GUIDE = ROOT / 'docs' / 'EDIT-PILOT.md'
 CONTROLLER = ROOT / '.claude' / 'skills' / 'delivery' / 'scripts' / 'controller.py'
 CALC = 'def add(left, right):\n    return left - right\n'
 TEST_CALC = ('import unittest\n\nfrom calc import add\n\n\nclass AddTest(unittest.TestCase):\n'
@@ -59,7 +61,7 @@ def append_marker():
 emit({{'type': 'system', 'subtype': 'init', 'session_id': session, 'cwd': os.getcwd(),
       'model': 'synthetic-fixture', 'tools': []}})
 denials = []
-tool(1, 'Read', file_path=target)
+tool(1, 'Read', error=behavior == 'deny-read', file_path=target)
 if behavior in ('edit', 'drift', 'bash', 'edit-sleep', 'bad-line'):
     append_marker()
     tool(2, 'Edit', file_path=target, old_string='', new_string=marker)
@@ -84,12 +86,28 @@ if behavior == 'garble':
     with open(target, 'w') as handle:
         handle.write('garbled\\n')
     tool(2, 'Edit', file_path=target, old_string='', new_string=marker)
-if behavior == 'deny':
-    tool(2, 'Edit', error=True, file_path=target, old_string='', new_string=marker)
+if behavior.startswith('deny') and behavior != 'deny-read':
+    named = os.path.join(os.getcwd(), 'test_calc.py') if behavior == 'deny-other-path' else target
+    tool(2, 'Edit', error=behavior != 'deny-no-error', file_path=named, old_string='', new_string=marker)
+if behavior in ('deny', 'deny-other-path', 'deny-no-error', 'deny-then-edit'):
     denials = [{{'tool_name': 'Edit', 'tool_use_id': 'toolu_2'}}]
+if behavior == 'deny-other-id':
+    denials = [{{'tool_name': 'Edit', 'tool_use_id': 'toolu_9'}}]
+if behavior == 'deny-read':
+    denials = [{{'tool_name': 'Read', 'tool_use_id': 'toolu_1'}}]
+if behavior == 'deny-generic':
+    emit({{'type': 'system', 'subtype': 'permission_denied', 'session_id': session}})
+if behavior in ('deny-event', 'deny-cut', 'deny-sleep'):
+    emit({{'type': 'system', 'subtype': 'permission_denied', 'session_id': session,
+          'tool_name': 'Edit', 'tool_use_id': 'toolu_2'}})
+if behavior == 'deny-then-edit':
+    append_marker()
+    tool(3, 'Edit', file_path=target, old_string='', new_string=marker)
+if behavior == 'deny-cut':
+    raise SystemExit(0)
 if behavior == 'edit-sleep':
     open(os.path.join(home, 'edited'), 'w').close()
-if behavior in ('sleep', 'edit-sleep'):
+if behavior in ('sleep', 'edit-sleep', 'deny-sleep'):
     time.sleep(120)
 emit({{'type': 'result', 'subtype': 'success', 'is_error': False, 'session_id': session,
       'result': 'done', 'permission_denials': denials}})
@@ -365,8 +383,7 @@ class EditPilotTest(unittest.TestCase):
 
     def test_every_other_trial_holds_on_its_own_state(self):
         gap = ('INCOMPLETE', 'edit_evidence_gap')
-        cases = (('deny', 2, ('INCOMPLETE', 'edit_denied'), 'original', 'not-attempted', 'ok'),
-                 ('noop', 1, ('FAIL', 'no_edit'), 'original', 'not-attempted', 'ok'),
+        cases = (('noop', 1, ('FAIL', 'no_edit'), 'original', 'not-attempted', 'ok'),
                  ('bash', 1, ('FAIL', 'tool_outside_probe'), 'edited', 'restored', 'ok'),
                  ('wrong-id', 2, gap, 'edited', 'restored', 'line 5 holds an invalid tool_result'),
                  ('bad-flag', 2, gap, 'edited', 'restored', 'line 5 holds an invalid tool_result'),
@@ -386,6 +403,37 @@ class EditPilotTest(unittest.TestCase):
                 self.assert_untouched(fixture, 1)
                 self.assert_restored(fixture, worktree)
                 self.assert_probe_used(fixture, 1)
+
+    def assert_refusal(self, behavior, verdict, content='original', refused=False):
+        """One probe whose session reported a denied permission. refused is what the log alone
+        shows about the Edit of calc.py."""
+        with self.subTest(behavior):
+            fixture, worktree, _ = self.prepared(behavior)
+            held = fixture.expect(1 if verdict[0] == 'FAIL' else 2, fixture.probe())
+            report = fixture.report()
+            self.assertEqual((report['outcome'], report['code']), verdict)
+            self.assertEqual((report['category'], report['file'], report['edit_refused']),
+                             ('permission_denied', content, refused))
+            self.assertIn(f'{verdict[0]}: {verdict[1]}; hold.', held.stderr)
+            self.assertEqual('dependent delivery is INCOMPLETE' in held.stderr, verdict[0] == 'FAIL')
+            self.assertIn('Do not continue', held.stderr)
+            self.assert_untouched(fixture, 1)
+            self.assert_restored(fixture, worktree)
+            self.assert_probe_used(fixture, 1)
+
+    def test_a_verified_refusal_of_the_edit_fails(self):
+        for behavior in ('deny', 'deny-event'):
+            self.assert_refusal(behavior, ('FAIL', 'edit_denied'), refused=True)
+
+    def test_a_refusal_not_matched_to_the_edit_is_incomplete(self):
+        for behavior in ('deny-read', 'deny-generic', 'deny-other-id', 'deny-other-path'):
+            self.assert_refusal(behavior, ('INCOMPLETE', 'permission_unproven'))
+
+    def test_a_refusal_with_a_contradiction_or_no_end_is_incomplete(self):
+        unproven = ('INCOMPLETE', 'permission_unproven')
+        self.assert_refusal('deny-no-error', unproven)
+        self.assert_refusal('deny-then-edit', unproven, content='edited')
+        self.assert_refusal('deny-cut', unproven, refused=True)
 
     def test_a_resumed_controller_is_refused_before_any_launch(self):
         fixture, _, _ = self.prepared()
@@ -447,15 +495,17 @@ class EditPilotTest(unittest.TestCase):
         self.assertEqual((worktree / 'extra.txt').read_text(), 'stray\n')
 
     def test_a_timeout_is_incomplete_and_leaves_no_process(self):
-        fixture, worktree, _ = self.prepared('sleep', attempt_seconds=2)
-        fixture.expect(2, fixture.probe())
-        report = fixture.report()
-        self.assertEqual((report['outcome'], report['code']), ('INCOMPLETE', 'terminal_interrupted'))
-        self.assertTrue(report['settled'])
-        self.assertIsNone(report['lifecycle_gap'])
-        self.assertFalse(alive(fixture.launches()[0]['pid']))
-        self.assert_untouched(fixture, 1)
-        self.assert_restored(fixture, worktree)
+        for behavior in ('sleep', 'deny-sleep'):  # a refusal logged before the timeout settles nothing
+            with self.subTest(behavior):
+                fixture, worktree, _ = self.prepared(behavior, attempt_seconds=2)
+                fixture.expect(2, fixture.probe())
+                report = fixture.report()
+                self.assertEqual((report['outcome'], report['code']), ('INCOMPLETE', 'terminal_interrupted'))
+                self.assertTrue(report['settled'])
+                self.assertIsNone(report['lifecycle_gap'])
+                self.assertFalse(alive(fixture.launches()[0]['pid']))
+                self.assert_untouched(fixture, 1)
+                self.assert_restored(fixture, worktree)
 
     def test_prepare_refuses_fixtures_outside_the_contract(self):
         broad = {'permissions': {'allow': ['Edit(/calc.py)', 'Bash(*)']}}
@@ -480,6 +530,38 @@ class EditPilotTest(unittest.TestCase):
         self.assertEqual([item['status'] for item in report['requests']], ['pending'])
         self.assertEqual(fixture.launches(), [])
         self.assertFalse((fixture.root / 'codex' / 'launched').exists())
+
+
+class GuideCleanupTest(unittest.TestCase):
+    def test_the_guide_deletes_only_the_directory_that_names_itself(self):
+        """Run the guide's own delete block with an rm that only records its arguments."""
+        blocks = re.findall(r'^```bash\n(.*?)^```$', GUIDE.read_text(), re.M | re.S)
+        delete = [block for block in blocks if 'rm -rf' in block]
+        self.assertEqual(len(delete), 1)
+        root = Path(os.path.realpath(tempfile.mkdtemp(prefix='edit-pilot-guide-')))
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        pilot, copy, other, link = (root / name for name in ('pilot', 'copy', 'other', 'link'))
+        for path in (root / 'bin', pilot, copy, other):
+            path.mkdir()
+        for path in (pilot, copy):
+            (path / 'edit-pilot-directory').write_text(f'{pilot}\n')
+        link.symlink_to(pilot)
+        log, stub = root / 'removed', root / 'bin' / 'rm'
+        stub.write_text('#!/bin/sh\nprintf "%s\\n" "$@" >> "$RM_LOG"\n')
+        stub.chmod(0o700)
+        env = {'PATH': f"{root / 'bin'}:/usr/bin:/bin", 'HOME': str(root), 'RM_LOG': str(log)}
+
+        def run_block(named):
+            subprocess.run(['/bin/sh', '-c', delete[0]], env={**env, **named}, cwd=root,
+                           capture_output=True, timeout=30, check=False)
+
+        for value in (None, '', '/', '.', 'pilot', str(root), str(other), str(copy), str(link),
+                      str(root / 'missing')):
+            with self.subTest(value):
+                run_block({} if value is None else {'PILOT': value})
+                self.assertFalse(log.exists(), 'a wrong path reached rm')
+        run_block({'PILOT': str(pilot)})
+        self.assertEqual(log.read_text().splitlines(), ['-rf', '--', str(pilot)])
 
 
 if __name__ == '__main__':

@@ -25,7 +25,8 @@ SIGINT, SIGHUP and SIGTERM during the probe are recorded and never unwind it. Th
 is asked to stop through its own lifecycle and is drained before the lock is released. The
 result is then INCOMPLETE. SIGKILL or a lost machine cannot be handled (see the guide).
 
-Exit 0 PASS, 1 FAIL (a confirmed failure), 2 INCOMPLETE (nothing proven). The tool adds
+Exit 0 PASS, 1 FAIL (a confirmed failure, which includes a proven refusal of the Edit), 2
+INCOMPLETE (nothing proven, which includes any other refused permission). The tool adds
 no permission flag and writes no settings. It is not a check for real repositories.
 """
 import argparse
@@ -481,27 +482,29 @@ def _launch(context, attempts_root, prompt, interrupts, report):
 
 
 def _tool_evidence(attempt, outcome):
-    """(calls, results, problem) from the hashed native stdout. calls are the tool_use
-    blocks the assistant sent, results maps a call id to whether its tool_result was an
-    error. Reading stops at the first shape it cannot vouch for and names it as the
-    problem. A result counts only for a call id seen before it, once, with a boolean
+    """(calls, results, denials, problem) from the hashed native stdout. calls are the
+    tool_use blocks the assistant sent, results maps a call id to whether its tool_result
+    was an error. denials holds the (call id, tool name) pairs that Claude's own denial
+    records name in full. Reading stops at the first shape it cannot vouch for and names it
+    as the problem. A result counts only for a call id seen before it, once, with a boolean
     is_error. An absent is_error means no error."""
     reference = (outcome.raw_logs or {}).get('stdout')
     data = _read_plain(providers.process_attempt(attempt) / process.STDOUT, STREAM_LIMIT)
     if not isinstance(reference, dict) or data is None \
             or hashlib.sha256(data).hexdigest() != reference.get('sha256'):
-        return [], {}, 'the stream does not match its recorded hash'
-    calls, results = [], {}
+        return [], {}, set(), 'the stream does not match its recorded hash'
+    calls, results, denials = [], {}, set()
     for number, line in enumerate(data.splitlines(), start=1):
         if not line.strip():
             continue
         try:
             event = json.loads(line)
         except ValueError:
-            return calls, results, f'line {number} is not JSON'
+            return calls, results, denials, f'line {number} is not JSON'
         if not isinstance(event, dict):
-            return calls, results, f'line {number} is not an object'
+            return calls, results, denials, f'line {number} is not an object'
         kind = event.get('type')
+        denials.update(_denial_records(event))
         if kind not in ('assistant', 'user'):
             continue
         message = event.get('message')
@@ -509,21 +512,40 @@ def _tool_evidence(attempt, outcome):
         if isinstance(content, str):
             continue
         if not isinstance(content, list) or not all(isinstance(block, dict) for block in content):
-            return calls, results, f'line {number} has no content blocks'
+            return calls, results, denials, f'line {number} has no content blocks'
         for block in content:
             if kind == 'assistant' and block.get('type') == 'tool_use':
                 ident, name, given = block.get('id'), block.get('name'), block.get('input')
                 if type(ident) is not str or not ident or type(name) is not str \
                         or not isinstance(given, dict) or any(call['id'] == ident for call in calls):
-                    return calls, results, f'line {number} holds an invalid tool_use'
+                    return calls, results, denials, f'line {number} holds an invalid tool_use'
                 calls.append({'id': ident, 'name': name, 'input': given})
             elif kind == 'user' and block.get('type') == 'tool_result':
                 ident, error = block.get('tool_use_id'), block.get('is_error', False)
                 if type(ident) is not str or ident in results or type(error) is not bool \
                         or all(call['id'] != ident for call in calls):
-                    return calls, results, f'line {number} holds an invalid tool_result'
+                    return calls, results, denials, f'line {number} holds an invalid tool_result'
                 results[ident] = error
-    return calls, results, None
+    return calls, results, denials, None
+
+
+def _denial_records(event):
+    """The (call id, tool name) pairs of one event's denial records. A record that lacks
+    either name proves nothing about a tool and is left out."""
+    records = []
+    if event.get('type') == 'result' and isinstance(event.get('permission_denials'), list):
+        records = event['permission_denials']
+    elif 'permission_denied' in (event.get('type'), event.get('subtype')):
+        records = [event]
+    pairs = [(item.get('tool_use_id'), item.get('tool_name')) for item in records if isinstance(item, dict)]
+    return {pair for pair in pairs if all(type(value) is str for value in pair)}
+
+
+def _names_target(call, worktree):
+    """True when an Edit call names calc.py of this worktree."""
+    path = call['input'].get('file_path')
+    return type(path) is str and \
+        os.path.realpath(os.path.join(worktree, path)) == os.path.join(worktree, TARGET)
 
 
 def _edit_proven(calls, results, worktree, marker):
@@ -532,12 +554,17 @@ def _edit_proven(calls, results, worktree, marker):
     edits = [call for call in calls if call['name'] == 'Edit']
     if len(edits) != 1:
         return False
-    given = edits[0]['input']
-    if type(given.get('file_path')) is not str or type(given.get('new_string')) is not str:
-        return False
-    named = os.path.realpath(os.path.join(worktree, given['file_path']))
-    return (named == os.path.join(worktree, TARGET) and marker in given['new_string']
+    text = edits[0]['input'].get('new_string')
+    return (_names_target(edits[0], worktree) and type(text) is str and marker in text
             and results.get(edits[0]['id']) is False)
+
+
+def _edit_refused(calls, results, denials, worktree):
+    """True when a denial record names an Edit call of this calc.py by id and tool, and
+    every Edit call of the session ended with an error."""
+    edits = [call for call in calls if call['name'] == 'Edit']
+    return all(results.get(call['id']) is True for call in edits) and any(
+        (call['id'], 'Edit') in denials and _names_target(call, worktree) for call in edits)
 
 
 def _verdict(report):
@@ -556,7 +583,11 @@ def _verdict(report):
             or report['other_changes'] or not report['tree_restored']:
         return 'FAIL', 'drift'
     if report['category'] == 'permission_denied':
-        return 'INCOMPLETE', 'edit_denied'
+        # Any further reason, such as a missing terminal, means the session did not end cleanly.
+        if report['edit_refused'] and report['file'] == 'original' \
+                and report['reasons'] == ['permission-denied']:
+            return 'FAIL', 'edit_denied'
+        return 'INCOMPLETE', 'permission_unproven'
     if report['forbidden_tools']:
         return 'FAIL', 'tool_outside_probe'
     if report['category'] != 'success' or not report['execution_admitted']:
@@ -587,11 +618,12 @@ def _inspect_and_restore(report, context, repository, edited):
 
 
 def _read_tools(report, attempt, outcome, marker):
-    calls, results, problem = _tool_evidence(attempt, outcome)
+    calls, results, denials, problem = _tool_evidence(attempt, outcome)
     report['tools'] = [call['name'] for call in calls]
     report['forbidden_tools'] = sorted(set(report['tools']) - ALLOWED_TOOLS)
     report['tool_evidence'] = 'ok' if problem is None else problem
     report['edit_proven'] = problem is None and _edit_proven(calls, results, report['worktree'], marker)
+    report['edit_refused'] = problem is None and _edit_refused(calls, results, denials, report['worktree'])
 
 
 def _step(report, name, action, *args):
@@ -610,14 +642,14 @@ def _run_probe(ledger, state, context, evidence, interrupts):
     worktree, profile = context['worktree'], context['profile']
     marker = MARKER_PREFIX + secrets.token_hex(8)
     edited = CALC + marker.encode() + b'\n'
-    report = {'version': 2, 'started_at': ledger_mod._now(), 'state': state, 'plan_id': context['plan'],
+    report = {'version': 3, 'started_at': ledger_mod._now(), 'state': state, 'plan_id': context['plan'],
               'task_id': TASK_ID, 'role': 'implement', 'worktree': worktree, 'head': context['facts']['head'],
               'branch': context['facts']['branch'], 'profile': profile, 'marker': marker,
               'attempt': None, 'argv': None, 'launched': False, 'stop_status': None,
               'lifecycle_state': None, 'lifecycle_gap': None, 'settled': False, 'signals': [],
               'errors': [], 'category': None, 'execution_admitted': False, 'reasons': [],
               'session_id': None, 'observed_model': None, 'tools': [], 'forbidden_tools': [],
-              'tool_evidence': 'not-read', 'edit_proven': False, 'file': 'unread',
+              'tool_evidence': 'not-read', 'edit_proven': False, 'edit_refused': False, 'file': 'unread',
               'restore': 'not-attempted', 'other_changes': [], 'tree_restored': False,
               'ledger_unchanged': False}
     mark = _step(report, 'ledger', _ledger_mark, ledger, state)
@@ -652,8 +684,12 @@ HOLDS = {
                    'have ended before the lock was released. ',
     'not_launched': 'No session was shown to start. The report names the step that failed. ',
     'step_failed': 'A step after the launch failed and the report names it. ',
-    'edit_denied': 'The session was refused the edit. Decide the native permission yourself, because '
-                   'this tool never changes it. ',
+    'edit_denied': 'Claude refused the Edit of calc.py and the log proves it. Only this probe failed. '
+                   'The dependent delivery is INCOMPLETE because no implementation ran. Decide the '
+                   'native permission yourself, because this tool never changes it. ',
+    'permission_unproven': 'A permission was refused and the log does not prove a refused Edit of '
+                           'calc.py in a session that ended cleanly. Read the report before you decide '
+                           'anything. ',
 }
 
 
