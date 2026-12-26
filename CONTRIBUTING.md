@@ -47,6 +47,41 @@ splits `standard` or `full` into groups that do not overlap, and every group mus
 A module always stays whole inside one group, so the slowest module limits how much
 sharding can help. Add `--list` to see a selection without running it.
 
+The default order and shards go by test count, which is uneven when a module with few tests
+is slow. You can record module times from a real run and use them instead.
+
+```bash
+python3 scripts/run-checks.py standard --save-timings /tmp/timings.json
+python3 scripts/run-checks.py standard --use-timings /tmp/timings.json --jobs 4
+python3 scripts/run-checks.py standard --use-timings /tmp/timings.json --shard 1/4
+```
+
+`--save-timings` writes a new file only after a complete `standard` run passes, and it never
+replaces a file. `--use-timings` changes the order and grouping and keeps the same tests.
+It refuses a file with missing, unknown or duplicate modules, a changed test list or an
+invalid time. The exit status is then 2 and no test runs. Give every shard a copy of the same
+file and check that each prints the same `Timings sha256`. A test that keeps its name and gets
+slower is not detected, so record again after such a change. Both options need `standard`,
+because a `standard` run has no time for `mutations.py`.
+
+To find out whether more jobs or recorded times help on your machine, measure them.
+
+1. Use one commit, one machine and one Python environment, with little other load. Write
+   them down with the date.
+2. Save timings from one passing serial run and leave that file unchanged.
+3. Choose the number of trials before you start, with at least three for each variant. The
+   variants are `--jobs 1`, `--jobs 4`, and `--jobs 4` with `--use-timings`. Alternate them so
+   that warm caches or background load do not favor one.
+4. Keep the last line of every run, including failed ones. It has the result, the elapsed
+   time and the counts. Compare times only between passing runs with equal counts.
+5. Report the median, lowest and highest time of each variant. If the ranges overlap, report
+   no clear difference.
+6. Read `Slowest modules` as well. A run takes at least as long as its slowest module, so one
+   long module can hide the gain from more jobs or better grouping.
+
+Module times taken with several jobs can include waiting for the processor. Results from one
+machine do not predict another machine or CI.
+
 Each test counts once, whatever number of subtests it has. A failure or error anywhere in a
 test decides its result. Otherwise one skipped subtest makes the whole test `skipped`, even
 when its other subtests passed. The output lists every skip with its reason. `not run` is a

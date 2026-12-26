@@ -10,6 +10,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -295,6 +296,165 @@ class Selection(RunnerFixture):
         self.assertIn('planted survivor', self.run_checks('full', expect=FAIL))
 
 
+class Timings(RunnerFixture):
+    """test_a has the most tests. Hand-written times make test_c the longest module."""
+
+    def setUp(self):
+        super().setUp()
+        self.file = self.base / 'timings.json'
+        self.write('test_a.py', GREEN)
+        for name in ('test_b', 'test_c', 'test_d'):
+            self.write(f'{name}.py', '''
+                import unittest
+                class One(unittest.TestCase):
+                    def test_one(self): pass
+            ''')
+
+    def saved(self, **seconds):
+        """Export from a real run, then replace the measured seconds with known ones."""
+        self.file.unlink(missing_ok=True)
+        self.run_checks('standard', '--save-timings', str(self.file), expect=PASS)
+        data = json.loads(self.file.read_text())
+        for name, value in seconds.items():
+            data['modules'][name]['seconds'] = value
+        self.file.write_text(json.dumps(data))
+        return data
+
+    def refuse(self, text, reason):
+        self.file.write_text(text)
+        output = self.run_checks('standard', '--use-timings', str(self.file), expect=USAGE)
+        self.assertIn('cannot use timings', output)
+        self.assertIn(reason, output)
+        self.assertNotIn('start ', output)
+
+    def test_export_holds_measured_seconds_for_every_module_and_is_opt_in(self):
+        before = sorted(self.base.rglob('*'))
+        output = self.run_checks('standard', expect=PASS)
+        self.assertRegex(output, r'(?m)^Module times add up to \d+\.\ds with --jobs 1$')
+        self.assertEqual(sorted(self.base.rglob('*')), before)
+        self.write('test_b.py', '''
+            import time, unittest
+            class Slow(unittest.TestCase):
+                def test_one(self): time.sleep(0.5)
+        ''')
+        self.run_checks('standard', '--jobs', '2', '--save-timings', str(self.file), expect=PASS)
+        data = json.loads(self.file.read_text())
+        self.assertEqual(sorted(data['modules']), ['test_a', 'test_b', 'test_c', 'test_d'])
+        self.assertEqual(data['jobs'], 2)
+        self.assertGreaterEqual(data['modules']['test_b']['seconds'], 0.5)
+        self.run_checks('standard', '--use-timings', str(self.file), expect=PASS)
+
+    def test_no_export_from_a_failed_or_incomplete_run(self):
+        for expect, body in ((FAIL, "self.fail('planted failure')"),
+                             (INCOMPLETE, 'self._outcome.result.stop()')):
+            with self.subTest(body=body):
+                self.write('test_b.py', f'''
+                    import unittest
+                    class Bad(unittest.TestCase):
+                        def test_one(self): {body}
+                        def test_two(self): pass
+                ''')
+                output = self.run_checks('standard', '--save-timings', str(self.file), expect=expect)
+                self.assertIn('No timings saved because the run did not pass', output)
+                self.assertFalse(self.file.exists())
+
+    def test_export_that_cannot_be_written_after_the_run_is_incomplete(self):
+        self.write('test_b.py', f'''
+            import unittest
+            from pathlib import Path
+            class Late(unittest.TestCase):
+                def test_one(self): Path({str(self.file)!r}).write_text('someone else')
+        ''')
+        output = self.run_checks('standard', '--save-timings', str(self.file), expect=INCOMPLETE)
+        self.assertIn('the timings were not saved', output)
+        self.assertEqual(self.file.read_text(), 'someone else')
+
+    def test_option_misuse_is_refused_before_any_test(self):
+        path = str(self.file)
+        existing = self.base / 'existing.json'
+        existing.write_text('keep')
+        for args in (('standard', '--save-timings', path, '--shard', '1/2'),
+                     ('standard', '--save-timings', path, '--list'),
+                     ('standard', '--save-timings', str(existing)),
+                     ('standard', '--save-timings', str(self.base / 'absent/timings.json')),
+                     ('full', '--save-timings', path), ('full', '--use-timings', path),
+                     ('smoke', '--use-timings', path), ('focus', 'test_a', '--save-timings', path),
+                     ('standard', '--use-timings', path)):
+            with self.subTest(args=args):
+                self.assertNotIn('start ', self.run_checks(*args, expect=USAGE))
+        self.assertEqual(existing.read_text(), 'keep')
+        self.assertFalse(self.file.exists())
+
+    def test_recorded_seconds_change_the_order_and_shards_and_keep_every_test(self):
+        self.saved(test_a=1, test_b=2, test_c=9, test_d=3.5)
+        use = ('--use-timings', str(self.file))
+
+        def started(*args):
+            return re.findall(r'(?m)^start  (\w+)$', self.run_checks('standard', *args, expect=PASS))
+
+        self.assertEqual(started(), ['test_a', 'test_b', 'test_c', 'test_d'])
+        self.assertEqual(started(*use), ['test_c', 'test_d', 'test_b', 'test_a'])
+        self.assertEqual(started('--shard', '1/2'), ['test_a', 'test_d'])
+        self.assertEqual(started('--shard', '1/2', *use), ['test_c'])
+        self.assertEqual(started('--shard', '2/2', *use), ['test_d', 'test_b', 'test_a'])
+        shown = [self.run_checks('standard', '--list', '--shard', f'{index}/2', *use, expect=PASS)
+                 for index in (1, 2)]
+        self.assertIn('Recorded time is 9.0s of 15.5s', shown[0])
+        self.assertIn('Recorded time is 6.5s of 15.5s', shown[1])
+        digests = [re.findall(r'Timings sha256 ([0-9a-f]{64})', text) for text in shown]
+        self.assertEqual(len(digests[0]), 1)
+        self.assertEqual(digests[0], digests[1])
+
+    def test_recorded_seconds_do_not_hide_a_failure(self):
+        self.saved()
+        self.write('test_c.py', '''
+            import unittest
+            class One(unittest.TestCase):
+                def test_one(self): self.fail('planted failure')
+        ''')
+        output = self.run_checks('standard', '--use-timings', str(self.file), expect=FAIL)
+        self.assertIn('Not passing: test_c', output)
+
+    def test_file_that_does_not_match_the_tests_is_refused(self):
+        good = json.dumps(self.saved())
+        self.run_checks('standard', '--list', '--use-timings', str(self.file), expect=PASS)
+
+        def changed(edit):
+            data = json.loads(good)
+            edit(data)
+            return json.dumps(data)
+
+        entry = json.dumps(json.loads(good)['modules']['test_a'])
+        cases = [
+            ('not json', 'Expecting value'), ('[]', 'expected exactly'),
+            (changed(lambda data: data.update(schema='other')), 'schema is not'),
+            (changed(lambda data: data.update(extra=1)), 'expected exactly'),
+            (changed(lambda data: data.update(modules=[])), 'modules is not an object'),
+            (changed(lambda data: data['modules'].pop('test_b')), 'missing modules: test_b'),
+            (changed(lambda data: data['modules'].update(test_z=data['modules']['test_a'])),
+             'unknown modules: test_z'),
+            (good.replace('"modules": {', f'"modules": {{"test_a": {entry}, ', 1),
+             'duplicate name: test_a'),
+            (changed(lambda data: data['modules']['test_a'].pop('tests')), 'needs exactly'),
+        ]
+        cases += [(changed(lambda data: data['modules']['test_a'].update(seconds=value)),
+                   'test_a seconds is not a finite number above 0')
+                  for value in (float('nan'), float('inf'), 0, -1, True, None, '1', 10 ** 400)]
+        for text, reason in cases:
+            with self.subTest(reason=reason, text=text[:60]):
+                self.refuse(text, reason)
+        with self.subTest('renamed test'):
+            self.write('test_d.py', '''
+                import unittest
+                class One(unittest.TestCase):
+                    def test_renamed(self): pass
+            ''')
+            self.refuse(good, 'stale module, its test list changed: test_d')
+        with self.subTest('new module'):
+            self.write('test_e.py', GREEN)
+            self.refuse(good, 'missing modules: test_e')
+
+
 class Isolation(RunnerFixture):
     def test_each_module_gets_its_own_empty_home_and_temp_directory(self):
         source = '''
@@ -342,19 +502,24 @@ open(sys.argv[1], 'w').write(json.dumps(found))
                                          for test in tests), normal)
                 reordered = dict(reversed(units.items()))
                 self.assertEqual(groups[0], runner.shard(reordered, 1, total))
+                seconds = {name: 1 + rank % 5 for rank, name in enumerate(sorted(units))}
+                timed = [name for index in range(1, total + 1)
+                         for name in runner.shard(units, index, total, seconds)]
+                self.assertEqual(sorted(timed), sorted(units))
         for bridge in ('delivery_test_resources.', 'delivery_test_model_policy.'):
             self.assertTrue(any(test.startswith(bridge) for test in normal), bridge)
         self.assertLessEqual(set(runner.SMOKE), set(units))
 
 
 class ContinuousIntegration(unittest.TestCase):
-    def test_full_discovery_stays_and_newer_interpreters_run_the_outcome_module(self):
+    def test_full_discovery_stays_and_newer_interpreters_run_the_outcome_modules(self):
         workflow = yaml.safe_load((ROOT / '.github/workflows/validate.yml').read_text())
         steps = workflow['jobs']['codex-adapter']['steps']
         runs = [step.get('run', '') for step in steps]
         self.assertIn('.ci-codex-env/bin/python -m unittest discover -s tests/codex -v', runs)
         self.assertIn('.ci-codex-env/bin/python tests/codex/mutations.py', runs)
-        targeted = 'python -B scripts/run-checks.py focus test_mission_outcome'
+        targeted = ('python -B scripts/run-checks.py focus test_mission_outcome '
+                    'test_outcome_receipts')
         versions = [before['with']['python-version'] for before, after in zip(steps, steps[1:])
                     if after.get('run') == targeted]
         self.assertEqual(versions, ['3.12', '3.14'])

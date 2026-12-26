@@ -45,18 +45,18 @@ jobs:
         run: .ci-codex-env/bin/python -m unittest discover -s tests/codex -v
       - name: Prove ownership, rollback, patch and privacy guards
         run: .ci-codex-env/bin/python tests/codex/mutations.py
-      # The full suite above runs on 3.11. The outcome module needs only the standard library,
-      # so it also runs on newer interpreters without another environment.
+      # The full suite above runs on 3.11. The outcome modules need only the standard library
+      # and Git, so they also run on newer interpreters without another environment.
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Test mission outcomes on Python 3.12
-        run: python -B scripts/run-checks.py focus test_mission_outcome
+      - name: Test mission outcomes and receipts on Python 3.12
+        run: python -B scripts/run-checks.py focus test_mission_outcome test_outcome_receipts
       - uses: actions/setup-python@v5
         with:
           python-version: '3.14'
-      - name: Test mission outcomes on Python 3.14
-        run: python -B scripts/run-checks.py focus test_mission_outcome
+      - name: Test mission outcomes and receipts on Python 3.14
+        run: python -B scripts/run-checks.py focus test_mission_outcome test_outcome_receipts
 
   shell-syntax:
     name: shell syntax check

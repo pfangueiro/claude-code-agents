@@ -10,6 +10,11 @@ Each module runs in its own process with its own disposable HOME and temp direct
 `--jobs N` to run modules at the same time and `--shard I/N` to run one of N disjoint
 groups of `standard` or `full`. `--list` shows the selection and runs nothing.
 
+`standard --save-timings FILE` writes the measured seconds of each module to a new file after
+a complete PASS. `standard --use-timings FILE` orders and shards by those seconds instead of
+by test count. A file that does not match the current tests exactly is refused before any
+test runs. No timing file is written without `--save-timings`.
+
 Before `standard` or `full` starts, the per-module selection is compared with one normal
 `unittest discover` of the whole directory. This includes the tests in `tests/delivery`
 that bridge modules load. A test that is selected and never reaches a result makes the
@@ -27,7 +32,9 @@ from __future__ import annotations
 import argparse
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
+import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import subprocess
@@ -45,6 +52,7 @@ LABELS = {PASS: 'PASS', FAIL: 'FAIL', INCOMPLETE: 'INCOMPLETE'}
 PERSONAL_ENV = ('CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME',
                 'XDG_STATE_HOME', 'XDG_CACHE_HOME')
 LOG_TAIL_LINES = 40
+TIMINGS_SCHEMA = 'run-checks-timings/1'
 
 
 class SelectionError(Exception):
@@ -224,18 +232,83 @@ def inventory(names=()):
     return data['modules']
 
 
-def by_size(units):
-    return sorted(units, key=lambda name: (-len(units[name]), name))
+def fingerprint(ids):
+    return hashlib.sha256('\n'.join(sorted(ids)).encode()).hexdigest()
 
 
-def shard(units, index, total):
-    """Give each unit, largest first, to the group with the fewest tests so far."""
+def unique_keys(pairs):
+    repeated = [key for key, count in Counter(key for key, _ in pairs).items() if count > 1]
+    if repeated:
+        raise ValueError(f'duplicate name: {", ".join(repeated)}')
+    return dict(pairs)
+
+
+def is_duration(value):
+    if type(value) not in (int, float):
+        return False
+    try:
+        return math.isfinite(value) and value > 0
+    except OverflowError:  # a whole number too large for a float
+        return False
+
+
+def check_timings(data, units):
+    """Return seconds per module, or raise ValueError unless data matches units exactly."""
+    if not isinstance(data, dict) or set(data) != {'schema', 'python', 'jobs', 'modules'}:
+        raise ValueError('expected exactly schema, python, jobs and modules')
+    if data['schema'] != TIMINGS_SCHEMA:
+        raise ValueError(f'schema is not {TIMINGS_SCHEMA}')
+    modules = data['modules']
+    if not isinstance(modules, dict):
+        raise ValueError('modules is not an object')
+    for label, names in (('missing', set(units) - set(modules)),
+                         ('unknown', set(modules) - set(units))):
+        if names:
+            raise ValueError(f'{label} modules: {", ".join(sorted(names))}')
+    for name, entry in modules.items():
+        if not isinstance(entry, dict) or set(entry) != {'seconds', 'tests'}:
+            raise ValueError(f'{name} needs exactly seconds and tests')
+        if not is_duration(entry['seconds']):
+            raise ValueError(f'{name} seconds is not a finite number above 0')
+        if entry['tests'] != fingerprint(units[name]):
+            raise ValueError(f'stale module, its test list changed: {name}')
+    return {name: modules[name]['seconds'] for name in units}
+
+
+def load_timings(path, units):
+    try:
+        raw = path.read_bytes()
+        seconds = check_timings(json.loads(raw, object_pairs_hook=unique_keys), units)
+    except (OSError, ValueError, RecursionError) as err:
+        raise SelectionError(f'cannot use timings {path}. {err}', USAGE) from err
+    print(f'Timings sha256 {hashlib.sha256(raw).hexdigest()}')
+    return seconds
+
+
+def save_timings(path, units, results, jobs):
+    """Write a new file. The caller has checked that the complete standard run passed."""
+    measured = {done['name']: done['seconds'] for done in results}
+    data = {'schema': TIMINGS_SCHEMA, 'python': sys.version.split()[0], 'jobs': jobs,
+            'modules': {name: {'seconds': measured[name], 'tests': fingerprint(units[name])}
+                        for name in sorted(units)}}
+    with open(path, 'x', encoding='utf-8') as out:
+        out.write(json.dumps(data, indent=2) + '\n')
+
+
+def by_size(units, seconds=None):
+    """Largest first, by recorded seconds when given and by test count otherwise."""
+    sizes = seconds or {name: len(ids) for name, ids in units.items()}
+    return sorted(units, key=lambda name: (-sizes[name], name))
+
+
+def shard(units, index, total, seconds=None):
+    """Give each unit, largest first, to the group with the smallest load so far."""
     groups = [[] for _ in range(total)]
     loads = [0] * total
-    for name in by_size(units):
+    for name in by_size(units, seconds):
         target = loads.index(min(loads))
         groups[target].append(name)
-        loads[target] += max(1, len(units[name]))
+        loads[target] += seconds[name] if seconds else max(1, len(units[name]))
     return {name: units[name] for name in groups[index - 1]}
 
 
@@ -309,7 +382,8 @@ def overall(results):
     return PASS
 
 
-def execute(units, jobs):
+def execute(units, jobs, seconds=None):
+    """Run every unit. Return the overall status and one result per unit."""
     started = time.monotonic()
     results = []
 
@@ -318,7 +392,7 @@ def execute(units, jobs):
         return run_unit(name, units[name])
 
     with ThreadPoolExecutor(max_workers=jobs) as pool:
-        futures = [pool.submit(start, name) for name in by_size(units)]
+        futures = [pool.submit(start, name) for name in by_size(units, seconds)]
         try:
             for future in as_completed(futures):
                 done = future.result()
@@ -335,6 +409,8 @@ def execute(units, jobs):
     print('\nSlowest modules')
     for done in sorted(results, key=lambda item: -item['seconds'])[:5]:
         print(f'  {done["seconds"]:7.1f}s  {done["name"]}')
+    print(f'Module times add up to {sum(done["seconds"] for done in results):.1f}s '
+          f'with --jobs {jobs}')
     status = overall(results)
     bad = sorted(done['name'] for done in results if done['status'] != PASS)
     if bad:
@@ -342,7 +418,7 @@ def execute(units, jobs):
     totals = sum((done['counts'] for done in results), Counter())
     print(f'{LABELS[status]} {len(results)} modules in {time.monotonic() - started:.1f}s, '
           f'{describe(totals)}')
-    return status
+    return status, results
 
 
 def shard_argument(text):
@@ -368,31 +444,48 @@ def parse(argv):
     parser.add_argument('--shard', type=shard_argument, metavar='I/N',
                         help='run group I of N (standard and full only)')
     parser.add_argument('--list', action='store_true', help='show the selection and run nothing')
+    parser.add_argument('--save-timings', type=Path, metavar='FILE',
+                        help='write module seconds to a new file after a complete standard PASS')
+    parser.add_argument('--use-timings', type=Path, metavar='FILE',
+                        help='order and shard standard by the seconds in FILE')
     args = parser.parse_args(argv)
     if (args.group == 'focus') != bool(args.modules):
         parser.error('name at least one module with focus, and none with other groups')
     if args.shard and args.group not in ('standard', 'full'):
         parser.error('--shard needs standard or full')
+    if (args.save_timings or args.use_timings) and args.group != 'standard':
+        parser.error('--save-timings and --use-timings need standard')
+    if args.save_timings and (args.shard or args.list):
+        parser.error('--save-timings needs a complete run, without --shard or --list')
+    if args.save_timings and (os.path.lexists(args.save_timings)
+                              or not args.save_timings.parent.is_dir()):
+        parser.error('--save-timings needs a new file in an existing directory')
     return args
 
 
 def select(args):
+    """Return the selected units and the recorded seconds that order them, if any."""
     if args.group == 'smoke':
-        return inventory(SMOKE)
+        return inventory(SMOKE), None
     if args.group == 'focus':
-        return inventory(dict.fromkeys(Path(name).name.removesuffix('.py') for name in args.modules))
+        names = dict.fromkeys(Path(name).name.removesuffix('.py') for name in args.modules)
+        return inventory(names), None
     units = inventory()
     if args.group == 'full':
         units[MUTATIONS] = []
+    seconds = load_timings(args.use_timings, units) if args.use_timings else None
     if not args.shard:
-        return units
-    chosen = shard(units, *args.shard)
+        return units, seconds
+    chosen = shard(units, *args.shard, seconds)
     if not chosen:
         raise SelectionError(f'shard {args.shard[0]}/{args.shard[1]} is empty')
     index, total = args.shard
     print(f'Shard {index}/{total} has {len(chosen)} of {len(units)} modules. '
           'Every shard must pass to cover the group.')
-    return chosen
+    if seconds:
+        print(f'Recorded time is {sum(seconds[name] for name in chosen):.1f}s '
+              f'of {sum(seconds.values()):.1f}s')
+    return chosen, seconds
 
 
 def main(argv):
@@ -400,7 +493,7 @@ def main(argv):
         return child_main(*argv)
     args = parse(argv)
     try:
-        units = select(args)
+        units, seconds = select(args)
     except SelectionError as err:
         print(f'{LABELS.get(err.status, "USAGE")} {err}', file=sys.stderr)
         return err.status
@@ -409,7 +502,19 @@ def main(argv):
         for name in sorted(units):
             print(f'{len(units[name]):5}  {name}')
         return PASS
-    return execute(units, args.jobs)
+    status, results = execute(units, args.jobs, seconds)
+    if not args.save_timings:
+        return status
+    if status != PASS:
+        print('No timings saved because the run did not pass')
+        return status
+    try:
+        save_timings(args.save_timings, units, results, args.jobs)
+    except OSError as err:
+        print(f'INCOMPLETE tests passed and the timings were not saved. {err}', file=sys.stderr)
+        return INCOMPLETE
+    print(f'Saved timings to {args.save_timings}')
+    return PASS
 
 
 if __name__ == '__main__':
