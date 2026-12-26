@@ -1033,6 +1033,10 @@ def _poll(value):
 def cmd_run(args):
     state = _abs_arg(args.state, '--state')
     poll = _poll(args.poll_seconds)
+    if args.no_native_retries and (args.background or not args.once):
+        raise CliError('FAIL', 'no_native_retries', '--no-native-retries needs --once and cannot be '
+                       'combined with --background; nothing ran')
+    options = {'no_native_retries': True} if args.no_native_retries else {}
     ledger = _open(state, readonly=True)
     try:
         policy, recorded = ledger.policy, ledger.identity
@@ -1046,7 +1050,7 @@ def cmd_run(args):
     previous = _trap_signals(state)
     try:
         result = runner(state, once=bool(args.once), background=bool(args.background),
-                        poll_seconds=poll)
+                        poll_seconds=poll, **options)
     except KeyboardInterrupt:
         return _report('INCOMPLETE', 'interrupted; unresolved work stays recorded in the ledger')
     except Exception as err:
@@ -1163,6 +1167,9 @@ def build_parser():
     run.add_argument('--once', action='store_true', help='single pass')
     run.add_argument('--background', action='store_true',
                      help='unattended mode; needs policy background_enabled')
+    run.add_argument('--no-native-retries', action='store_true',
+                     help='with --once only: start no native session for a task and role that '
+                          'already has a recorded attempt; applies to this command only')
     run.add_argument('--poll-seconds', type=float, default=5.0,
                      help=f'poll interval within {POLL_RANGE[0]}..{POLL_RANGE[1]}')
     return parser

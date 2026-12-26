@@ -337,6 +337,32 @@ What `run` does:
   permission hold is explained in the text output of both `status` and `run` (section 4).
   The fields of `status --json` are unchanged.
 
+### Run without repeating native sessions
+
+`max_attempts` counts failures of the work itself. A lost session, a timeout, a quota limit
+or a refused permission is excused, so even `max_attempts` 1 can start a second session. Use
+this command when each session needs your own decision.
+
+```bash
+python3 "$CTL" run --state <dir> --once --no-native-retries
+```
+
+- Each task gets at most one implementation session and one review session. If the ledger
+  already has an attempt for that task and role, no new one starts. Every attempt counts,
+  including one from an earlier run, profile or context and one that failed to launch.
+- The count is per task and role. It is not per provider or per plan. The whole candidate has
+  its own review, so a plan with one task can still start three sessions.
+- The run names the task, the role and the number of recorded attempts. It ends FAIL when the
+  task has a recorded failure of the work and INCOMPLETE otherwise. Finished work, commits
+  and check results are kept.
+- Checks and reviews stay required, and an interrupted check may run again. A session that is
+  still alive from an earlier run is re-attached. If it ends without a recorded commit or
+  review, it counts as lost and its task is held.
+- The switch applies to this one command and is not saved. Supply it every time, because a
+  later `run` without it may retry. Without it, `run` behaves as before.
+- It needs `--once` and refuses `--background`. It is never passed to a native CLI. Sessions
+  started outside the controller, such as an edit probe, are not counted.
+
 ### How work flows
 
 - The original checkout is never a worker workspace. Each task runs in a controller-owned

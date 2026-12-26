@@ -2,7 +2,8 @@
 """Engine of the optional local persistent delivery controller (stdlib only).
 
 Public entrypoints, lazily loaded by controller.py:
-    run_controller(state_dir, once=False, background=False, poll_seconds=2.0) -> 0 | 1 | 2
+    run_controller(state_dir, once=False, background=False, poll_seconds=2.0,
+                   no_native_retries=False) -> 0 | 1 | 2  (the last one needs once, never background)
     recover_owned(state_dir) -> 0 | 2
     cleanup_workspaces(state_dir, plan_id, actor) -> 0 | 2  (explicit operator cleanup, STOP only)
 Outcomes: 0 PASS (every current admitted plan passed every gate including the fresh
@@ -134,6 +135,8 @@ POLICY_PREFIXES = ('agents', 'claude')  # AGENTS*.md, CLAUDE*.md at any depth
 SYMLINK_MODE = '120000'
 POST_REVIEW_POLICY_HOLD = 'review_policy_changed_after_review'
 LIFECYCLE_HOLD = 'escaped_lifecycle_unsettled'  # finalized attempt whose own process tree is not proven settled
+RETRY_HOLD = 'native_retry_disabled'  # run --once --no-native-retries: the role already has an attempt
+RETRY_FAILED = 'native_retry_disabled_after_failure'  # the same, and the task has a recorded semantic failure
 # Why an effect's recorded evidence root cannot support any observation (held unknown).
 ROOT_GAPS = {'state_missing': 'evidence-root-missing', 'effect_root_unidentified': 'evidence-root-unidentified',
              'state_unsafe': 'evidence-root-unsafe', 'state_unreadable': 'evidence-root-unreadable'}
@@ -380,11 +383,16 @@ def _with_engine(state_dir, action, background=False):
         return 2
 
 
-def run_controller(state_dir, once=False, background=False, poll_seconds=2.0):
+def run_controller(state_dir, once=False, background=False, poll_seconds=2.0, no_native_retries=False):
+    if no_native_retries and (background or not once):
+        _say('no_native_retries needs once and refuses background; nothing ran')
+        return 1
+
     def action(engine, held):
         if held:
             _say('runtime/rules identity is not the current context: only recover until reconcile')
             return 2
+        engine.no_native_retries = bool(no_native_retries)
         return engine.run(bool(once), float(poll_seconds))
     return _with_engine(state_dir, action, background=bool(background))
 
@@ -419,6 +427,8 @@ def cleanup_workspaces(state_dir, plan_id, actor):
 
 
 class Engine:
+    no_native_retries = False  # set per run by run_controller, never stored in policy or ledger
+
     def __init__(self, state_dir, ledger, identity):
         self.state, self.ledger, self.identity = state_dir, ledger, identity
         self.policy, self.limits = ledger.policy, ledger.policy['limits']
@@ -547,6 +557,8 @@ class Engine:
         plan = self.ledger.plan(plan_id)
         if any(task['id'] in exhausted for task in plan['tasks'] if task['state'] not in DONE):
             self.say(f'FAIL: plan {plan_id} has a task whose semantic attempt budget is exhausted')
+            return 'FAIL'
+        if any(self.task_holds.get(task['id']) == RETRY_FAILED for task in plan['tasks']):
             return 'FAIL'
         if plan_id in self.holds:
             return self.holds[plan_id][0]
@@ -1873,8 +1885,11 @@ class Engine:
                 return changed
             if plan['id'] in self.holds:
                 continue  # held earlier in this pass (e.g. a policy hold): nothing more starts
-            start = (self._start_review, self._start_check, self._start_implement)[rank]
+            role, start = (('review', self._start_review), (None, self._start_check),
+                           ('implement', self._start_implement))[rank]
             try:
+                if role is not None and self._retry_held(view, role):
+                    continue
                 changed |= start(plan, view, observations)
             except LedgerError as err:
                 if err.code.startswith('control_') or err.code in ('context_hold', 'lease_lost'):
@@ -1889,6 +1904,22 @@ class Engine:
             except (EngineError, inputs.InputError, process.ProcessError) as err:
                 self._hold_task(view['id'], getattr(err, 'code', type(err).__name__))
         return changed
+
+    def _retry_held(self, view, role):
+        """Under no_native_retries, hold a task whose ``role`` already has any attempt in the
+        ledger, whatever its state, outcome, profile or epoch. It runs before a profile is
+        chosen or an attempt claimed. A derived candidate is its own task. True when held."""
+        if not self.no_native_retries:
+            return False
+        count = sum(1 for row in self.ledger.status()['attempts']
+                    if (row['task_id'], row['role']) == (view['id'], role))
+        if not count:
+            return False
+        outcome, code = ('FAIL', RETRY_FAILED) if view['failures'] else ('INCOMPLETE', RETRY_HOLD)
+        self._hold_task(view['id'], code)
+        self.say(f"{outcome}: task {view['id']}: no new {role} session, because --no-native-retries allows "
+                 f'one {role} attempt per task and {count} recorded (any outcome counts)')
+        return True
 
     @staticmethod
     def _ready(view, effects):

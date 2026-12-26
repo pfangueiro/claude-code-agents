@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `run --once --no-native-retries` for the optional controller. It starts at most one
+  implementation and one review session per task, counting every attempt in the ledger across
+  runs and contexts. A blocked retry is FAIL after a recorded failure of the work and
+  INCOMPLETE otherwise. Checks and reviews stay required. The switch must be supplied on each
+  command, is never passed to a native CLI and changes nothing when absent. The controller
+  runtime digest changes, so an existing controller holds until an explicit `reconcile`.
+  [docs/PERSISTENT-DELIVERY.md](docs/PERSISTENT-DELIVERY.md) lists the limits, and the tests
+  are in `tests/codex/test_no_native_retries.py`.
+
 - Edit pilot for the optional controller (`b4efdb8`). `scripts/edit-pilot.py` works on one
   task in a disposable repository. `prepare` admits the queued plan, starts no session and
   leaves a saved STOP. `probe --confirm-edit` starts one real Claude session with the
@@ -676,6 +685,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   policy and changes no default (input `3618b31`).
 
 ### Fixed
+
+- Edit pilot probe under signals and STOP (`2879f3c`). SIGINT, SIGTERM and SIGHUP are recorded,
+  the session is asked to stop, and the wait for its processes is bounded. The marker is
+  removed only after they are shown to have ended. Each prepared state has one probe, and its
+  evidence goes only to the fixed `edit-evidence` directory beside the state. The state stays
+  under STOP. A refused marker Edit is FAIL for the probe, and the task that depends on it is
+  held INCOMPLETE.
 
 - Mission outcome records are limited to 512 open arrays and objects, counted before
   parsing, so a deeply nested record is INVALID on every supported Python version
