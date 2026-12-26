@@ -41,6 +41,26 @@ The opt-in framework integrity watchdog (`./install.sh --with-watchdog`) is a di
 thing. It observes drift and keeps backups, and it never executes tasks. Its default-off
 status, and that of analytics and notifications, is unchanged.
 
+## Before the first run, prove the native permissions
+
+The controller starts native sessions that cannot answer a permission prompt. A session that
+is refused an edit ends the attempt, and its profile is held. Check these four things
+separately, because none of them proves the next one.
+
+| Question | What answers it | What it leaves open |
+|---|---|---|
+| Does the CLI have the flags the adapter uses? | `scripts/check-provider-interfaces.py` | Sign-in, permissions and behavior |
+| Can a signed-in session read a file? | One authenticated session that completes a `Read` call | Whether it may edit |
+| Can that session edit a file without a prompt? | The edit probe in [EDIT-PILOT.md](EDIT-PILOT.md), confirmed by the changed file | Every other path, tool, profile and role |
+| May this plan run and commit? | Your policy and plan authority (sections 1 and 2) | Whether the native CLI allows the edit |
+
+`scripts/edit-pilot.py prepare` builds the disposable pilot. Its probe starts a real session,
+so it needs your explicit authorization. It belongs only in the linked worktree of the
+disposable `calc.py` repository, while the controller is under STOP. A successful probe
+authorizes no plan, commit or publication, and a plan authority grants no native permission.
+
+If a run already reports `permission_hold`, go to *When a permission is denied* in section 4.
+
 ## Requirements
 
 - POSIX host (macOS or Linux), Python 3.11 or newer, and native `git`. The effects library
@@ -312,8 +332,10 @@ What `run` does:
   you start yourself, is your own explicit choice. Nothing in this framework sets that up.
 - `status` shows control and fence, the context epoch with any HOLD, runtime/rules identity
   match, profiles, stale plans, task and request counts, unresolved attempts (including
-  `unknown`), unresolved effects, workspaces not removed and charged seconds. Monetary cost
-  is shown as not measured.
+  `unknown`), unresolved effects, workspaces not removed, charged seconds and the last
+  recorded availability of each profile. Monetary cost is shown as not measured. An active
+  permission hold is explained in the text output of both `status` and `run` (section 4).
+  The fields of `status --json` are unchanged.
 
 ### How work flows
 
@@ -431,6 +453,34 @@ What recovery records:
   your reconciliation. It is never retried automatically, and nothing outside its process
   group is signalled. Settlement covers only processes the supervisor observed by polling:
   there is no OS process containment guarantee.
+
+### When a permission is denied
+
+`status` and `run` print a block for each profile with an active `permission_hold`. It names
+the waiting tasks, the denied attempt and its role, what that role needs, and the attempt
+counts.
+
+- The hold is active when the latest admitted observation of a configured profile says so. An
+  older denial is listed as history, and a hold of a profile that your policy no longer lists
+  is called stale.
+- A denied tool is named only when the attempt log still matches its recorded hash and the
+  denial event names the tool. Otherwise the tool is reported as unknown. Tools that completed
+  a call are listed for that attempt only. No log text, file content or tool input is printed.
+- `auth_hold` is a sign-in problem and `rate_limited` is a quota limit. `unknown` and
+  `not observed` prove neither access nor denial.
+- A denied attempt does not count toward `max_attempts`. It does count toward the launch limit
+  of its role, and its time counts toward `max_total_seconds`.
+- A denied attempt earns no check result and no review approval.
+
+Recover in this order.
+
+1. Run `stop`, then read the `status` text.
+2. Decide in your own native settings which scoped permission the role may have. The
+   controller never changes them.
+3. Verify it for the same profile and role. For edits, follow [EDIT-PILOT.md](EDIT-PILOT.md).
+4. As the owner, queue `refresh-profile`, then `resume` and `run`. The refresh grants no
+   permission. The next real attempt tests it again, so a refresh before step 3 can spend
+   another launch on the same denial.
 
 ### Removing managed worktrees
 

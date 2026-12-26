@@ -11,6 +11,7 @@ without it nothing runs and the outcome is INCOMPLETE. Outcomes: PASS exit 0, FA
 """
 import argparse
 from collections import Counter
+import hashlib
 import importlib.util
 import json
 import math
@@ -569,6 +570,163 @@ def cmd_init(args):
     return _report('PASS', f'state {verb}; nothing was started')
 
 
+# ---- permission hold diagnostics (text only; status --json is unchanged) -----------
+
+PERMISSION_HOLD = 'permission_hold'
+FINISHED_STATES = ('accepted', 'published')
+OPEN_CANDIDATE_STAGES = ('checking', 'reviewing')
+ROLE_NEEDS = {'implement': 'edit files inside write_scope',
+              'review': 'read files and run read-only Git commands in the worktree'}
+# Only these names are printed. Any other name comes from the stream and stays generic.
+NATIVE_TOOLS = frozenset({'Agent', 'Bash', 'Edit', 'Glob', 'Grep', 'MultiEdit', 'NotebookEdit', 'Read',
+                          'Skill', 'Task', 'WebFetch', 'WebSearch', 'Write'})
+
+
+def _tool_label(name):
+    if name in NATIVE_TOOLS:
+        return name
+    return 'an MCP tool' if name.startswith('mcp__') else 'another tool'
+
+
+def _records(value):
+    return [item for item in value if isinstance(item, dict)] if isinstance(value, list) else []
+
+
+def _stream_events(data):
+    for line in data.split(b'\n'):
+        try:
+            event = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        if isinstance(event, dict):
+            yield event
+
+
+def _tool_calls(events):
+    """(denied, completed) tool labels of one native stream. Completed means that a result
+    without an error exists for a call that was not denied."""
+    denied, refused, calls, succeeded = set(), set(), {}, set()
+    for event in events:
+        kind, message = event.get('type'), event.get('message')
+        denials = _records(event.get('permission_denials')) if kind == 'result' else []
+        if 'permission_denied' in (kind, event.get('subtype')):
+            denials = [event]
+        for item in denials:
+            if isinstance(item.get('tool_name'), str):
+                denied.add(_tool_label(item['tool_name']))
+            if isinstance(item.get('tool_use_id'), str):
+                refused.add(item['tool_use_id'])
+        for block in _records(message.get('content')) if isinstance(message, dict) else []:
+            if (kind, block.get('type')) == ('assistant', 'tool_use'):
+                if isinstance(block.get('id'), str) and isinstance(block.get('name'), str):
+                    calls[block['id']] = _tool_label(block['name'])
+            elif (kind, block.get('type')) == ('user', 'tool_result'):
+                if isinstance(block.get('tool_use_id'), str) and block.get('is_error') in (None, False):
+                    succeeded.add(block['tool_use_id'])
+    return sorted(denied), sorted({calls[key] for key in succeeded - refused if key in calls})
+
+
+def _tool_evidence(attempt):
+    """Tool labels proven by the attempt's native log, read only while it still matches the
+    hash in its finalized lifecycle record, else None. No log text is returned."""
+    import controller_providers as providers
+    launch = attempt['launch'] if isinstance(attempt['launch'], dict) else {}
+    try:
+        outcome = providers.assess(launch.get('locator'))
+        reference = outcome.raw_logs.get('stdout')
+        if outcome.stream_category != 'permission_denied' or reference is None:
+            return None
+        data = Path(reference['path']).read_bytes()
+    except (providers.ProcessError, OSError):
+        return None
+    if hashlib.sha256(data).hexdigest() != reference['sha256']:
+        return None
+    return _tool_calls(_stream_events(data))
+
+
+def _latest_observations(status):
+    return {row['profile_id']: row['data'] for row in status['observations']}
+
+
+def _open_denials(status, profile_id):
+    """{task id: closed permission-denied attempts of one profile, oldest first} for tasks and
+    candidates that are not finished."""
+    unfinished = {row['id'] for row in status['tasks'] if row['state'] not in FINISHED_STATES}
+    unfinished |= {row['id'] for row in status['candidates'] if row['stage'] in OPEN_CANDIDATE_STAGES}
+    found = {}
+    for row in status['attempts']:
+        if (row['profile_id'] == profile_id and row['category'] == 'permission_denied'
+                and row['task_id'] in unfinished):
+            found.setdefault(row['task_id'], []).append(row)
+    return found
+
+
+def _denied_task_lines(status, task_id, attempts):
+    last = attempts[-1]
+    role = last['role']
+    earlier = ' in an earlier context' if last['epoch'] != status['epoch'] else ''
+    lines = [f"  task {task_id} waits. Its {role} attempt {last['id']}{earlier} was denied a native permission."]
+    denied, completed = _tool_evidence(last) or ([], [])
+    lines.append(f"    The verified attempt log records a denied call to {', '.join(denied)}." if denied else
+                 '    No verified attempt log names the denied tool, so the tool is unknown.')
+    if completed:
+        lines.append(f"    Calls to {', '.join(completed)} completed without an error in that attempt. "
+                     'This proves those calls only.')
+    lines.append(f'    The {role} role needs the native CLI to {ROLE_NEEDS[role]} without a prompt.')
+    lane = next((row for row in status['dispatch'] if (row['task_id'], row['role']) == (task_id, role)), None)
+    if lane is not None:
+        lines.append(f"    Denied attempts here {len(attempts)}. {role} launches {lane['dispatched']} of "
+                     f"{lane['dispatch_limit']}. Counted toward max_attempts {lane['semantic']} of "
+                     f"{lane['semantic_limit']}.")
+    return lines
+
+
+def permission_hold_reports(status, policy):
+    """One text block per configured profile whose latest admitted observation is a permission
+    hold. The observation decides that the hold is active and the attempts name the tasks."""
+    latest, reports = _latest_observations(status), []
+    for profile in policy['profiles']:
+        name = profile['id']
+        if latest.get(name, {}).get('availability') != PERMISSION_HOLD:
+            continue
+        lines = [f'{PERMISSION_HOLD} is active on profile {name}. A native permission was denied. '
+                 'This is not a quota, sign-in or code failure.']
+        denials = _open_denials(status, name)
+        for task_id, attempts in denials.items():
+            lines += _denied_task_lines(status, task_id, attempts)
+        if not denials:
+            lines.append('  No closed denied attempt belongs to an unfinished task.')
+        lines += [f"  attempt {row['id']} of task {row['task_id']} on this profile is unresolved. "
+                  'Its cause is not inferred.' for row in status['attempts']
+                  if row['profile_id'] == name and row['state'] == 'unknown']
+        lines += ['  A denied attempt earns no check result and no review approval.',
+                  '  Next, the owner verifies the scoped native permission for the role. For edits, '
+                  'docs/EDIT-PILOT.md in the source checkout describes a disposable probe.',
+                  f'  After that the owner may queue refresh-profile --profile {name} --actor NAME. '
+                  'A refresh grants no permission and the next real attempt tests it again.']
+        reports.append('\n'.join(lines))
+    return reports
+
+
+def _permission_history(status, policy):
+    """Denials that no longer hold a configured profile, so they are not read as active."""
+    latest, lines = _latest_observations(status), []
+    configured = [profile['id'] for profile in policy['profiles']]
+    for name in configured:
+        data = latest.get(name, {})
+        denials = _open_denials(status, name)
+        if data.get('availability') == PERMISSION_HOLD or not denials:
+            continue
+        ids = ', '.join(str(row['id']) for rows in denials.values() for row in rows)
+        basis = ' after an operator refresh' if data.get('source') == 'operator_refresh' else ''
+        lines.append(f'permission denial history on profile {name} (attempts {ids}) is not an active hold. '
+                     f"Last recorded availability is {data.get('availability', 'not observed')}{basis}.")
+    lines += [f'{PERMISSION_HOLD} recorded for profile {name} is stale. The current policy does not list it.'
+              for name, data in latest.items()
+              if name not in configured and data.get('availability') == PERMISSION_HOLD]
+    return lines
+
+
 # ---- status ---------------------------------------------------------------------
 
 def _print_status(report):
@@ -604,6 +762,13 @@ def _print_status(report):
         f"charged seconds: {status['charged_seconds']} (per-plan limit "
         f"{policy['limits']['max_total_seconds']}); monetary cost: not measured",
     ]))
+    latest = _latest_observations(status)
+    print('last recorded availability: ' + ', '.join(
+        f"{p['id']}={latest.get(p['id'], {}).get('availability', 'not observed')}" for p in policy['profiles'])
+        + ' (auth_hold = sign-in, rate_limited = quota, permission_hold = native permission; unknown or not '
+          'observed proves neither)')
+    for text in permission_hold_reports(status, policy) + _permission_history(status, policy):
+        print(text)
 
 
 def cmd_status(args):

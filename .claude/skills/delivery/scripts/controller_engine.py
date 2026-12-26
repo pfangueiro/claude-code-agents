@@ -439,6 +439,7 @@ class Engine:
         self.stop_event, self.drift = threading.Event(), False
         self.thread = threading.get_ident()  # the only thread that uses self.ledger
         self._identity_at, self._identity_ok = 0.0, True
+        self._permission_evidence = None  # evidence of the last permission hold report
 
     def close(self):
         if self.jobs:
@@ -1824,6 +1825,18 @@ class Engine:
 
     # ---- dispatch -----------------------------------------------------------------------
 
+    def _report_permission_holds(self, status, holds):
+        """Say why held work is skipped, once per new hold evidence. Text only: it changes no
+        routing, attempt or outcome."""
+        evidence = ([(row['profile_id'], row['at']) for row in status['observations'] if row['profile_id'] in holds],
+                    [row['id'] for row in status['attempts'] if row['category'] == 'permission_denied'])
+        if not holds or evidence == self._permission_evidence:
+            return
+        self._permission_evidence = evidence
+        import controller as cli  # the operator front end owns the shared wording
+        for text in cli.permission_hold_reports(status, self.policy):
+            self.say(text)
+
     def _dispatch(self):
         status = self.ledger.status()
         observations = {row['profile_id']: row['data'] for row in status['observations']}
@@ -1832,6 +1845,7 @@ class Engine:
         holds = {pid for pid, data in observations.items() if data.get('availability') == 'permission_hold'}
         denied = {a['task_id'] for a in status['attempts']
                   if a['category'] == 'permission_denied' and a['profile_id'] in holds}
+        self._report_permission_holds(status, holds)
         work = []
         for row in self.ledger.plans():
             if row['stale'] or row['id'] in self.holds:

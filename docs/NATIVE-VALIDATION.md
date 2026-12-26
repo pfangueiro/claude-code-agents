@@ -10,6 +10,25 @@ Stop before step 5 if you only want the offline part. The full controller refere
 
 This guide records no results. Report only what you ran and saw.
 
+## Prove one edit first
+
+Step 5 needs a Claude session that can edit files without asking. Prove that before you spend
+attempts on it. Keep these results apart, because none of them proves the next one.
+
+1. **Native flags.** Step 1 below shows that the CLI lists the flags. It starts no session.
+2. **Authenticated Read.** A signed-in session that completes a `Read` call shows that sign-in
+   and reading work. It does not show that the session may edit.
+3. **Actual edit.** A real session changes the file and you see the change on disk. A message
+   that says the edit is done is not proof.
+
+[EDIT-PILOT.md](EDIT-PILOT.md) describes the last two with `scripts/edit-pilot.py`. Its
+`prepare` step builds the disposable pilot. Its probe starts a real session on your account, so
+run it only after you explicitly authorize that session. Use it only in the linked worktree of
+the disposable `calc.py` repository, with the controller under STOP.
+
+A successful probe covers that profile, role and location. It gives no authority for a plan, a
+commit or a real repository.
+
 ## What you need
 
 - macOS or Linux, Python 3.11 or newer as `python3`, and Git 2.38 or newer
@@ -216,9 +235,13 @@ waiting for new requests until you stop it.
 
 Claude keeps its own permission rules. If your settings do not let a non-interactive
 session edit files, the attempt is recorded as a permission problem and the run ends
-INCOMPLETE. Decide in your own Claude settings whether to allow edits, then queue
-`refresh-profile --state "$PILOT/state" --profile claude-1 --actor owner` and run again. The
-controller never adds a flag to skip permissions.
+INCOMPLETE. The run output and `status` then name the waiting task and the attempt. They name
+the denied tool only when the attempt log proves it.
+
+Run `stop` first. Decide in your own Claude settings whether to allow edits, and prove the
+change with the edit probe above. Only then queue
+`refresh-profile --state "$PILOT/state" --profile claude-1 --actor owner`, resume and run again.
+The refresh grants nothing by itself. The controller never adds a flag to skip permissions.
 
 ## 6. Accept the result yourself
 
@@ -311,6 +334,23 @@ cd "$SRC" && python3 -m unittest discover -s tests/codex -p test_controller_engi
 
 The disagreement test checks that the written procedure is complete. No code detects a
 disagreement for you.
+
+### Budget for the ten situations
+
+The existing tests in the last column start no model session. If you also try situations with
+real sessions, decide the budget first and write it down.
+
+- Set `max_attempts`, `attempt_seconds`, `max_total_seconds` and `max_no_progress` in the policy
+  of each pilot. Step 2 uses 2 attempts, 600 seconds, 3600 seconds and 2.
+- These limits apply to one plan. Nothing adds up the ten situations, so choose a total number
+  of sessions and a total time yourself and stop when you reach either.
+- A denied, quota or sign-in failure does not use up `max_attempts`, but each launch counts
+  toward the launch limit of its role. With one profile that limit is twice `max_attempts`.
+- No monetary cap is enforced. `max_cost_usd` accepts only `null` and cost is not measured, so
+  watch the usage page of your own account.
+- Read the `status` text after every run that is not PASS. Run `stop` when the same hold
+  returns, when the cause is unknown or when the budget is spent. Do not raise a limit to get
+  past a hold.
 
 ## 9. Publication is a separate decision
 
