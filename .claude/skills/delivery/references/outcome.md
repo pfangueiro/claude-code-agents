@@ -143,14 +143,21 @@ warning `disposition` or a fallback `status` outside the four listed, repeated
 readiness entries for one worker, repeated warning IDs and a result file path
 that is absolute, climbs out of the record directory, names no file (such as `.`) or holds a
 NUL character. Numbers must be finite, so `NaN`, `Infinity` and values beyond the range of a
-double such as `1e999` are INVALID, as is a record nested too deeply to read. Evidence should
-cover what the criterion claims. A criterion about every scene needs every scene checked,
-not a sample.
+double such as `1e999` are INVALID. Evidence should cover what the criterion claims. A
+criterion about every scene needs every scene checked, not a sample.
+
+A record may hold at most 512 arrays and objects open at the same time, counted over the
+whole file with the record object itself as the first. One more makes the record INVALID
+as nested too deeply. The count is taken before the file is parsed, so the answer is the
+same on every supported Python version. Brackets and braces inside quoted text are not
+counted, and escaped quotes and backslashes inside that text are read as JSON reads them. A
+file over the limit is reported as nested too deeply even when it is also malformed in
+another way. A malformed file within the limit is reported as not valid JSON.
 
 ## How values are compared
 
-`expected` and `observed` may hold any JSON value, nested to any depth, and must be exactly
-equal.
+`expected` and `observed` may hold any JSON value, nested as deeply as the record limit of
+512 open arrays and objects allows, and must be exactly equal.
 
 - Numbers compare by value with every written digit kept. Nothing is rounded to a double, so
   `9007199254740992.0` and `9007199254740993.0` differ, while `121`, `121.0` and `1.21e2` are

@@ -41,6 +41,7 @@ import hashlib
 import json
 import math
 import os
+import re
 from pathlib import Path, PurePosixPath, PureWindowsPath
 import stat
 
@@ -48,6 +49,9 @@ SCHEMA = 'mission-outcome/v1'
 EXIT = {'PASS': 0, 'FAIL': 1, 'INCOMPLETE': 3}
 EXIT_USAGE = 2
 MAX_RECORD_BYTES = 1_000_000
+MAX_OPEN_CONTAINERS = 512
+# One whole string (closed, or running to the end of the text) or one container delimiter.
+_STRING_OR_DELIMITER = re.compile(r'"(?:[^"\\]|\\.)*"?|[\[\]{}]', re.DOTALL)
 KINDS = ('measurable', 'qualitative')
 STATUSES = ('passed', 'failed', 'not_run')
 VERDICTS = ('met', 'not_met', 'unknown')
@@ -94,7 +98,7 @@ def _same(expected, observed) -> bool:
 
     Numbers compare by value without rounding, so 121 equals 121.0 while digits beyond float
     precision still count. A boolean equals only the same boolean, never 1 or 0. The walk is
-    iterative, so any depth the parser accepted is compared.
+    iterative, so every depth within the nesting limit is compared.
     """
     pending = [(expected, observed)]
     while pending:
@@ -116,6 +120,26 @@ def _same(expected, observed) -> bool:
         elif type(left) is not type(right) or left != right:
             return False
     return True
+
+
+def _check_depth(text: str) -> None:
+    """Refuse text that holds more than MAX_OPEN_CONTAINERS arrays and objects open at once.
+
+    The count covers the whole text and includes the root. Delimiters inside a quoted string
+    are skipped, with escaped quotes and escaped backslashes honoured. A closing delimiter
+    with nothing open is left for the parser to reject. This runs before parsing, so text
+    over the limit is refused on every interpreter, also when it is malformed in other ways.
+    """
+    depth = 0
+    for match in _STRING_OR_DELIMITER.finditer(text):
+        token = match.group()
+        if token in ('[', '{'):
+            depth += 1
+            if depth > MAX_OPEN_CONTAINERS:
+                raise InvalidRecord('record is nested too deeply (more than '
+                                    f'{MAX_OPEN_CONTAINERS} open arrays and objects)')
+        elif token in (']', '}') and depth:
+            depth -= 1
 
 
 def _unique_pairs(pairs):
@@ -242,7 +266,9 @@ def load_record(path: Path) -> dict:
     """Parse and shape-check a record. Raises InvalidRecord or OSError."""
     raw = _read_record(path)
     try:
-        record = json.loads(raw.decode('utf-8'), object_pairs_hook=_unique_pairs,
+        text = raw.decode('utf-8')
+        _check_depth(text)
+        record = json.loads(text, object_pairs_hook=_unique_pairs,
                             parse_float=_finite, parse_constant=_finite)
     except InvalidRecord:
         raise

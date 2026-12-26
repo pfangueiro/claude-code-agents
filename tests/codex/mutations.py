@@ -10,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_agent_eval
 import test_framework as acceptance
 import test_lint
+import test_mission_outcome
 
 
 def mutant(original, before, after):
@@ -126,6 +127,10 @@ def main():
          'test_incomplete_grader_supervision_is_unavailable',
          "            or child['descendantsOutlivedDeadline'] or child['signalsSent']):",
          '            or False):'),
+        # Mission outcome nesting limit moved by one, which only the exact boundary test catches.
+        ('mission outcome nesting limit', test_mission_outcome, 'outcome', test_mission_outcome.NestingLimit,
+         'test_loader_boundary_in_process',
+         '            if depth > MAX_OPEN_CONTAINERS:', '            if depth > MAX_OPEN_CONTAINERS + 1:'),
     ]
     for label, module, attr, case_class, test, before, after in cases:
         original = getattr(module, attr)

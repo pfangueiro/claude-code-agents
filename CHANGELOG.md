@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Limit mission outcome records to 512 open arrays and objects, counted before parsing, so deeply nested records are INVALID on every supported Python version.
+
 ### Added
 
 - Outcome check in both editions. `delivery/scripts/outcome.py check FILE` and
