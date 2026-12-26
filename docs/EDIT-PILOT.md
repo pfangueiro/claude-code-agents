@@ -34,9 +34,36 @@ also starts real Codex review sessions with your account and quota, and explains
 The helper adds no permission flag, changes no settings file and reads no credentials. It
 works only on the fixture described here and is no check for a real repository.
 
-A refused edit under your real profile is a gap in your own native settings. Nothing in this
-repository may close it for you. The helper, the controller and every agent leave your
-settings alone, and you decide whether to grant a scoped permission.
+A refused edit under your real profile can come from your own native settings or from a
+workspace that Claude does not trust. Nothing in this repository may change either for you.
+The helper, the controller and every agent leave your settings and your trust choices alone,
+and you decide whether to grant a scoped permission.
+
+## Workspace trust
+
+Read this before you create the toy. Its `.claude/settings.json` asks Claude to allow one
+Edit. That request may have no effect.
+
+- Claude applies allow rules from a project's settings file only after you have trusted that
+  workspace. Claude's guide explains this under
+  [project allow rules and workspace trust](https://code.claude.com/docs/en/settings#project-allow-rules-and-workspace-trust).
+- The probe uses `claude -p`, which shows no trust dialog. An untrusted toy therefore stays
+  untrusted, and Claude ignores the rule.
+- The task worktree uses the trust of its main checkout, which is `$PILOT/repo` here.
+
+Every pilot uses a new directory, so do not expect trust from an earlier pilot to carry over.
+You have two choices, and both are yours alone.
+
+- Leave the toy untrusted. The probe then shows what your other native settings allow.
+- Trust the toy after step 1 and before step 2. First read its four files, because trust
+  covers the whole workspace and more than this one rule. Then start `claude` yourself in
+  `$PILOT/repo` with the executable and config directory that the profile will use. Accept
+  the dialog only if you agree with what you read, and leave without sending a prompt. Check
+  that `git status` is still clean. Step 6 does not take that trust back.
+
+Trust does not promise that the rule will work, because other settings can still refuse the
+Edit. Only the probe shows the result. Never trust a real repository to make this pilot pass,
+and never use a flag that skips permission checks.
 
 ## What you need
 
@@ -57,7 +84,8 @@ CODEX_BIN=/absolute/path/to/codex
 ## 1. Create the toy repository
 
 The repository has four tracked files on branch `main` and no remote. One of them is
-`.claude/settings.json`, which allows the Edit tool for `calc.py` and nothing else. You
+`.claude/settings.json`, which asks Claude to allow the Edit tool for `calc.py` and nothing
+else. Claude ignores it while the workspace is untrusted, as *Workspace trust* explains. You
 write that file yourself as a deliberate choice for this toy. Do not copy it into a real
 project.
 
@@ -307,6 +335,27 @@ proves no edit. Only the PASS conditions above do.
 Every outcome other than PASS is a hold. Do not continue with this state. The helper does
 not retry and the state stays stopped.
 
+### The project rule line
+
+The line that starts with `project rule:` and the field `project_rule` in `report.json` tell
+you whether Claude warned that it ignored the toy's allow rule. The helper looks for the start
+of one known warning in the session's error log. It does so only after the session is shown to
+have ended and only while the log matches its recorded path, size and hash. It never shows
+text from that log.
+
+| Value | Meaning |
+| --- | --- |
+| `rule_ignored_untrusted` | Claude reported that it ignored the rule because the workspace is not trusted |
+| `not_seen` | The known warning is not in the log. This does not show that the workspace is trusted, and another Claude version may word the warning differently |
+| `unread` | The log was not read, is larger than 1 MiB or could not be verified. Nothing is known |
+
+This line never changes the result or the exit code. The warning alone does not prove why a
+call failed. It can also appear with a PASS when another of your settings allows the Edit.
+
+After `edit_denied` with `rule_ignored_untrusted`, keep the evidence and leave this state
+stopped, because its probe is used. Read *Workspace trust* and decide whether you want to
+trust a new toy. If you do, start again from step 1 in a new directory.
+
 ### Signals and their limits
 
 Ctrl-C, a closed terminal and `kill` send SIGINT, SIGHUP or SIGTERM. During the probe the
@@ -380,9 +429,9 @@ approve the candidate, even when the plan has one task. Without both reviews the
 INCOMPLETE. Then accept the result yourself as in step 6 of
 [NATIVE-VALIDATION.md](NATIVE-VALIDATION.md), for `calc.py` and `test_calc` only.
 
-If the probe or the attempt reports a refused edit, stop there. The permission gap is in
-your native settings under your real profile. Never let a tool or an agent fix it
-automatically. Decide it yourself, then start a new pilot from step 1.
+If the probe or the attempt reports a refused edit, stop there. The cause can be your native
+settings or an untrusted workspace, as *Workspace trust* explains. Never let a tool or an
+agent fix it automatically. Decide it yourself, then start a new pilot from step 1.
 
 ## 6. Clean up
 
@@ -434,6 +483,10 @@ one probe. The tests cover the following.
 - Refusals that prove no refused Edit and stay INCOMPLETE. These are a refused Read, a denial
   without a tool, another call id, another file, a result without an error, a session cut off
   before its end, a timeout and a refusal followed by a successful Edit.
+- The warning about an ignored project rule, with a refused Edit and with a PASS, and a
+  refused Edit without it. No text from the error log reaches the output or the report.
+- Error logs that are altered, too large, linked, missing or recorded under another path, and
+  lines that only resemble the warning.
 - A session that edits nothing and a forbidden tool.
 - Tool records the helper cannot vouch for, such as a result for another call id, a result
   whose error flag is no boolean, an Edit without the marker and a log line that is no JSON.

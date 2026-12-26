@@ -33,6 +33,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   [docs/EDIT-PILOT.md](docs/EDIT-PILOT.md) and the tests are in
   `tests/codex/test_edit_pilot.py`.
 
+- Project rule diagnostic in the edit pilot. `probe` now reports whether Claude warned that it
+  ignored the toy's allow rule because the workspace is not trusted. The new report field
+  `project_rule` is `rule_ignored_untrusted`, `not_seen` or `unread`, and the report version
+  is 5. The error log is read only after the session ended and only while it matches its
+  recorded path, size and hash. No log text is shown. The result and exit code never depend
+  on it, and `not_seen` does not show trust. The guide explains workspace trust before setup
+  and leaves that choice to the owner. Tests are in `tests/codex/test_edit_pilot.py`.
+
 - Permission hold explanation in controller `status` and `run` text (`82a8460`). It names the
   waiting task, the denied attempt and the owner's next step. It names the denied tool only
   when the attempt log still matches its recorded hash. Fields of `status --json`, routing

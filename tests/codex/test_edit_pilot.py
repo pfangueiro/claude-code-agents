@@ -10,6 +10,7 @@ its own fixture. The signal test owns its toy processes and waits until they are
 """
 import datetime
 import fcntl
+import hashlib
 import importlib.util
 import json
 import os
@@ -35,6 +36,9 @@ TEST_CALC = ('import unittest\n\nfrom calc import add\n\n\nclass AddTest(unittes
              "if __name__ == '__main__':\n    unittest.main()\n")
 SETTINGS = {'permissions': {'allow': ['Edit(/calc.py)']}}
 LOCK_NAME = 'sdlc-controller.lock'
+WARNING = ('Ignoring 1 permissions.allow entry from .claude/settings.json: '
+           'this workspace has not been trusted.')
+RAW_DETAIL = 'raw-log-detail-7c1d'
 
 FAKE_CLAUDE = '''#!{python} -I
 import json, os, re, sys, time
@@ -42,6 +46,8 @@ home = os.environ['CLAUDE_CONFIG_DIR']
 with open(os.path.join(home, 'launches.jsonl'), 'a') as handle:
     handle.write(json.dumps({{'argv': sys.argv, 'cwd': os.getcwd(), 'pid': os.getpid()}}) + '\\n')
 behavior = open(os.path.join(home, 'behavior')).read().strip()
+if os.path.exists(os.path.join(home, 'stderr')):
+    sys.stderr.write(open(os.path.join(home, 'stderr')).read())
 marker = re.search(r'^# edit-pilot-marker [0-9a-f]+$', sys.stdin.read(), re.M).group(0)
 target = os.path.join(os.getcwd(), 'calc.py')
 session = '11111111-2222-3333-4444-555555555555'
@@ -440,6 +446,30 @@ class EditPilotTest(unittest.TestCase):
         self.assert_refusal('deny-then-edit', unproven, content='edited')
         self.assert_refusal('deny-cut', unproven, refused=True)
 
+    def test_an_ignored_project_rule_is_reported_and_changes_no_verdict(self):
+        warned = f'{WARNING} {RAW_DETAIL}\n'
+        cases = (('deny', '', 1, ('FAIL', 'edit_denied'), 'not_seen'),
+                 ('deny', warned, 1, ('FAIL', 'edit_denied'), 'rule_ignored_untrusted'),
+                 ('edit', warned, 0, ('PASS', 'edit_confirmed'), 'rule_ignored_untrusted'))
+        for behavior, stderr, code, verdict, rule in cases:
+            with self.subTest(behavior=behavior, rule=rule):
+                fixture, worktree, _ = self.prepared(behavior)
+                (fixture.root / 'claude' / 'stderr').write_text(stderr)
+                done = fixture.expect(code, fixture.probe())
+                report = fixture.report()
+                self.assertEqual((report['outcome'], report['code']), verdict)
+                self.assertEqual((report['version'], report['project_rule']), (5, rule))
+                self.assertIn(f'project rule: {rule}. ', done.stdout)
+                self.assertEqual('does not prove why a call failed' in done.stdout, bool(stderr))
+                self.assertEqual('does not show that the workspace is trusted' in done.stdout, not stderr)
+                log = next((Path(report['attempt']) / 'process').glob('*/stderr.log'))
+                self.assertEqual(log.read_text(), stderr)
+                for shown in (done.stdout, done.stderr, json.dumps(report)):
+                    self.assertNotIn(RAW_DETAIL, shown)
+                    self.assertNotIn(WARNING, shown)
+                self.assert_untouched(fixture, 1)
+                self.assert_restored(fixture, worktree)
+
     def test_a_resumed_controller_is_refused_before_any_launch(self):
         fixture, _, _ = self.prepared()
         fixture.expect(0, fixture.controller('resume', '--state', str(fixture.state)))
@@ -572,16 +602,22 @@ class EditPilotTest(unittest.TestCase):
         self.assertFalse((fixture.root / 'codex' / 'launched').exists())
 
 
+def load_pilot():
+    """The helper as a module, with the import path left as it was."""
+    spec = importlib.util.spec_from_file_location('edit_pilot_under_test', PILOT)
+    module = importlib.util.module_from_spec(spec)
+    with mock.patch.object(sys, 'path', list(sys.path)):
+        spec.loader.exec_module(module)
+    return module
+
+
 class VerdictOverlapTest(unittest.TestCase):
     """The real step order, restore and verdict of a probe with a synthetic launch and
     synthetic Git facts. No process starts. Every report begins with the helper's defaults."""
 
     @classmethod
     def setUpClass(cls):
-        spec = importlib.util.spec_from_file_location('edit_pilot_under_test', PILOT)
-        cls.pilot = importlib.util.module_from_spec(spec)
-        with mock.patch.object(sys, 'path', list(sys.path)):
-            spec.loader.exec_module(cls.pilot)
+        cls.pilot = load_pilot()
 
     def probe(self, content='edited', signals=(), launch='ended', gap=None, status=(), moved=False,
               unread=None, tools_fail=False):
@@ -640,7 +676,9 @@ class VerdictOverlapTest(unittest.TestCase):
             return report
 
     def test_the_synthetic_probe_can_pass(self):
-        self.assert_verdict(('PASS', 'edit_confirmed'))
+        # Its outcome holds no log reference, so an unread diagnostic does not stop a pass.
+        report = self.assert_verdict(('PASS', 'edit_confirmed'))
+        self.assertEqual((report['project_rule'], report['errors']), ('unread', []))
 
     def test_verified_drift_outranks_a_signal_and_other_errors(self):
         term, stray = ('SIGTERM',), ('?? extra.txt',)
@@ -670,10 +708,83 @@ class VerdictOverlapTest(unittest.TestCase):
                 report = self.assert_verdict(('INCOMPLETE', 'process_unsettled'), content='garbled',
                                              signals=signals, **options)
                 self.assertEqual((report['file'], report['restore']), ('unread', 'not-attempted'))
+                self.assertEqual(report['project_rule'], 'unread')
 
     def test_a_launch_that_was_never_released_proves_no_drift(self):
         self.assert_verdict(('INCOMPLETE', 'not_launched'), launch='refused')
         self.assert_verdict(('INCOMPLETE', 'interrupted'), launch='refused', signals=('SIGTERM',))
+
+
+class ProjectRuleTest(unittest.TestCase):
+    """The stderr diagnostic against a synthetic attempt directory. No process starts."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.pilot = load_pilot()
+
+    def setUp(self):
+        root = Path(os.path.realpath(tempfile.mkdtemp(prefix='edit-pilot-stderr-')))
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        self.attempt = root / 'pilot-1'
+        self.log = self.pilot.providers.process_attempt(self.attempt) / 'stderr.log'
+        self.log.parent.mkdir(parents=True, mode=0o700)
+
+    def record(self, data):
+        """Write a private log and return the reference its lifecycle record would hold."""
+        self.log.write_bytes(data)
+        self.log.chmod(0o600)
+        return {'path': str(self.log), 'size': len(data), 'sha256': hashlib.sha256(data).hexdigest()}
+
+    def rule(self, reference):
+        return self.pilot._project_rule(self.attempt, SimpleNamespace(raw_logs={'stderr': reference}))
+
+    def test_only_the_known_start_of_a_line_counts(self):
+        known = WARNING.encode()
+        for data, rule in ((known, 'rule_ignored_untrusted'),
+                           (b'first\n' + known + b' more\nlast\n', 'rule_ignored_untrusted'),
+                           (b'\xff\n' + known, 'rule_ignored_untrusted'),
+                           (b'', 'not_seen'),
+                           (b'note ' + known, 'not_seen'),
+                           (b' ' + known, 'not_seen'),
+                           (known.lower(), 'not_seen'),
+                           (known.replace(b' not', b''), 'not_seen'),
+                           (known.replace(b'settings.json', b'settings.local.json'), 'not_seen'),
+                           (known.replace(b': ', b':\n'), 'not_seen')):
+            with self.subTest(data):
+                self.assertEqual(self.rule(self.record(data)), rule)
+
+    def test_a_log_that_cannot_be_vouched_for_is_unread(self):
+        known = WARNING.encode()
+        good = self.record(known)
+        self.assertEqual(self.rule(good), 'rule_ignored_untrusted')
+        other = self.log.with_name('other.log')
+        shutil.copy(self.log, other)
+        for reference in (None, {}, 'text', {**good, 'path': str(other)}, {**good, 'size': 1},
+                          {**good, 'size': None}, {**good, 'sha256': '0' * 64}):
+            with self.subTest(reference=reference):
+                self.assertEqual(self.rule(reference), 'unread')
+        for outcome in (None, SimpleNamespace(raw_logs=None), SimpleNamespace(raw_logs={})):
+            self.assertEqual(self.pilot._project_rule(self.attempt, outcome), 'unread')
+
+        def altered():
+            self.log.write_bytes(known.replace(b'1', b'2'))
+            self.log.chmod(0o600)
+
+        for name, replace in (('altered', altered), ('missing', lambda: None),
+                              ('symbolic link', lambda: self.log.symlink_to(other)),
+                              ('second hard link', lambda: os.link(other, self.log)),
+                              ('no regular file', lambda: os.mkfifo(self.log, 0o600))):
+            with self.subTest(name):
+                self.log.unlink(missing_ok=True)
+                replace()
+                self.assertEqual(self.rule(good), 'unread')
+
+    def test_the_size_limit_is_exact(self):
+        limit, known = self.pilot.STDERR_LIMIT, WARNING.encode() + b'\n'
+        self.assertEqual(self.rule(self.record(known.ljust(limit, b'x'))), 'rule_ignored_untrusted')
+        large = self.record(known.ljust(limit + 1, b'x'))
+        self.assertEqual(self.rule(large), 'unread')
+        self.assertEqual(self.rule({**large, 'size': limit}), 'unread')
 
 
 class GuideCleanupTest(unittest.TestCase):

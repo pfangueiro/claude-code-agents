@@ -67,6 +67,10 @@ POLL_SECONDS = 0.1
 EVIDENCE_NAME = 'edit-evidence'
 SIGNALS = (signal.SIGINT, signal.SIGHUP, signal.SIGTERM)
 STREAM_LIMIT = 16 << 20
+STDERR_LIMIT = 1 << 20
+# The start of the line Claude Code 2.1.355 writes when it ignores the fixture's one allow rule.
+UNTRUSTED_WARNING = (b'Ignoring 1 permissions.allow entry from .claude/settings.json: '
+                     b'this workspace has not been trusted.')
 ENGINE_ERRORS = (LedgerError, EngineError, inputs.InputError, inbox.RequestError, fx.SpecError,
                  fx.ToolchainError, process.ProcessError, cli.CliError, OSError)
 
@@ -530,6 +534,24 @@ def _tool_evidence(attempt, outcome):
     return calls, results, denials, None
 
 
+def _project_rule(attempt, outcome):
+    """'rule_ignored_untrusted' when a line of the settled session's stderr starts with the
+    known warning, 'not_seen' when none does and 'unread' when the log cannot be vouched for.
+    Diagnostic only. It runs after the verdict, raises nothing and returns no log text."""
+    try:
+        reference = outcome.raw_logs['stderr']
+        path = providers.process_attempt(attempt) / process.STDERR
+        if reference['path'] != str(path) or reference['size'] > STDERR_LIMIT:
+            return 'unread'
+        data = providers._read_owned(path, STDERR_LIMIT)
+        if len(data) != reference['size'] or hashlib.sha256(data).hexdigest() != reference['sha256']:
+            return 'unread'
+    except Exception:  # any gap in this evidence has the one stable name 'unread'
+        return 'unread'
+    seen = any(line.startswith(UNTRUSTED_WARNING) for line in data.splitlines())
+    return 'rule_ignored_untrusted' if seen else 'not_seen'
+
+
 def _denial_records(event):
     """The (call id, tool name) pairs of one event's denial records. A record that lacks
     either name proves nothing about a tool and is left out."""
@@ -650,7 +672,7 @@ def _run_probe(ledger, state, context, evidence, interrupts):
     worktree, profile = context['worktree'], context['profile']
     marker = MARKER_PREFIX + secrets.token_hex(8)
     edited = CALC + marker.encode() + b'\n'
-    report = {'version': 4, 'started_at': ledger_mod._now(), 'state': state, 'plan_id': context['plan'],
+    report = {'version': 5, 'started_at': ledger_mod._now(), 'state': state, 'plan_id': context['plan'],
               'task_id': TASK_ID, 'role': 'implement', 'worktree': worktree, 'head': context['facts']['head'],
               'branch': context['facts']['branch'], 'profile': profile, 'marker': marker,
               'attempt': None, 'argv': None, 'launched': False, 'stop_status': None,
@@ -659,7 +681,7 @@ def _run_probe(ledger, state, context, evidence, interrupts):
               'session_id': None, 'observed_model': None, 'tools': [], 'forbidden_tools': [],
               'tool_evidence': 'not-read', 'edit_proven': False, 'edit_refused': False, 'file': 'unread',
               'restore': 'not-attempted', 'other_changes': [], 'tree_restored': None,
-              'ledger_unchanged': False}
+              'ledger_unchanged': False, 'project_rule': 'unread'}
     mark = _step(report, 'ledger', _ledger_mark, ledger, state)
     report['argv'] = _step(report, 'argv', lambda: list(providers.build_launch(providers.Invocation(
         profile['provider'], profile['executable'], worktree, 'x', 'argv', profile['config_dir'])).argv))
@@ -681,6 +703,8 @@ def _run_probe(ledger, state, context, evidence, interrupts):
     report['ledger_unchanged'] = mark is not None and _step(report, 'ledger', _ledger_mark, ledger, state) == mark
     report['signals'] = list(interrupts.seen)
     report['outcome'], report['code'] = _verdict(report)
+    if report['settled']:
+        report['project_rule'] = _project_rule(attempt, outcome)
     report['ended_at'] = ledger_mod._now()
     return report
 
@@ -702,6 +726,16 @@ HOLDS = {
     'permission_unproven': 'A permission was refused and the log does not prove a refused Edit of '
                            'calc.py in a session that ended cleanly. Read the report before you decide '
                            'anything. ',
+}
+PROJECT_RULE_NOTES = {
+    'rule_ignored_untrusted': 'Claude reported that it ignored the allow rule in .claude/settings.json of '
+                              'the toy because the workspace is not trusted. This alone does not prove why '
+                              'a call failed, and it does not change the result. Read "Workspace trust" in '
+                              'docs/EDIT-PILOT.md before you decide anything.',
+    'not_seen': 'The known warning about an ignored project rule was not seen. This does not show that the '
+                'workspace is trusted.',
+    'unread': 'The error log of the session was not read or could not be verified, so nothing is known '
+              'about an ignored project rule.',
 }
 
 
@@ -742,6 +776,7 @@ def cmd_probe(args):
           f"signals: {', '.join(report['signals']) or 'none'}\n"
           f"tools: {', '.join(report['tools']) or 'none seen'}\n"
           f"file: {report['file']}; restore: {report['restore']}; tree restored: {report['tree_restored']}\n"
+          f"project rule: {report['project_rule']}. {PROJECT_RULE_NOTES[report['project_rule']]}\n"
           f"report: {path}")
     for error in report['errors']:
         print(f'failed step: {error}')
