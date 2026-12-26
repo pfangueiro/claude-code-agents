@@ -4,6 +4,7 @@ Offline. Reads canonical sources, builds the Codex edition in memory and install
 disposable roots. These checks prove packaging, pointer resolution and required content. They do
 not measure whether an agent follows the contract.
 """
+import json
 from pathlib import Path
 import re
 import shutil
@@ -23,6 +24,7 @@ from test_documentation import heading_slugs, local_targets
 RULE = ROOT / '.claude/rules/delivery.md'
 COORDINATION = ROOT / '.claude/lib/agent-coordination.md'
 PATTERNS = ROOT / '.claude/lib/sdlc-patterns.md'
+TEMPLATES = ROOT / '.claude/lib/agent-templates.json'
 RULES = '.codex/framework/rules.md'
 HEADING = '## Role reporting'
 MODELS = {
@@ -183,6 +185,14 @@ class CategoryMapping(unittest.TestCase):
                 self.assertNotIn('**Recommended Agents**', text)
                 self.assertNotIn('## Priority Rules', text)
                 self.assertNotRegex(text, r'(?m)^Agents: ')
+        with self.subTest(TEMPLATES.name):
+            library = json.loads(TEMPLATES.read_text())
+            # Any other top-level key could hold a second mapping under a new name.
+            self.assertEqual(set(library), {'templates'})
+            self.assertEqual(set(library['templates']), set(f.source_inventory()['agents']))
+        with self.subTest('meta-agent template cites the mapping'):
+            analyze = json.loads(TEMPLATES.read_text())['templates']['meta-agent']['instructions']['analyze']
+            self.assertRegex(analyze, r'category mapping in sdlc-patterns\.md')
 
     def test_urgency_leadership_and_dependency_are_separate(self):
         body = section(COORDINATION.read_text(), '## Urgency, Leadership and Dependency')

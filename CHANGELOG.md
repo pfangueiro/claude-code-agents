@@ -388,7 +388,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Specialist selection guidance (`97f2faf`). `sdlc-patterns.md` now holds one mapping from
   category to candidate specialists, and neither category nor severity forces a model.
-  The security and documentation agents no longer instruct a model change.
+  The security and documentation agents no longer instruct a model change. The older
+  conflicting phase list in `agent-templates.json` is removed, and its `meta-agent`
+  template now cites the mapping in `sdlc-patterns.md`. All 13 templates remain.
 
 - Agent evaluation support and verification grading now reports deterministic unknowns and
   flags free prose content as unassessed. Verdicts are unchanged, and the cross-domain
