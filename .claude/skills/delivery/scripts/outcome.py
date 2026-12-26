@@ -3,6 +3,7 @@
 
 Usage
     python3 scripts/outcome.py check FILE
+    python3 scripts/outcome.py check FILE --receipts MANIFEST
 
 Reads one mission-outcome/v1 JSON record and prints a JSON verdict (standard library only,
 Python 3.11+). Exit 0 PASS, 1 FAIL, 2 usage error or invalid record, 3 INCOMPLETE. A known
@@ -31,6 +32,13 @@ to compare SHA-256 digests. Listed files must be regular files at relative paths
 record directory, and symlinks, pipes and other special files are refused without blocking.
 It fetches nothing, runs no command and writes no file.
 
+Receipts. The optional --receipts MANIFEST flag is for engineering work on a commit. It names
+one verified-handoff manifest, and the receipt verifier shipped in the sibling verified-handoff
+skill then confirms every check the record counts as passed. Nothing is searched for and no
+check or manifest command is run. Without the flag the behavior and the report are unchanged.
+A verified receipt shows that a command ran on that commit with unaltered logs. It is separate
+from the consistency of the record and from independent review, which stays a recorded claim.
+
 Schema, a working example and finding codes are in references/outcome.md in this skill.
 """
 from __future__ import annotations
@@ -44,6 +52,7 @@ import os
 import re
 from pathlib import Path, PurePosixPath, PureWindowsPath
 import stat
+import types
 
 SCHEMA = 'mission-outcome/v1'
 EXIT = {'PASS': 0, 'FAIL': 1, 'INCOMPLETE': 3}
@@ -63,6 +72,20 @@ PROOF_FIELDS = ('result', 'reference', 'observation')
 NUMBERS = (int, Decimal)
 LIMITS = ('Consistency check of a human or agent written record only. It does not establish '
           'that observations are true or that reviewers are independent in fact.')
+RECEIPT_SCHEMA = 'verified-handoff/evidence-receipt/v1'
+COMMIT_ID = re.compile(r'[0-9a-f]{40}|[0-9a-f]{64}')
+# The receipt verifier lives in the sibling skill, under the name each edition installs.
+VERIFIER_SKILLS = {'delivery': 'verified-handoff', 'sdlc-delivery': 'sdlc-verified-handoff'}
+VERIFIER_NAMES = ('load_manifest', 'verify_check', 'ManifestError')
+RECEIPT_STATES = ('verified', 'rejected', 'pending', 'unbound', 'unverified')
+RECEIPT_CODES = {'rejected': 'receipt-rejected', 'pending': 'receipt-missing',
+                 'unbound': 'receipt-unbound', 'unverified': 'receipt-unverified'}
+RECEIPT_SCOPE = ('Three separate things are reported. Consistency is what the record states '
+                 'about itself. Verified execution means a receipt shows the declared command '
+                 'ran on the commit named by result.id and its logs are unaltered, which does '
+                 'not show who ran it, that the manifest was written before the work or that '
+                 'the checks cover the criteria. Independent review remains a recorded claim '
+                 'that no receipt verifies.')
 
 
 class InvalidRecord(ValueError):
@@ -322,12 +345,126 @@ def _sha256(base: Path, relative: str) -> str | None:
         return None
 
 
+class VerifierUnavailable(Exception):
+    """The sibling receipt verifier cannot be used. Carries a fixed reason code."""
+
+
+def _load_verifier(script: Path) -> types.ModuleType:
+    """Load evidence.py from the sibling verified-handoff skill of this script and nowhere else.
+
+    The location is derived from this file alone, never from the working directory, the
+    record, the manifest or the import path. The source is read from a regular file that is
+    not a symlink and compiled in memory, so no cached bytecode is read or written.
+    """
+    skill = script.resolve().parent.parent
+    sibling = VERIFIER_SKILLS.get(skill.name)
+    if sibling is None:
+        raise VerifierUnavailable('verifier-location-unknown')
+    path = skill.parent / sibling / 'scripts' / 'evidence.py'
+    try:
+        flags = os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0)
+        with os.fdopen(os.open(path, flags), 'rb') as handle:
+            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                raise VerifierUnavailable('verifier-not-regular-file')
+            source = handle.read()
+    except OSError as err:
+        raise VerifierUnavailable('verifier-missing') from err
+    module = types.ModuleType('verified_handoff_evidence')
+    module.__file__ = str(path)
+    try:
+        exec(compile(source, str(path), 'exec', dont_inherit=True), module.__dict__)
+    except Exception as err:  # any load failure of the helper means it cannot verify
+        raise VerifierUnavailable('verifier-not-loadable') from err
+    if getattr(module, 'SCHEMA', None) != RECEIPT_SCHEMA or not all(
+            callable(getattr(module, name, None)) for name in VERIFIER_NAMES):
+        raise VerifierUnavailable('verifier-not-v1')
+    return module
+
+
+class _Receipts:
+    """Binds recorded checks to one verified-handoff manifest and verifies their receipts.
+
+    A recorded check is bound when its ID equals a manifest label, its reference equals that
+    entry's resultFile and the entry's expectedSha equals result.id. Only a bound check is
+    handed to the verifier. Reasons are fixed codes and never echo manifest or receipt text.
+    """
+
+    def __init__(self, manifest: Path, script: Path, result_id: str):
+        self.result_id = result_id
+        self.problem: tuple[str, str] | None = None
+        self.entries: dict[str, dict] = {}
+        self.results: dict[str, dict] = {}
+        self.verify_check = None
+        try:
+            verifier = _load_verifier(script)
+        except VerifierUnavailable as err:
+            self.problem = ('receipt-verifier-unavailable', str(err))
+            return
+        try:
+            entries = verifier.load_manifest(manifest)
+        except verifier.ManifestError as err:
+            self.problem = ('receipt-manifest-invalid', str(err))
+            return
+        except (OSError, ValueError, RecursionError):
+            self.problem = ('receipt-manifest-invalid', 'manifest-unreadable')
+            return
+        self.entries = {entry['label']: entry for entry in entries}
+        self.verify_check = verifier.verify_check
+
+    def _verified(self, entry: dict) -> tuple[str, list[str]]:
+        try:
+            status, reasons = self.verify_check(entry)
+        except (OSError, ValueError, RecursionError):
+            return 'unverified', ['receipt-unreadable']
+        if status not in ('verified', 'rejected', 'pending'):
+            return 'unverified', ['verifier-status-unknown']
+        return status, [reason for reason in reasons if isinstance(reason, str)]
+
+    def _judge(self, check_id: str, reference: str) -> tuple[str, list[str]]:
+        if self.problem:
+            return 'unverified', [self.problem[1]]
+        entry = self.entries.get(check_id)
+        if entry is None:
+            return 'unbound', ['label-not-in-manifest']
+        reasons = []
+        if reference != '/'.join(entry['resultParts']):
+            reasons.append('reference-not-receipt-path')
+        if entry['expectedSha'] is None:
+            reasons.append('receipt-not-for-a-commit')
+        elif entry['expectedSha'] != self.result_id:
+            reasons.append('manifest-sha-not-result')
+        return ('unbound', reasons) if reasons else self._verified(entry)
+
+    def state(self, check_id: str, reference: str) -> dict:
+        """Receipt state of one recorded check, judged once."""
+        if check_id not in self.results:
+            status, reasons = self._judge(check_id, reference)
+            self.results[check_id] = {'id': check_id, 'status': status, 'reasons': reasons}
+        return self.results[check_id]
+
+    def unrecorded(self) -> list[dict]:
+        """Manifest checks on this commit that the record does not count as passed.
+
+        A rejected or missing receipt among them still matters, so a failed check cannot be
+        left out of the record to reach PASS.
+        """
+        found = []
+        for label, entry in self.entries.items():
+            if label in self.results or entry['expectedSha'] != self.result_id:
+                continue
+            status, reasons = self._verified(entry)
+            if status != 'verified':
+                found.append({'id': label, 'status': status, 'reasons': reasons})
+        return found
+
+
 class _Review:
     """Collects findings while one record is compared against its own plan."""
 
-    def __init__(self, record: dict, base: Path):
+    def __init__(self, record: dict, base: Path, receipts: _Receipts | None = None):
         self.record = record
         self.base = base
+        self.receipts = receipts
         self.findings: list[dict] = []
         # Findings raised while each requirement was judged. Subjects are free text shared with
         # check, warning and worker IDs, so a matching subject alone never ties a finding to one.
@@ -345,11 +482,54 @@ class _Review:
     def is_current(self, item: dict) -> bool:
         return bool(self.result_id) and _text(item.get('result')) == self.result_id
 
-    def passed_now(self, check_id: str) -> bool:
-        """A check counts as passed only on this result and with a log reference."""
+    def claimed(self, check_id: str) -> bool:
+        """The record states that a check passed on this result and cites a log reference."""
         item = self.checks.get(check_id)
         return (bool(item) and item.get('status') == 'passed' and self.is_current(item)
                 and bool(_text(item.get('reference'))))
+
+    def receipt(self, check_id: str) -> dict | None:
+        """Receipt state of a claimed check, or None when receipts were not requested."""
+        if self.receipts is None:
+            return None
+        return self.receipts.state(check_id, _text(self.checks[check_id].get('reference')))
+
+    def passed_now(self, check_id: str) -> bool:
+        """A check counts as passed only on this result and with a log reference.
+
+        With receipts requested it also needs a verified receipt.
+        """
+        if not self.claimed(check_id):
+            return False
+        state = self.receipt(check_id)
+        return state is None or state['status'] == 'verified'
+
+    def note_receipt(self, subject: str, state: dict) -> None:
+        """A rejected receipt contradicts the record and fails. Any other gap is missing evidence."""
+        status = state['status']
+        if status == 'verified':
+            return
+        reasons = ', '.join(state['reasons']) or 'no reason given'
+        self.note('fail' if status == 'rejected' else 'incomplete', RECEIPT_CODES[status],
+                  subject, f'check "{state["id"]}" has no verified receipt ({reasons})')
+
+    def receipt_mode(self) -> None:
+        """Findings of the explicit receipts mode that belong to no single requirement."""
+        if self.receipts is None:
+            return
+        if not COMMIT_ID.fullmatch(self.record['result'].get('id') or ''):
+            self.missing('receipt-result-not-commit', 'result',
+                         'with receipts result.id is a full lowercase commit SHA of 40 or 64 '
+                         'hex digits')
+        if self.receipts.problem:
+            self.missing(self.receipts.problem[0], 'receipts', self.receipts.problem[1])
+        planned = {name for item in self.record['plan']['requirements']
+                   for name in _strings(item.get('checks'))}
+        for check_id in self.checks:
+            if check_id not in planned and self.claimed(check_id):
+                self.note_receipt(check_id, self.receipt(check_id))
+        for state in self.receipts.unrecorded():
+            self.note_receipt(state['id'], state)
 
     def witnessed(self, item: dict) -> bool:
         """Readiness proof is bound to this result and carries a reference and an observation."""
@@ -445,6 +625,9 @@ class _Review:
 
     def declared_checks(self, requirement: dict) -> None:
         rid = _text(requirement['id'])
+        if self.receipts is not None and not _strings(requirement.get('checks')):
+            self.missing('receipt-check-undeclared', rid,
+                         'with receipts every requirement plans at least one check')
         for check_id in dict.fromkeys(_strings(requirement.get('checks'))):
             item = self.checks.get(check_id)
             if item is None or item.get('status') not in ('passed', 'failed'):
@@ -455,6 +638,8 @@ class _Review:
                 self.note('fail', 'check-failed', rid, f'planned check "{check_id}" failed')
             elif not _text(item.get('reference')):
                 self.missing('check-missing', rid, f'check "{check_id}" cites no log or reference')
+            elif self.receipts is not None:
+                self.note_receipt(rid, self.receipt(check_id))
 
     def specification(self, requirement: dict) -> None:
         criterion = _text(requirement.get('criterion'))
@@ -532,7 +717,15 @@ class _Review:
             self.owned[_text(requirement['id'])] = self.findings[start:]
         for rid in judged:
             self.missing('requirement-unplanned', rid, 'assessed requirement is not in the plan')
+        self.receipt_mode()
         return self.report(requirements)
+
+    def receipt_report(self) -> dict:
+        states = list(self.receipts.results.values()) + self.receipts.unrecorded()
+        tally = [state['status'] for state in states]
+        return {'schema': RECEIPT_SCHEMA,
+                **{status: tally.count(status) for status in RECEIPT_STATES},
+                'checks': states, 'scope': RECEIPT_SCOPE}
 
     def report(self, requirements: list[dict]) -> dict:
         levels = {finding['level'] for finding in self.findings}
@@ -559,26 +752,39 @@ class _Review:
             'warnings_unresolved': codes.count('warning-unresolved'),
             'blockers': codes.count('blocker-open'),
         }
-        return {'schema': 'mission-outcome-verdict/v1', 'verdict': verdict,
-                'mission': _text(self.record.get('mission')), 'result': self.result_id,
-                'counts': counts, 'requirements': states, 'findings': self.findings,
-                'limits': LIMITS}
+        report = {'schema': 'mission-outcome-verdict/v1', 'verdict': verdict,
+                  'mission': _text(self.record.get('mission')), 'result': self.result_id,
+                  'counts': counts, 'requirements': states, 'findings': self.findings,
+                  'limits': LIMITS}
+        if self.receipts is not None:
+            report['receipts'] = self.receipt_report()
+        return report
 
 
-def evaluate(record: dict, base: Path) -> dict:
-    """Judge a shape-checked record. Relative result files resolve against base."""
-    return _Review(record, base).run()
+def evaluate(record: dict, base: Path, manifest: Path | None = None) -> dict:
+    """Judge a shape-checked record. Relative result files resolve against base.
+
+    A manifest turns on the explicit receipts mode. Without one nothing about receipts is read.
+    """
+    if manifest is None:
+        return _Review(record, base).run()
+    result_id = record['result'].get('id') or ''
+    return _Review(record, base, _Receipts(manifest, Path(__file__), result_id)).run()
 
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(prog='outcome.py', description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest='command', required=True)
-    commands.add_parser('check', help='judge one mission outcome record').add_argument('file')
+    check = commands.add_parser('check', help='judge one mission outcome record')
+    check.add_argument('file')
+    check.add_argument('--receipts', metavar='MANIFEST',
+                       help='also verify recorded checks against this verified-handoff manifest')
     args = parser.parse_args(argv)
     path = Path(args.file)
+    manifest = None if args.receipts is None else Path(args.receipts)
     try:
-        report = evaluate(load_record(path), path.resolve().parent)
+        report = evaluate(load_record(path), path.resolve().parent, manifest)
     except (InvalidRecord, OSError, RecursionError) as err:
         detail = 'record is nested too deeply' if isinstance(err, RecursionError) else str(err)
         report = {'schema': 'mission-outcome-verdict/v1', 'verdict': 'INVALID',

@@ -193,11 +193,113 @@ and the state of each requirement. It gives no percentage or score. A planned ch
 as passed only when it passed on the current result and cites a log reference, and a check
 ID repeated within one requirement is reported once.
 
+## Verified receipts for engineering work
+
+This mode is optional and off unless the flag is given. Without `--receipts` the gate
+behaves and reports exactly as described above, and a result identity such as `cut-3` stays
+valid. Use the flag when the result is a commit and the planned checks are commands.
+
+```bash
+python3 scripts/outcome.py check outcome.json --receipts evidence/manifest.json
+```
+
+The workflow has four steps.
+
+1. Commit the result and note its full SHA. Use it as `result.id` and as the `result` of
+   every check, judgment and evidence item
+2. Write the manifest in a folder outside the checkout, with one entry per planned check
+3. Record each check on that commit with the verified-handoff recorder, which is
+   `evidence.py run` with `--cwd`, `--out-dir`, `--label` and `--expected-sha`, followed by
+   `--` and the command. Use a new folder below the manifest folder for each `--out-dir`
+4. In the record give each check the manifest label as its `id` and the manifest
+   `resultFile` as its `reference`, then run the gate with the flag
+
+A manifest for two checks looks like this. It is the `verify` manifest of verified-handoff
+and can also be checked with `evidence.py verify --manifest`.
+
+```json
+{
+  "checks": [
+    {
+      "label": "unit",
+      "cwd": "/work/checkout",
+      "command": {"executable": "python3", "args": ["-m", "unittest", "discover", "-s", "tests"]},
+      "resultFile": "unit/result.json",
+      "expectedSha": "3f2a9c1e5b7d4a6088c1e2f3a4b5c6d7e8f90a1b"
+    },
+    {
+      "label": "lint",
+      "cwd": "/work/checkout",
+      "command": {"executable": "python3", "args": ["-m", "compileall", "-q", "src"]},
+      "resultFile": "lint/result.json",
+      "expectedSha": "3f2a9c1e5b7d4a6088c1e2f3a4b5c6d7e8f90a1b"
+    }
+  ]
+}
+```
+
+The matching record entries are these.
+
+```text
+"result": {"id": "3f2a9c1e5b7d4a6088c1e2f3a4b5c6d7e8f90a1b"}
+"checks": [
+  {"id": "unit", "result": "3f2a9c1e5b7d4a6088c1e2f3a4b5c6d7e8f90a1b", "status": "passed", "reference": "unit/result.json"},
+  {"id": "lint", "result": "3f2a9c1e5b7d4a6088c1e2f3a4b5c6d7e8f90a1b", "status": "passed", "reference": "lint/result.json"}
+]
+```
+
+With the flag the gate adds these rules.
+
+- `result.id` is a full commit SHA of 40 or 64 lowercase hex digits, with no surrounding space
+- Every requirement plans at least one check
+- Every check the record counts as passed on this result needs a verified receipt, whether
+  it is planned or only recorded. Its `id` equals one manifest `label`, its `reference`
+  equals that entry's `resultFile` exactly and the entry's `expectedSha` equals `result.id`
+- A check counts as passed, also for probe evidence and the `checks_passed` count, only
+  when its receipt is verified
+- A manifest entry for this commit that the record does not count as passed is verified as
+  well, so a failed check cannot be left out of the record
+
+Verification is done by the verified-handoff verifier and is not repeated here. The gate
+loads `evidence.py` from the sibling skill folder of the running script, which is
+`verified-handoff` beside `delivery` in the Claude edition and `sdlc-verified-handoff`
+beside `sdlc-delivery` in the Codex edition. It looks nowhere else, so the working
+directory, the import path, the record and the manifest cannot supply another verifier.
+The verifier checks the closed v1 receipt schema, the label, folder, command and commit, a
+clean and unchanged input, a passed gate and the recorded size and SHA-256 of both logs.
+No check and no manifest command is run, and nothing is written.
+
+| Finding | Level | Meaning |
+| --- | --- | --- |
+| `receipt-rejected` | FAIL | A receipt exists and contradicts the record, such as an altered or missing log, another command, label or commit, or a gate that did not pass |
+| `receipt-missing` | INCOMPLETE | The manifest names a receipt that is not there |
+| `receipt-unbound` | INCOMPLETE | The check has no manifest label, cites another reference, or the manifest entry is for another commit or for an unversioned source |
+| `receipt-unverified` | INCOMPLETE | Nothing could be verified because the verifier or the manifest is unusable |
+| `receipt-verifier-unavailable` | INCOMPLETE | The sibling verifier is absent, a symlink, not loadable or not v1 |
+| `receipt-manifest-invalid` | INCOMPLETE | The manifest is absent, a symlink, not valid or names no checks |
+| `receipt-result-not-commit` | INCOMPLETE | `result.id` is not a full lowercase commit SHA |
+| `receipt-check-undeclared` | INCOMPLETE | A requirement plans no check |
+
+A known failure still dominates missing evidence. The report gains a `receipts` section
+with the count of `verified`, `rejected`, `pending`, `unbound` and `unverified` checks,
+the state and fixed reason codes of each check and a `scope` text.
+
+The report keeps three things apart.
+
+- Consistency is what the record states about itself. It is checked in both modes
+- Verified execution means a receipt shows that the declared command ran on the commit
+  named by `result.id` and that its logs are unaltered. It does not show who ran the
+  command, that the manifest was written before the work or that the checks cover the criteria
+- Independent review stays a recorded claim. No receipt verifies it, and a record with
+  verified receipts and a reviewer who is also a producer is still INCOMPLETE
+
 ## Limits
 
 The gate checks that a record written by people or agents is complete and consistent. It
 cannot establish that an observation is true, that the reviewer was independent in fact or
 that the criteria were the right ones. It reads only the record and the listed result files
 from local disk. Both must be regular files. Pipes and other special files are refused
-without blocking, and a record over 1 MB is refused before it is read. It fetches nothing, runs no command and writes no file. It is separate from
-verified-handoff receipts and does not replace exact-input receipts or independent review.
+without blocking, and a record over 1 MB is refused before it is read. It fetches nothing, runs no command and writes no file. Without `--receipts` it is separate
+from verified-handoff receipts. With the flag it also reads the manifest, the receipts and
+their logs and loads the sibling verifier. In both modes it does not replace recording
+exact-input receipts or independent review.
