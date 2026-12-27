@@ -41,7 +41,7 @@ WARNING = ('Ignoring 1 permissions.allow entry from .claude/settings.json: '
 RAW_DETAIL = 'raw-log-detail-7c1d'
 
 FAKE_CLAUDE = '''#!{python} -I
-import json, os, re, sys, time
+import json, os, re, signal, sys, time
 home = os.environ['CLAUDE_CONFIG_DIR']
 with open(os.path.join(home, 'launches.jsonl'), 'a') as handle:
     handle.write(json.dumps({{'argv': sys.argv, 'cwd': os.getcwd(), 'pid': os.getpid()}}) + '\\n')
@@ -66,6 +66,16 @@ def tool(number, name, error=False, answers=None, **inputs):
 def append_marker():
     with open(target, 'a') as handle:
         handle.write(marker + '\\n')
+
+def hold_ending(signum, _frame):
+    # Asked to end. Stay until the test releases the session, then end by the same signal.
+    # The supervisor's grace period bounds this wait, and the limit here covers its loss.
+    open(os.path.join(home, 'ending'), 'w').close()
+    limit = time.monotonic() + 60
+    while not os.path.exists(os.path.join(home, 'release')) and time.monotonic() < limit:
+        time.sleep(0.02)
+    signal.signal(signum, signal.SIG_DFL)
+    os.kill(os.getpid(), signum)
 
 emit({{'type': 'system', 'subtype': 'init', 'session_id': session, 'cwd': os.getcwd(),
       'model': 'synthetic-fixture', 'tools': []}})
@@ -117,6 +127,7 @@ if behavior == 'deny-cut':
 if behavior in ('garble-report', 'edit-report'):  # a file at the report path blocks the report
     open(os.path.join(os.path.dirname(home), 'edit-evidence', 'report.json'), 'x').close()
 if behavior in ('edit-sleep', 'garble-sleep'):
+    signal.signal(signal.SIGTERM, hold_ending)
     open(os.path.join(home, 'edited'), 'w').close()
 if behavior in ('sleep', 'edit-sleep', 'garble-sleep', 'deny-sleep'):
     time.sleep(120)
@@ -480,6 +491,8 @@ class EditPilotTest(unittest.TestCase):
 
     def interrupt(self, fixture, signals):
         """Probe a toy session that changes calc.py and keeps running, then send the signals.
+        The first one starts the teardown. The session holds it open until the others are sent,
+        so none can arrive after the pilot returned its handlers.
         Returns (exit code, stderr, session pid)."""
         pilot = subprocess.Popen([sys.executable, '-I', '-B', str(PILOT), *fixture.probe_args()],
                                  env=fixture.env, cwd=fixture.root, stdout=subprocess.PIPE,
@@ -488,9 +501,15 @@ class EditPilotTest(unittest.TestCase):
         self.wait_for((fixture.root / 'claude' / 'edited').exists, 60, 'the toy session did not edit')
         session = fixture.launches()[0]['pid']
         self.assertTrue(alive(session))
-        for signum in signals:
+        first, *repeated = signals
+        pilot.send_signal(first)
+        self.wait_for((fixture.root / 'claude' / 'ending').exists, 60, 'the session was not asked to end')
+        for signum in repeated:
             pilot.send_signal(signum)
-            time.sleep(0.05)
+        # The handlers return only after the lock is released, so a held lock proves the order.
+        with self.assertRaises(BlockingIOError, msg='the lock was released during the teardown'):
+            fixture.lock()
+        (fixture.root / 'claude' / 'release').touch()
         _, stderr = pilot.communicate(timeout=90)
         return pilot.returncode, stderr, session
 
@@ -506,6 +525,7 @@ class EditPilotTest(unittest.TestCase):
         self.assertEqual((report['outcome'], report['code']), ('INCOMPLETE', 'interrupted'))
         self.assertEqual(report['signals'][0], 'SIGTERM')
         self.assertLessEqual({'SIGTERM', 'SIGHUP', 'SIGINT'}, set(report['signals']))
+        self.assertEqual(report['signals'].count('SIGTERM'), 2, report['signals'])
         self.assertEqual((report['launched'], report['settled'], report['lifecycle_gap'],
                           report['stop_status']), (True, True, None, 'owned'))
         self.assertEqual((report['file'], report['restore']), ('edited', 'restored'))
