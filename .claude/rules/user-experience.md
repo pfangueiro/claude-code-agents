@@ -40,6 +40,10 @@ genuinely conflict.
 
 ## Work Efficiently, Keep the Evidence
 
+- Match the effort to the request. Answer a question directly. For other work pick a
+  simple, standard or complex level from the delivery skill's
+  `references/acceptance-by-task.md` (*Execution levels*). Name the level to the user only
+  when it changes what they should expect.
 - Plan coherent tasks. Run dependency-safe work in parallel only when it actually helps,
   and use one independent reviewer where review is required.
 - Choose checks with /delivery's `references/acceptance-by-task.md`; do not rerun a full

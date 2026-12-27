@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import copy
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -16,10 +17,22 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 REPO = Path(__file__).resolve().parents[2]
 SCRIPT = REPO / '.claude/skills/delivery/scripts/outcome.py'
 REFERENCE = REPO / '.claude/skills/delivery/references/outcome.md'
+
+
+def load_script():
+    """The gate as an importable module, for the few cases that call it in process."""
+    spec = importlib.util.spec_from_file_location('mission_outcome', SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+outcome = load_script()
 RESULT = 'candidate-2'
 PASS, FAIL, USAGE, INCOMPLETE = 0, 1, 2, 3
 
@@ -690,13 +703,129 @@ class MalformedData(OutcomeCase):
                 self.check(with_values(expected, observed), exit_code, verdict)
 
     def test_overly_deep_nesting_is_invalid(self):
-        self.check(self.with_extra('[' * 100_000 + ']' * 100_000), USAGE, 'INVALID')
+        report = self.check(self.with_extra('[' * 100_000 + ']' * 100_000), USAGE, 'INVALID')
+        self.assertIn('nested too deeply', report['errors'][0])
+
+    def test_parser_recursion_failure_is_still_reported_as_too_deep(self):
+        path = self.dir / 'outcome.json'
+        path.write_text(json.dumps(workshop()), encoding='utf-8')
+        with mock.patch.object(outcome.json, 'loads', side_effect=RecursionError):
+            with self.assertRaisesRegex(outcome.InvalidRecord, 'nested too deeply'):
+                outcome.load_record(path)
 
     def test_repeated_warning_ids_are_invalid(self):
         data = workshop()
         data['warnings'] = [{'id': 'w1', 'text': 'room change', 'resolution': 'confirmed'},
                             {'id': ' w1 ', 'text': 'speaker late', 'resolution': 'rebooked'}]
         self.check(data, USAGE, 'INVALID')
+
+
+def arrays(count):
+    return '[' * count + ']' * count
+
+
+def objects(count):
+    return '{"k":' * (count - 1) + '{}' + '}' * (count - 1)
+
+
+def mixed(count):
+    """Alternating arrays and objects, count containers deep."""
+    pairs, odd = divmod(count, 2)
+    return '[{"k":' * pairs + ('[]' if odd else 'null') + '}]' * pairs
+
+
+class NestingLimit(OutcomeCase):
+    """At most 512 arrays and objects may be open at once, the record object included.
+
+    The record object is the first open container, so a value placed directly in it may add
+    511 more. Every expected verdict is written by hand.
+    """
+
+    def with_extra(self, token):
+        return json.dumps(workshop()).replace('"blockers": []', f'"blockers": [], "extra": {token}')
+
+    def invalid(self, text, reason):
+        report = self.check(text, USAGE, 'INVALID')
+        self.assertIn(reason, report['errors'][0])
+
+    def test_limit_is_512_open_containers(self):
+        self.assertEqual(outcome.MAX_OPEN_CONTAINERS, 512)
+
+    def test_ignored_field_at_the_limit_passes_and_one_more_is_invalid(self):
+        for name, build in (('arrays', arrays), ('objects', objects), ('mixed', mixed)):
+            with self.subTest(name, depth=512):
+                self.check(self.with_extra(build(511)), PASS, 'PASS')
+            with self.subTest(name, depth=513):
+                self.invalid(self.with_extra(build(512)), 'nested too deeply')
+
+    def test_loader_boundary_in_process(self):
+        path = self.dir / 'outcome.json'
+        for build in (arrays, objects):
+            path.write_text(self.with_extra(build(511)), encoding='utf-8')
+            self.assertEqual(outcome.load_record(path)['schema'], 'mission-outcome/v1')
+            path.write_text(self.with_extra(build(512)), encoding='utf-8')
+            with self.assertRaisesRegex(outcome.InvalidRecord, 'nested too deeply'):
+                outcome.load_record(path)
+
+    def test_assessment_values_share_the_limit(self):
+        # An evidence value sits below five open containers, so it may add 507 more.
+        self.check(with_values('[' * 507 + '1.50' + ']' * 507, '[' * 507 + '1.5' + ']' * 507),
+                   PASS, 'PASS')
+        self.check(with_values('[' * 507 + '1.5' + ']' * 507, '[' * 507 + '1.6' + ']' * 507),
+                   FAIL, 'FAIL', 'value-mismatch')
+        self.invalid(with_values(arrays(508), arrays(508)), 'nested too deeply')
+        self.invalid(with_values('1', objects(508)), 'nested too deeply')
+
+    def test_containers_that_are_not_open_together_do_not_add_up(self):
+        self.check(self.with_extra('[' + ', '.join(['[{}]'] * 2000) + ']'), PASS, 'PASS')
+
+    def test_delimiters_inside_text_are_not_counted(self):
+        cases = {
+            'brackets in a value': '"' + '[' * 600 + '"',
+            'braces in a value': '"' + '{' * 600 + '"',
+            'brackets in a key': '{"' + '[{' * 300 + '": 1}',
+            'after an escaped quote': '"\\"' + '[' * 600 + '"',
+            'after an escaped backslash and quote': '"\\\\\\"' + '[' * 600 + '"',
+            'unicode escape before brackets': '"\\u005b' + '[' * 600 + '"',
+        }
+        for name, token in cases.items():
+            with self.subTest(name):
+                self.check(self.with_extra(token), PASS, 'PASS')
+
+    def test_text_ending_in_an_escaped_backslash_closes_before_real_nesting(self):
+        # "\\" is one backslash and a closed string, so the arrays after it are real.
+        self.check(self.with_extra('["\\\\", ' + arrays(510) + ']'), PASS, 'PASS')
+        self.invalid(self.with_extra('["\\\\", ' + arrays(511) + ']'), 'nested too deeply')
+        self.invalid(self.with_extra('["a]]]]", ' + arrays(511) + ']'), 'nested too deeply')
+
+    def test_over_limit_input_is_too_deep_even_when_malformed(self):
+        cases = {
+            'never closed': '[' * 600,
+            'wrong closers': '[' * 600 + '}' * 600,
+            'bare word inside': '[' * 600 + 'oops' + ']' * 600,
+            'repeated key inside': '[' * 600 + '{"a": 1, "a": 2}' + ']' * 600,
+            'nonfinite number inside': '[' * 600 + 'NaN' + ']' * 600,
+        }
+        for name, token in cases.items():
+            with self.subTest(name):
+                self.invalid(self.with_extra(token), 'nested too deeply')
+
+    def test_malformed_input_within_the_limit_is_not_valid_json(self):
+        cases = {
+            'never closed': '[' * 511,
+            'wrong closers': '[' * 511 + '}' * 511,
+            'closers with nothing open': ']' * 600,
+            'unclosed text hiding brackets': '"' + '[' * 600,
+            'unclosed text ending in a backslash': '"' + '[' * 600 + '\\',
+        }
+        for name, token in cases.items():
+            with self.subTest(name):
+                self.invalid(self.with_extra(token), 'not valid JSON')
+        path = self.dir / 'bare.json'
+        path.write_text(']' * 600 + '[' * 512 + ']' * 512, encoding='utf-8')
+        exit_code, stdout = self.run_cli('check', str(path))
+        self.assertEqual(exit_code, USAGE, stdout)
+        self.assertIn('not valid JSON', json.loads(stdout)['errors'][0])
 
 
 class TruthfulVerdicts(OutcomeCase):

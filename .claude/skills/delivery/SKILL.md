@@ -14,7 +14,8 @@ until a real tool call or process does it and its receipt is collected.
 - Use for outcomes that change source, configuration or external state.
 - Read-only questions, explanations and lookups do not launch workers.
 - Keep effort proportional. A one-file fix is one task; there are no fixed task
-  counts, file caps or coverage targets.
+  counts, file caps or coverage targets. Pick the level and task type in acceptance by
+  task (*Execution levels*). A level never removes a required gate.
 - Non-code missions (creative, research, operations and others) use the outcome evidence
   in acceptance by task (*Missions beyond code*) without engineering ceremony. Simple
   lookups and one-line answers are answered directly and need no completion record.
@@ -23,9 +24,20 @@ until a real tool call or process does it and its receipt is collected.
   requirement is FAIL. Missing evidence is INCOMPLETE. FAIL dominates when both apply, and
   the missing evidence is still listed. No unearned assertion. A state such as met, ready,
   reviewed or passed is reported only from recorded evidence. Before relying on a provider
-  or tool, follow *Capability readiness* in acceptance by task.
+  or tool, follow *Capability readiness* in acceptance by task for the exact profile,
+  checkout, path, launch flags and effect. A successful Read does not prove an Edit.
 
 ## Roles
+
+```text
+Codex coordinates  -->  Claude implements  -->  Codex verifies in a fresh session
+contract, checks        change, receipts        source, diff, receipts, verdict
+                               ^                            |
+                               +---- blocker or new head ---+
+```
+
+The diagram shows the default roles and starts nothing. The verifying session authored none
+of the work, and each new head needs its own checks and verdict.
 
 - Default: Codex coordinates and independently verifies; an actual Claude
   execution implements. Only explicit owner or project instructions override it.
@@ -129,6 +141,23 @@ repeated sign-off are not material decisions.
   receipt field for this.
 - With the optional controller, the human operator ensures agreement before `submit` or a
   material `readmit`; the controller does not verify it.
+- Reuse a recorded decision only while its premise, scope and input are unchanged. A new
+  head that leaves them unchanged keeps the decision, and it still needs its own checks and
+  review (*Freezing and new heads* in acceptance by task).
+
+### When only one provider is available
+
+A missing provider removes no gate. The case decides what can continue.
+
+| Case | What one provider can do |
+| --- | --- |
+| Routine choice inside the agreed scope | Decide and continue. No second position is needed. |
+| Material decision | Record its own position and mark the other unavailable. Hold the dependent work INCOMPLETE and escalate to the owner. An owner decision is recorded as the owner's. |
+| Independent review | Under the default roles Codex verifies, so a missing Codex verdict is a named gap and acceptance stays INCOMPLETE. When explicit owner or project instructions assign a same-provider reviewer, use a separate session that authored none of the work and report it as same-provider review. |
+| Publication | Prepare the handoff. Push, PR, merge and deployment wait for every gate in *Workflow* step 9 and the authorization each one needs. |
+
+Count a provider as available only after *Capability readiness* passes, and count its run
+as complete only under *Provider lifecycle*.
 
 ## Provider lifecycle
 

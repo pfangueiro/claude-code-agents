@@ -10,10 +10,13 @@ One per delivery, amended in place.
 - **Outcome:** the observable result that counts as done.
 - **Intent:** what was asked, in the requester's terms, and the plausible substitutions it
   rules out (acceptance by task, *Missions beyond code*).
+- **Level and type:** simple, standard or complex with the reason, and the task type
+  (acceptance by task, *Execution levels*).
 - **Unknowns:** requirements and taste judgments not yet resolved. They stay unknown until
   resolved and are never reported as met.
-- **Readiness:** per profile and material capability, the benign task that ran and its
-  result (acceptance by task, *Capability readiness*).
+- **Readiness:** per profile and material capability, the exact setup (cwd or linked
+  worktree, path, launch flags, permission and effect), the benign task that ran and its
+  result. Each gap names its owner and next step (acceptance by task, *Capability readiness*).
 - **Worker pool:** inherited single account, or the approved routing source with
   discovered profiles, assignments, unknown or blocked profiles and the limits applied
   (SKILL.md *Worker pool*).
@@ -30,12 +33,13 @@ One per delivery, amended in place.
 - **Authorization:** effects allowed (commit, push, PR, merge, release, deploy)
   and who granted them. Unlisted effects are not authorized.
 - **Decisions:** each material decision (SKILL.md *Material-decision agreement*):
-  one-line statement, proposer, the Codex and the Claude position (agree, disagree,
+  one-line statement, the premise and input it rests on, proposer, the Codex and the Claude position (agree, disagree,
   unavailable or unknown) each with a short evidence ref such as a message, commit or
   log path, any reconciliation, the state (agreed, held INCOMPLETE, escalated to the
   owner) and what would reopen it. Unknown stays unknown; never infer agreement.
 - **Checks:** predeclared commands, the gate each one feeds and the one role that
-  runs it; other roles cite its receipt (reuse rules in `acceptance-by-task.md`).
+  runs it; other roles cite its receipt (*Evidence by outcome* and the reuse checklist in
+  `acceptance-by-task.md`).
 - **Manifest:** expected changed paths.
 - **Gaps:** unavailable providers, reviewers or checks, by name.
 

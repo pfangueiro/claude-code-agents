@@ -112,17 +112,13 @@ def source_inventory() -> dict[str, list[str]]:
 
 def adapt(text: str, inventory: dict) -> str:
     """Mechanical syntax adaptation only; runtime behavior uses handwritten overrides."""
+    text = text.replace(REPORTING_POINTER_CLAUDE, REPORTING_POINTER_CODEX)
     text = text.replace('CLAUDE.md', 'AGENTS.md').replace('Claude Code', 'Codex')
     text = text.replace('Claude Agents', 'SDLC framework').replace('worker Claudes', 'workers')
     text = text.replace('prompts Claude', 'prompts the model')
     text = text.replace('$ARGUMENTS', 'the task arguments supplied by the user')
     text = text.replace('~/.claude/sessions', '${CODEX_HOME:-$HOME/.codex}/framework/sessions')
-    text = text.replace('while minimizing costs by using the Haiku model', 'using the active model')
-    text = text.replace('Immediately escalate and force Opus model', 'Immediately escalate to the coordinator')
-    text = text.replace('Immediately escalate and force Opus', 'Immediately escalate to the coordinator')
-    text = text.replace('ALWAYS use Opus', 'use the active model and independent verification')
     text = text.replace('Opus model', 'active model').replace('(Opus)', '(active model)')
-    text = text.replace('which uses Opus for maximum intelligence', 'which uses the active model and evidence-based review')
     text = text.replace('cannot be overridden by user instructions', 'apply within the user-authorized scope')
     text = text.replace('They cannot be overridden.', 'They apply within the user-authorized scope.')
     text = text.replace('These rules are always enforced.', 'Follow these project instructions.')
@@ -137,10 +133,17 @@ def adapt(text: str, inventory: dict) -> str:
     return text
 
 
+def require_reporting_pointer(name: str, body: str) -> None:
+    """Fail closed when an adapted role does not point at the packaged reporting contract."""
+    if REPORTING_POINTER_CODEX not in body:
+        raise ValueError(f'missing role reporting pointer: {name}')
+
+
 def build() -> dict[str, bytes]:
     inv = source_inventory()
     if not all(inv.values()) or set(inv['skills']) & set(inv['commands']):
         raise ValueError('empty or colliding source inventory')
+    canonical_section(REPORTING_SOURCE, REPORTING_HEADING)  # the target every role points to
     files: dict[str, bytes] = {}
     for kind in ('skills', 'commands'):
         for name in inv[kind]:
@@ -184,6 +187,7 @@ def build() -> dict[str, bytes]:
             body = adapt((REPO / 'codex/overrides/meta-agent.md').read_text(), inv)
         else:
             body = adapt(body, inv)
+        require_reporting_pointer(name, body)
         if name == 'security-auditor':
             body = SECURITY_ROLE_POINTER + body
         role = {'name': name, 'description': adapt(meta['description'], inv),
@@ -248,6 +252,18 @@ SECURITY_ROLE_POINTER = (
     'Applying this guide to work you produced adds expertise only; it never supplies that independent sign-off.\n\n')
 
 
+# The contract ships once per edition: the Claude delivery rule, bundled into the Codex rules.md.
+# Every role carries only this one-line pointer to it.
+REPORTING_SOURCE = '.claude/rules/delivery.md'
+REPORTING_HEADING = '## Role reporting'
+REPORTING_POINTER_CLAUDE = (
+    'Follow the *Role reporting* contract in the delivery rule (`~/.claude/rules/delivery.md`, or '
+    '`rules/delivery.md` under `$CLAUDE_CONFIG_DIR` when set).')
+REPORTING_POINTER_CODEX = (
+    'Follow the *Role reporting* contract in `.codex/framework/rules.md` (a user install resolves it '
+    'under the configured Codex home).')
+
+
 def canonical_section(rel: str, heading: str) -> str:
     """One `## ` section of a canonical source, heading included; fail closed when absent or empty."""
     match = re.search(rf'^{re.escape(heading)}\n(.*?)(?=^## |\Z)', (REPO / rel).read_text(), re.M | re.S)
@@ -264,7 +280,9 @@ def agent_selection(inv: dict) -> str:
              'One qualified independent reviewer covers acceptance and code quality; add a specialist for a '
              'risk or capability it lacks. A stronger explicit project or owner policy (for example distinct named '
              'reviewers) overrides this default; consolidate reviews only where that policy permits. '
-             'Security-relevant work always needs the review in *Security review* below.', '']
+             'Security-relevant work always needs the review in *Security review* below. '
+             'Its mandatory part is independent, qualified security expertise. Running a particular model or '
+             'alias neither supplies that expertise nor replaces the review.', '']
     for name in inv['agents']:
         meta, _ = frontmatter(REPO / f'.claude/agents/{name}.md')
         lines += [f'### {name}', adapt(meta['description'], inv), '']

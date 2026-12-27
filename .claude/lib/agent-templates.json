@@ -203,18 +203,10 @@
       "color": "cyan",
       "instructions": {
         "gather": "Load knowledge bases from lib/ directory",
-        "analyze": "Analyze user request and identify SDLC phase",
+        "analyze": "Analyze user request and identify its category from the category mapping in sdlc-patterns.md",
         "design": "Generate agent with activation patterns and tools",
         "validate": "Ensure agent follows single responsibility and least privilege"
       }
     }
-  },
-  "sdlc_phases": {
-    "planning": ["architecture-planner", "database-architect"],
-    "development": ["frontend-specialist", "api-backend", "code-quality"],
-    "testing": ["test-automation", "security-auditor"],
-    "deployment": ["devops-automation", "incident-commander"],
-    "operations": ["sre-specialist", "incident-commander", "devops-automation"],
-    "maintenance": ["performance-optimizer", "documentation-maintainer", "sre-specialist"]
   }
 }

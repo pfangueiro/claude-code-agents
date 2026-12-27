@@ -36,6 +36,57 @@ An opt-in baseline/candidate comparison is described in verified-handoff's
 `references/agent-evaluation.md`; it supplements, never replaces, the task-specific
 acceptance above.
 
+## Execution levels
+
+A level sets how much planning and reporting a request gets. It is advice for the
+coordinator. Nothing enforces it, and it never sets the model policy's risk class. Choose
+by consequence, how easily the result can be undone and how many parts depend on each other.
+
+| Level | Fits | Work and report |
+| --- | --- | --- |
+| Simple | A question, a lookup, or one small reversible change with an obvious check | Answer a question or lookup directly. The assigned implementer makes a small change, and every check that applies still runs. The level itself adds no plan, extra worker, milestone or completion record. |
+| Standard | One outcome with a known approach | A short acceptance list, the selected checks and the milestones below. |
+| Complex | Dependent tasks, an open material decision, or an effect that is sensitive or hard to undo | The outcome contract, a task split, recorded decisions and the milestones below. |
+
+- Every level keeps the gates that already apply. Assigned roles, material-decision
+  agreement, project checks, security review, independent review, completion records and
+  publication authority have their own rules, and a small change can need all of them.
+- A change to security, user data, a public contract or a live system is never simple.
+- Level and risk class answer different questions. The level says how much planning and
+  reporting the work gets. The risk class says how costly a wrong result is. For example, a
+  mechanical rename across dependent components can be complex work of routine risk, while a
+  one-line change to a login check needs little planning and is critical risk.
+- Raise the level when evidence shows more risk or more dependent parts, and say why.
+  Lower it when evidence shows less, and keep every required gate.
+
+Classify the request by the result asked for. Row names refer to the tables in this file.
+A request with two types meets the evidence for both.
+
+| Type | Usual level | Evidence to use |
+| --- | --- | --- |
+| Question | Simple | A direct answer from the source that settles it, with unknowns stated. |
+| Research | Standard | *Research* row |
+| Bug | Standard | *Bug fix* row, after the *Support investigation* row when the cause is unknown |
+| Feature | Standard, or complex across components | *Feature* row |
+| Refactor | Standard, or complex across components | *Refactor* row |
+| Architecture | Complex | Options compared against the stated constraints, the reason each rejected option fails, and what would reopen the choice. Follow *Material-decision agreement* in the delivery skill. |
+| Incident | Complex | *Support investigation* row for the cause and *Operations* row for the live state. Urgency grants no authority for a live change. |
+| Security | Complex | *Security review* section, plus the row for the underlying change |
+| Infrastructure | Standard, or complex on a live system | *Deployment* row for a release and *Operations* row for a changed system |
+| Creative | Standard, or simple for a short piece | *Creative* row |
+
+Use the *Performance* row for speed or cost work and the *Other* row for anything else.
+
+Report a milestone when the state changes, at standard and complex levels. The labels are
+the ones defined in the delivery rule's *Role reporting*.
+
+| Milestone | Reported by | Label it can carry |
+| --- | --- | --- |
+| Implemented | Implementer | Reported |
+| Checked | Role that owns the check | Receipt-verified, for the exact input in the receipt |
+| Reviewed | Reviewer who authored none of the work | Independently verified, for the exact result reviewed |
+| Published, merged or deployed | Coordinator | Receipt-verified, from the observed state of the target |
+
 ## Missions beyond code
 
 The same outcome-first evidence applies to every mission (code, creative, research,
@@ -112,9 +163,10 @@ readiness. Sign-in or auth status alone is not readiness. One eligible profile i
   references per profile and per pending task, so each assignment rests on a check of the
   capability that task needs.
 - A readiness reference is stale when it predates the current wave, or when the session,
-  auth state, an availability hold or the task's needed capability has changed since it
-  ran. Check a stale reference again before dispatch.
-- Record what ran and its result for each profile and capability checked.
+  auth state, an availability hold, the task's needed capability or any part of the setup
+  in *Match the exact assignment* has changed since it ran. Check a stale reference again
+  before dispatch.
+- Record the setup, what ran and its result for each profile and capability checked.
 - When a native capability is unavailable, an explicit procedural fallback is acceptable
   only with evidence that it actually produced the needed result, and it is reported as a
   fallback.
@@ -125,6 +177,36 @@ readiness. Sign-in or auth status alone is not readiness. One eligible profile i
   readiness check. Use only owner-authorized profiles. Owner-requested local profile
   discovery goes through `scripts/worker_pool.py` (delivery skill *Worker pool*), and
   every profile it finds still passes this check before it receives work.
+
+### Match the exact assignment
+
+A readiness result covers only the setup it ran in. Check with the setup the task will use.
+
+| Part | What must match |
+| --- | --- |
+| Profile | The approved profile that will run the task |
+| Working directory | The same cwd and checkout. A linked worktree needs its own check, since a pass in the main checkout does not cover it |
+| Path | The place the task will write, including any protected folder such as `.claude/` |
+| Launch flags | The same permission mode, tool lists, added directories and sandbox options |
+| Permission and effect | The same tool and kind of effect. A successful Read does not show that Edit, Write or Bash works |
+
+- Prove an edit with one benign, reversible edit that the owner authorized, inside the
+  task's write scope. Restore the original bytes and confirm that no difference remains.
+  Without that authorization run no edit probe and record edit readiness as unknown.
+- A check never grants a permission, changes a setting, widens scope, retries a refusal,
+  changes billing or starts a worker or controller. A refusal, or a prompt nobody can
+  answer, is the result.
+- Any gap keeps the work that needs the capability INCOMPLETE. Name the part that failed,
+  who can clear it and the next step. For example, "Edit under `.claude/` was refused in the
+  task worktree. The owner decides on the permission. The proposed edit is in the task log."
+
+### Ready is not run
+
+- **Planned** means a selection or pool plan exists. PLAN_READY and an assignment are plans.
+- **Ready** means the check above passed for this exact setup.
+- **Executed** means the task itself ran and its terminal result and receipts were collected.
+
+Report the state the evidence shows. A plan or a readiness pass is never reported as work done.
 
 ## Security review
 
@@ -174,19 +256,38 @@ blanket build or full suite for every edit:
   work.
 - Edit-time feedback, such as a post-edit lint hook, is not an acceptance check.
 
+### Evidence by outcome
+
+Advice for choosing evidence that fits the result. It adds no gate.
+
+| Result | Evidence that fits | What it leaves open |
+| --- | --- | --- |
+| A commit | verified-handoff receipts for the full SHA. When the planned checks are commands, `scripts/outcome.py check FILE --receipts MANIFEST` can verify them ([outcome.md](outcome.md)) | Whether the checks cover the criteria, and independent review |
+| Uncommitted or source-only work | A digest or snapshot of the exact bytes with a source-only receipt. Use `check FILE` without `--receipts`, which accepts commits only | Any claim about a commit |
+| Manual or non-code work | A reference to what was examined and the observation made there (*Missions beyond code*) | Taste, until the person judges it |
+| A live system | The named target, its observed state before and after, and the time of each observation | Its state after the last observation |
+| Independent review | A verdict from a reviewer who authored none of the work, naming the exact result covered | Receipts never prove the review or its independence |
+
+Label each claim with the *Role reporting* labels in the delivery rule.
+
 ## One plan, one owner per check
 
 The delivery's predeclared plan lists each check once with the role that runs it.
 Other roles cite that receipt instead of running the same command. A receipt is
-reusable only when every one of these matches the current need: scope and exact
-input identity (the commit SHA; for source-only work, the recorded content fingerprint
-or snapshot of the relevant bytes plus a description, compared with the current
-relevant bytes and context — a label or description alone never establishes identity,
-and no other SHA's receipt stands in), argv and cwd, the check's
-configuration, dependencies and toolchain, and any environment or freshness the
-result depends on (live health, authentication, services, time-sensitive data). A
-failed, unavailable, pending, unknown or stale result is never reused as PASS. One
-valid receipt can feed several stages at the same input (task acceptance, quality
+reusable only when every item below holds for the current need.
+
+- [ ] **Result.** It passed. A failed, unavailable, pending, unknown or stale result is
+      never reused as PASS.
+- [ ] **Scope and input.** Both are the same. For a commit that is the exact SHA, and no
+      other SHA's receipt stands in. For source-only work it is the recorded content
+      fingerprint or snapshot of the relevant bytes plus a description, compared with the
+      current bytes and context. A label or description alone never establishes identity.
+- [ ] **Command.** argv and cwd are the same.
+- [ ] **Setup.** The check's configuration, dependencies and toolchain are the same.
+- [ ] **Freshness.** Any environment the result depends on still holds, such as live
+      health, authentication, services or time-sensitive data.
+
+One valid receipt can feed several stages at the same input (task acceptance, quality
 gate, review, pre-push) without repeating the command.
 
 Verifying a receipt checks its structure and recorded input; it executes nothing and
@@ -218,3 +319,14 @@ delta. That includes checks whose result depends on Git metadata (for example an
 installer that embeds the source SHA) and live health, authentication or environment
 probes. A delta review may use prior findings and evidence, but it is an explicit
 decision at the current head, never automatic approval or a CI bypass.
+
+Example. Commit A passes its unit and lint checks, and a reviewer approves A. A late fix to
+one file creates commit B.
+
+| Evidence | For A | For B |
+| --- | --- | --- |
+| Unit and lint receipts | Stay valid history | Do not carry over. Record every applicable check again on B |
+| Review verdict | Stays valid history | Does not carry over. A reviewer covers the change from A to B |
+| Material decision | Stands | Stands while its premise, scope and input are unchanged |
+
+Until B has its own receipts and verdict, B is INCOMPLETE. If one of its checks fails, B is FAIL.

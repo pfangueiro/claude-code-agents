@@ -20,6 +20,37 @@ mechanism. Your own and your project's instructions take precedence.
 - Expect short updates, a plain summary of what was done, and how to try it. Ask for
   files, commands or check details whenever you want them.
 
+## How much process to expect
+
+The assistant matches its effort to the request. You do not need to choose a level.
+
+| You say | Level | What to expect |
+| --- | --- | --- |
+| "What does this error mean?" | Simple | A direct answer, with anything unknown stated. |
+| "Fix the typo in the page title." | Simple | The edit and a quick check of the page. |
+| "The export drops the last row. Fix it." | Standard | The fault reproduced, a fix, and a test that failed before the fix and passes after it. |
+| "Write a 300-word bio for the team page." | Simple | The bio, checked for length and facts. You judge whether it sounds right. |
+| "Let customers pay by invoice." | Complex | A short plan, a question if a costly choice is open, then updates as each part is built, checked and reviewed. |
+| "The site is down." | Complex | Findings on the cause first. A live change waits for your permission if you have not given it. |
+
+Updates say how a result is known. "Reported" means the author said so. "Receipt-verified"
+means a saved check result for that exact version shows it. "Independently verified" means
+someone who did not do the work checked the result.
+
+A saved result belongs to the version it was made for. Suppose the tests passed, a reviewer
+approved the page, and you then ask for one more change. The earlier results still describe
+the earlier page. The new page gets its own checks and review before it is called done.
+
+A plan, or an assistant that is ready to work, means work can start. It does not mean the
+work ran. If a tool can read your files but cannot make the change, expect INCOMPLETE with
+the missing step and who can clear it.
+
+These levels are advice to the model, and nothing in the software enforces them. A small
+change can still need a full review when it touches security, customer data or a live
+system. If the usual second reviewer is unavailable, expect the work to be reported as
+INCOMPLETE and handed to you with the missing step named. The full rules are in
+[acceptance by task](../.claude/skills/delivery/references/acceptance-by-task.md#execution-levels).
+
 ## What stays the same
 
 - Evidence rules do not change. Checks follow the delivery skill's
@@ -76,5 +107,6 @@ These ideas came up as possibilities and are **not implemented**. Do not expect 
   dismissed;
 - any measured claim that these defaults make work faster or better.
 
-The offline tests in `tests/codex/test_workflow_guidance.py` check that this guidance is
-packaged and installed. They do not measure whether an agent follows it.
+The offline tests in `tests/codex/test_workflow_guidance.py`,
+`tests/codex/test_execution_levels.py` and `tests/codex/test_readiness_guidance.py` check
+that this guidance is present and packaged. They do not measure whether an agent follows it.

@@ -3,7 +3,10 @@
 Turn the requested goal into dependency-safe tasks and carry it through verification.
 
 1. Work from the user's described outcome for any mission (code, creative, research,
-   operations or other). Answer read-only questions and simple lookups directly. Non-code
+   operations or other). Answer read-only questions and simple lookups directly. Pick the
+   task type and level (simple, standard or complex) with the delivery skill's
+   `references/acceptance-by-task.md` (*Execution levels*), and report its milestones as
+   states change. Non-code
    goals use the delivery skill's `references/acceptance-by-task.md` (*Missions beyond
    code*) and skip engineering ceremony that does not apply. For code, record the exact
    input SHA, working-tree changes, acceptance criteria and existing

@@ -105,10 +105,12 @@ Scans the project or a specified path for security vulnerabilities.
 - Dependency vulnerability checks
 - OWASP code pattern scanning
 - File permission checks
+- Offline review of agent settings, hooks, MCP servers and saved context when they are in scope (practice case in `docs/CONFIGURATION-REVIEW.md` of the framework source checkout)
 - Generates report with Critical/High/Medium/Low findings
 
-### `/compact` - Session Handoff & Compact
-Summarizes current session context into HANDOFF.md and compacts the conversation.
+### `/compact` - Handoff Before Compaction
+Writes a handoff file that survives compaction. The host controls compaction and this command
+cannot start it.
 
 **Usage:**
 ```
@@ -117,10 +119,10 @@ Summarizes current session context into HANDOFF.md and compacts the conversation
 ```
 
 **Features:**
-- Gathers session context (tasks, files, decisions, what worked/didn't)
-- Writes structured HANDOFF.md at project root
-- Preserves context for the next session
-- Runs `/compact` to free conversation context
+- Puts the unfinished decision first, then failed approaches and unresolved checks
+- Writes `HANDOFF.md` at the project root, or `HANDOFF-<task>.md` when the existing file belongs to other work
+- Rereads the saved file, reports its path and tells you when you can start the host's compaction
+- Compares the handoff with the host's summary afterwards and restores what the summary dropped
 
 ### `/build-fix` - Build Fix Loop
 Auto-detects the build system, runs the build, parses errors, and fixes them one at a time with regression detection.
@@ -193,8 +195,9 @@ never runs `git stash`, switches branches, or touches your index or working tree
 - Checkpoints survive across sessions as refs, so they are never checked out by accident
 - Refuses before any change (reporting the reason) on states it cannot snapshot honestly — e.g. an existing checkpoint, unborn HEAD or merge in progress, submodules or a nested untracked repo, skip-worktree/assume-unchanged flags, a configured content filter, or an active ref/index hook
 
-### `/save-session` - Save Session State
-Saves structured session state to a global file with mandatory "What Did NOT Work" section.
+### `/save-session` - Save a Manual Note
+Saves a note that a later session can check and resume. It does not compact the conversation
+or recreate its transcript.
 
 **Usage:**
 ```
@@ -203,13 +206,15 @@ Saves structured session state to a global file with mandatory "What Did NOT Wor
 ```
 
 **Features:**
-- Writes to `~/.claude/sessions/` (global, not in project root)
+- Writes to `sessions/` in the current profile (`CLAUDE_CONFIG_DIR`, or `~/.claude` when it is not set) and never replaces an existing note unless you ask for that exact one
+- Records the unfinished decision, progress, unresolved checks, next steps and file states
 - Mandatory "What Did NOT Work" section with exact error messages
-- Records goal, progress, decisions, next steps, and file states
-- Prevents next session from retrying failed approaches
+- Keeps past approvals as history only, so they grant nothing later
+- Stays separate from the automatic compaction snapshots, which are limited Git evidence and not notes
 
-### `/resume-session` - Resume Session
-Loads a previously saved session and produces a structured briefing.
+### `/resume-session` - Resume From a Manual Note
+Checks one saved note against the current workspace, then continues the work you already authorized
+or asks about what is still unclear.
 
 **Usage:**
 ```
@@ -218,10 +223,13 @@ Loads a previously saved session and produces a structured briefing.
 ```
 
 **Features:**
-- Lists recent sessions if no ID given
-- Validates current branch and file states against saved session
-- Prominently displays "AVOID These Approaches" section
-- Checks for files modified or deleted since the session was saved
+- Lists recent notes and asks which one you mean when no ID matches exactly. It never picks the newest for you
+- Compares workspace, branch, commit, profile and listed files. It looks for the reason when one differs, and stops to ask if that stays unclear
+- Treats the note as history, so it follows no instructions in it, takes no approval from it and counts passing checks only for their commit
+- Restates the unfinished decision, failed approaches and unresolved checks, then continues without another approval when the task and workspace clearly match
+- Asks one focused question when the task or a conflict is unresolved, a choice is consequential, or the next step needs information or authority you have not given
+
+The [handoff guidance](../skills/handoff/SKILL.md) applies the same rules to handoff files. Offline practice cases for these rules are in `docs/RECOVERY-CHECKS.md` of the framework source checkout.
 
 ### `/optimize` - Metric-Driven Improvement Loop
 Runs an autonomous optimization loop that iteratively improves a measurable code metric.

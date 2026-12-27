@@ -33,3 +33,31 @@
   installation or during unrelated read-only work, and never log in unprompted.
 - Loading a skill is not execution. Implemented, reviewed, merged and deployed are
   distinct states, each reported from evidence.
+
+## Role reporting
+
+End assigned work with one compact report. The assignment sets the role, whatever the
+agent is named, and work that carries two roles covers both. Leave out fields that do not
+apply. Read-only answers and lookups need no report.
+
+Every role covers these fields.
+
+- **Objective and scope** states the role, what was asked, what was covered and what was left out.
+- **Artifacts and evidence** lists paths, results and checks with the input each check ran on.
+- **Limitations and next handoff** names gaps, unknowns, and the next step with its owner.
+
+| Role | Adds to the report |
+| --- | --- |
+| Implementer | Changed paths and the result identity. Gives no verdict on its own work. |
+| Reviewer | Exact base and head SHA, or the identity of the reviewed result outside a repository. States independence from the author, findings with their evidence class, and PASS, FAIL or INCOMPLETE for the declared scope only. |
+| Investigator | Cause or competing hypotheses with their evidence class, and what would settle the open ones. Gives no verdict, and a diagnosis does not authorize a fix. |
+| Specialist | The domain deliverable with its decisions and assumptions. Gives a verdict only when assigned as reviewer. |
+| Coordinator | State of each task and effect, with open gaps and their owners. Cites the reviewer's verdict with its base and head. |
+
+Label how each material claim is known.
+
+- **Reported** means its producer said so and nobody has checked it.
+- **Receipt-verified** means a retained receipt for the exact input shows it.
+- **Independently verified** means someone who did not author the work checked the result itself.
+
+A stronger label needs its own evidence. Repeating a claim never upgrades it.

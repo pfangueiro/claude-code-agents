@@ -48,9 +48,9 @@ session, which is the worst of both.
 
 ## What this skill does NOT do
 
-- It does **not** trigger compaction automatically — that's the PreCompact hook's job. This skill is a **policy**, not a hook.
+- It does **not** trigger compaction. The host starts automatic compaction and the user starts `/compact`. The PreCompact hook runs before either one and is not the trigger. This skill is a **policy**, not a hook.
 - It does **not** replace `/compact` or `handoff` — it tells you **when** to use which.
-- It does **not** measure context usage — the statusline shows token use; use that signal as input to the policy.
+- It does **not** measure context usage — the statusline shows the percentage the host reports, which can be relative to its auto-compact window, or unknown when the host sends none. Use that signal as input to the policy.
 
 ## When to invoke this skill explicitly
 

@@ -33,3 +33,26 @@ verification and suitable capabilities, not an untranslated `opus` setting; secu
 work needs the independent qualified review in $sdlc-execute `references/agent-selection.md`
 (*Security review*). Model choice never changes permissions, scope or reviewer independence.
 Two models of one provider are one position under $sdlc-delivery *Material-decision agreement*.
+
+## Clarifying one missing fact
+
+Use this when a handoff lacks a fact the work depends on, such as a missing caller. It adds one
+request to the existing handoff and is not a standing loop.
+
+1. **Look locally.** Search the assigned input first. From the repository root,
+   `git grep -n -w -F -e <name> <SHA>` lists uses of a name at one commit. Exit 1 means no match
+   in that commit only. Any other failure means the source was not searched. Use a public source
+   only for a relevant public fact the repository cannot answer, with access already granted.
+2. **Ask.** If still blocked, ask the coordinator for one precise fact in your report. Name the
+   exact input (commit SHA, or digest of uncommitted bytes), where you looked and the work it
+   blocks. Ask for the source fact, not the implementer's conclusion. "Which files outside `src/`
+   call `parse_total` at this SHA?" can be checked. "Is the change safe?" cannot.
+3. **Answer.** The coordinator replies once through the follow-up tool this host exposes, and
+   cites path and line at that input, or says it is unknown. The worker opens the cited source
+   before relying on it.
+4. **Stop.** Stop when evidence resolves the question, the reply adds nothing new, the input has
+   changed, the next step needs authority nobody has given, or an agreed limit is reached. Never
+   start another round automatically.
+5. **Keep the gap.** Report an unanswered fact as a named gap under *Limitations*, with the source
+   that could not be read. Required work that depends on it stays INCOMPLETE. Continue work that
+   does not depend on it.

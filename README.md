@@ -104,6 +104,17 @@ input, and the new head needs current evidence and a verdict covering its delta
 - **Default roles.** The rule assigns a default pair: a coordinator that verifies
   independently and a separate implementing execution. Explicit owner or project
   instructions override that pair; the default never starts a dispatcher.
+- **Effort matches the request.** A question gets a direct answer, one known outcome gets
+  a short acceptance list, and dependent or sensitive work gets a plan with recorded
+  decisions. These simple, standard and complex levels are advice to the model. Nothing
+  enforces them and no level removes a check, a review or an assigned role. See
+  [how much process to expect](docs/USER-EXPERIENCE.md#how-much-process-to-expect).
+- **One report per assignment.** Every agent ends assigned work with the same compact
+  report and says how each claim is known. Reported means the author said so,
+  receipt-verified means a saved check result for that exact input shows it, and
+  independently verified means someone else checked the result. The contract lives in the
+  [delivery rule](.claude/rules/delivery.md#role-reporting). The agent writes these labels
+  and nothing checks them. Only the opt-in receipt check below verifies a recorded check.
 - **Material decisions need both providers.** Before dependent work or any effect, Codex
   and an actual Claude execution each state an explicit position on the same material
   decision (scope, architecture, contracts, security or data, risk, checks, effects). A
@@ -129,16 +140,45 @@ input, and the new head needs current evidence and a verdict covering its delta
   Codex review of the integrated candidate. Worktrees are removed only by an explicit
   `cleanup-workspaces` under STOP. No skill, command or agent count changes. See
   [docs/PERSISTENT-DELIVERY.md](docs/PERSISTENT-DELIVERY.md).
+- **Try the controller in a throwaway directory.** `scripts/check-provider-interfaces.py`
+  runs only the version and help commands of a CLI you name and reports whether the flags
+  the controller uses are listed. That is an interface check. It says nothing about
+  sign-in, quota or how a session behaves, and it authorizes nothing. The
+  [native validation guide](docs/NATIVE-VALIDATION.md) then walks through a local pilot
+  that publishes nothing. Its later steps start a real session on your own account, so
+  they stay your choice, and a passing pilot does not authorize a push or a merge.
+- **Prove one edit before a controller run.** A session that can read a file may still be
+  refused an edit. The [edit pilot](docs/EDIT-PILOT.md) checks this with one small task in
+  a throwaway repository, separate from the two-task pilot above. Its `prepare` step
+  starts no session. Its `probe` step starts one real Claude session and needs your
+  approval. A pass covers that profile, role and location only. If a controller run is
+  refused a permission, `status` and `run` show which task waits and what to do next, and
+  they name the refused tool only when the saved log proves it
+  ([recovery steps](docs/PERSISTENT-DELIVERY.md#when-a-permission-is-denied)). Offline
+  tests and these guides do not show that the controller works on your machine. Only a
+  live run that you approve can show that.
 - **Outcome check before claims.** For a substantial mission, `delivery/scripts/outcome.py
   check FILE` checks that the written outcome names its criteria, counterexamples, anchored
   evidence and an independent assessment for each, a disposition for every warning, and the
   capabilities actually observed, with no guessed percentages. It checks structure, not
   whether the claims are true. Simple read-only questions are answered directly. Details
   in `delivery/references/outcome.md`.
+- **Optional verified receipts.** When the result is a commit, add `--receipts MANIFEST`
+  to the same command. Every check counted as passed then needs a `verified-handoff`
+  receipt for that exact commit with unaltered logs. The mode is off unless you pass the
+  flag. It shows that the declared command ran on that commit. It does not show who ran
+  it or that the checks cover the criteria, and independent review stays a recorded claim.
+  See [verified receipts](.claude/skills/delivery/references/outcome.md#verified-receipts-for-engineering-work).
 - **Optional worker pool planning.** `delivery/scripts/worker_pool.py` finds profile
   directories offline, probes sign-in only for an owner allowlist, and plans a first wave
   by dependency and load. It executes nothing and guarantees no usage. Owners opt in
   explicitly, and nothing enumerates accounts at startup. See [profile discovery and load balancing](.claude/skills/delivery/references/worker-pool.md).
+  Each plan also carries a `usage` summary. It counts free and taken slots, keeps ready
+  assignments apart from reservations that still need a readiness check, and gives the
+  reason a profile has no work. These are counts of planned tasks. They say nothing about
+  tokens, cost or remaining quota, and comparing a plan with the work that actually ran is
+  a manual review after each wave
+  ([capacity and usage summary](.claude/skills/delivery/references/worker-pool.md#capacity-and-usage-summary)).
 - **Optional references.** `delivery` ships task-specific acceptance guidance and
   optional repository-measurement limits; `verified-handoff` ships an opt-in
   agent-guidance evaluation that compares baseline and candidate instruction files on a
@@ -198,6 +238,9 @@ Both editions share one evidence-based quality contract:
 | Run required checks | `/quality-gate` ([command](.claude/commands/quality-gate.md)), `verified-handoff` receipts | Per-check PASS/FAIL/UNAVAILABLE/NOT_APPLICABLE; overall FAIL, INCOMPLETE or PASS for the completed scope |
 | Decide what counts as done | [Acceptance by task](.claude/skills/delivery/references/acceptance-by-task.md), [repository measurements](.claude/skills/delivery/references/repository-measurements.md) | Task-specific evidence; unknowns are reported, never counted as zero |
 | Compare instruction changes | [Agent evaluation](.claude/skills/verified-handoff/references/agent-evaluation.md) | Opt-in baseline vs candidate on a synthetic corpus; a pilot is not proof of efficacy |
+| Compare ways of working (opt-in) | [Effectiveness guide](docs/EFFECTIVENESS.md) with `scripts/compare-trials.py` | Offline side-by-side report of saved evaluator results for six variants (Claude and Codex, each plain and guided, plus coordinated and controller-assisted). It starts no agent and writes no file. No results are published, and PASS does not mean that guidance helped. Four [harder judgment tasks](docs/EFFECTIVENESS.md#advanced-judgment-pilot) are used only when you name their file with `--corpus` |
+| Practice recovering the right session | [Recovery checks](docs/RECOVERY-CHECKS.md) with `scripts/check-recovery.py` | Offline exercise with four invented cases. It starts no agent and reads no real session. No agent result is recorded |
+| Review agent settings, hooks and saved context | `/security-scan` ([practice case](docs/CONFIGURATION-REVIEW.md)) | Offline reading of the files in scope. A setting shows what is configured and not what ran. The review repairs nothing and grants nothing |
 | Choose a model per task (opt-in) | [Model policy](.claude/skills/delivery/references/model-policy.md) | INHERIT by default; PLAN_READY only for an approved, evaluated binding the exact surface supports; `verify` compares requested and observed model |
 
 The contract uses no grades and no unmeasured metrics. The 2026-10-24 acceptance of this
@@ -352,6 +395,12 @@ conflict rather than being overwritten. [Full Codex instructions](codex/README.m
 | `./install.sh --uninstall` | Remove the framework from `~/.claude` — snapshots first, asks first ([details](./INSTALL.md#uninstallation)) |
 | `./install.sh --help` | Show all options |
 
+`--update` and `--upgrade` share one installer lock with the safe updater. A run that finds
+an existing lock exits `75` and updates nothing. Exit `1` means the lock could not be
+created or another error stopped the run. The installer never removes a lock it cannot
+prove is unused, so a lock left by a crash is cleared by hand with the steps in
+[Installer lock and recovery](./INSTALL.md#installer-lock-and-recovery).
+
 ### Verify Installation
 
 ```bash
@@ -440,7 +489,8 @@ Written **outside** `~/.claude`:
 
 Created later at runtime, not by the installer: `~/.claude/analytics/*.jsonl` and `claude-obs.db`
 (hooks and the collector), `~/.claude/snapshots/` (the daemon), `~/.claude/sessions/`
-(pre-compact auto-snapshots, 10 kept per project). The optional delivery controller writes
+(notes you save with `/save-session`) and `~/.claude/compaction-snapshots/` (automatic
+[snapshots](#save-and-resume-work)). The optional delivery controller writes
 nothing until you run its `setup` or `init`. It then writes only the private state directory you
 name and a binding and lock file in that repository's Git directory. No installer touches
 them ([guide](docs/PERSISTENT-DELIVERY.md)).
@@ -548,7 +598,7 @@ Threat model, reporting, and the repo's security posture: **[SECURITY.md](./SECU
 | `/commit-pr` | `/commit-pr [message]` | Commit, run required checks and an independent review on that exact commit, then push and open the PR; merge, release and ticket updates only when authorized |
 | `/review-pr` | `/review-pr 123` | Independent review at the exact base/head: validated correctness, security, test and doc findings; missing required evidence is INCOMPLETE; publishes only when authorized |
 | `/security-scan` | `/security-scan [path]` | OWASP scanning, secrets detection, dependency audit |
-| `/compact` | `/compact [note]` | Write HANDOFF.md with session context, then compact conversation |
+| `/compact` | `/compact [note]` | Write and reread a handoff file before you start the host's own compaction. The command cannot start it |
 | `/new-feature` | `/new-feature PROJ-123 desc` | Create feature branch from latest main |
 | `/create-jira` | `/create-jira epic Title` | Create JIRA issue and assign to you |
 
@@ -560,9 +610,41 @@ Threat model, reporting, and the repo's security posture: **[SECURITY.md](./SECU
 | `/tdd` | `/tdd <feature>` | Enforce RED-GREEN-REFACTOR: failing test → implement → refactor |
 | `/quality-gate` | `/quality-gate [path] [--fix]` | Runs the project's declared format, lint, type/build and behavioral checks with receipts; per-check PASS/FAIL/UNAVAILABLE/NOT_APPLICABLE, overall FAIL/INCOMPLETE/PASS for the completed scope |
 | `/checkpoint` | `/checkpoint <name>` | Named save points captured as `refs/checkpoint/<name>` snapshots (Git plumbing, not branches); branch, index, worktree and stashes stay untouched, recovery is explicit |
-| `/save-session` | `/save-session [id]` | Save structured session state with mandatory "What Did NOT Work" section |
-| `/resume-session` | `/resume-session [id]` | Resume from a saved session with context briefing and file state verification |
+| `/save-session` | `/save-session [id]` | Save a manual note with the unfinished decision, failed approaches and unresolved checks |
+| `/resume-session` | `/resume-session [id]` | Check the note you select against the current workspace, then continue the authorized work or ask about what is still unclear |
 | `/optimize` | `/optimize <metric> [--iterations N]` | Autonomous metric-driven improvement loop: measure → improve → keep/revert |
+
+### Save and resume work
+
+| Record | Who makes it | What it is for |
+|---|---|---|
+| Manual note | You, with `/save-session` | Continuing in a later session with `/resume-session` |
+| Handoff file | You, with `/compact` or the `handoff` skill | Passing work on, or checking the summary after compaction |
+| Automatic snapshot (Claude) | The compaction hooks | Limited private Git evidence. It is not a handoff and nothing resumes from it |
+
+- **You select the note.** `/resume-session` never picks the newest one for you. If you name
+  a note exactly, it does not ask again which one you mean.
+- **A clear match continues.** When current evidence shows the same task and workspace, work that
+  you already authorized goes on without another approval. You get one question when the task is
+  unclear, a conflict remains, a choice is consequential, or the next step needs information or
+  authority that you have not given.
+- **A note is history.** An approval written in it grants nothing. Your live instructions and
+  existing permissions still apply to the same scope. Passing checks count only for their commit.
+  The [handoff guidance](.claude/skills/handoff/SKILL.md) applies the same rules to handoff files.
+- **Snapshots stay separate from notes.** They live in `compaction-snapshots/` under an absolute
+  `CLAUDE_CONFIG_DIR`, or under `~/.claude` when it is not set. Each session keeps its newest 10
+  for each directory it works in and never removes those of another session. Cleanup
+  removes only recognized automatic snapshots, and those of ended sessions stay until you delete
+  them. The hooks never touch `sessions/`, and older automatic files there are not moved.
+- **"Verified" is narrow.** After compaction the hook looks for its marker in the summary, when
+  the host provides one. A match confirms once that the summary belongs to a snapshot of the same
+  session, directory and repository from the last 15 minutes. It does not show that the summary is
+  complete. Anything else is reported as unverified.
+- **The context meter can be unknown.** The status bar shows the percentage the host reports,
+  which can be relative to its auto-compact window. `host context unknown` means that the host
+  sent no usable value. It does not mean zero.
+
+The [recovery checks](docs/RECOVERY-CHECKS.md) let you practice these rules offline.
 
 ---
 
@@ -667,8 +749,8 @@ with `--with-notifications`. Installed to `~/.claude/hooks/`:
 | **agent-tracker.sh** | SubagentStart/Stop | Real-time agent lifecycle tracking to analytics |
 | **session-end.sh** | SessionEnd | Logs session completion for observability |
 | **smart-guard.sh** | PermissionRequest | Auto-approves safe reads, audits dangerous operations |
-| **pre-compact.sh** | PreCompact | Auto-saves session snapshot before context compaction |
-| **post-compact.sh** | PostCompact | Verifies session snapshot was saved after compaction |
+| **pre-compact.sh** | PreCompact | Saves a private snapshot of bounded Git metadata before compaction. It is not a handoff |
+| **post-compact.sh** | PostCompact | Reports whether the summary returned the snapshot's marker, otherwise unverified. Never blocks compaction |
 
 **Phase 2 reference configs** (opt-in, not enabled by default):
 - `smart-file-guard.json` — prompt hook: LLM-based file protection
@@ -691,7 +773,8 @@ Installed once, user-global under `~/.claude/` — Claude Code loads it in every
 ├── daemon/          # launchd watchdog — observe-only validate + snapshots — opt-in (--with-watchdog), macOS only
 ├── analytics/       # Observability dashboard + ingested session logs — opt-in (--with-analytics)
 ├── snapshots/       # Daily repo/config/memory snapshots (written by the watchdog when installed)
-├── sessions/        # Pre-compact auto-snapshots (written by the PreCompact hook)
+├── sessions/        # Manual notes from /save-session
+├── compaction-snapshots/ # Automatic Git evidence (written by the PreCompact hook)
 ├── statusline.sh    # Rich status bar — ends line 1 with a framework-status glyph (✓ = recent admitted watchdog --quick installed-integrity result, NOT the full validator / project tests / CI; ⚠ drift-or-degraded; ? unknown — no self-healing glyph)
 └── settings.json    # hook events (core wired by default), permissions, model config
 ```
@@ -803,6 +886,24 @@ Installed only with `./install.sh --with-analytics` (default-off); the collector
 3. Run `./validate.sh`, `bash tests/gap/run.sh --prove --jobs 4` and the Codex suite ([what to test](./CONTRIBUTING.md#what-to-test-before-opening-a-pr))
 4. Commit your changes (`git commit -m 'feat: add my feature'`)
 5. Push and open a Pull Request
+
+For progress while you work, `python3 scripts/run-checks.py` runs parts of the Codex suite.
+
+| Mode | What it runs |
+|---|---|
+| `smoke` | A quick subset |
+| `focus test_mission_outcome` | The test modules you name |
+| `standard` | The tests that normal discovery finds, with each module in its own process |
+| `full` | The standard set and the adapter mutations |
+
+`--jobs N` is optional, `--shard I/N` splits `standard` or `full`, and `--list` shows the
+selection. With `standard` you can also save module times from a passing run with
+`--save-timings FILE` and balance later runs with `--use-timings FILE`. The tests stay the
+same, and any speed gain is something to measure on your own machine. A subset tells you
+about that subset only. The checks in step 3 stay required before a pull request, as
+[CONTRIBUTING.md](./CONTRIBUTING.md) describes. On Python 3.11, CI runs the Codex suite and
+its mutation checks directly. On Python 3.12 and 3.14 it uses this script for
+`focus test_mission_outcome test_outcome_receipts`.
 
 Read **[docs/FAILURE-MODES.md](./docs/FAILURE-MODES.md)** before adding any check, guard, or fix —
 it is the taxonomy of the nine defect classes that actually shipped here, with the real examples.

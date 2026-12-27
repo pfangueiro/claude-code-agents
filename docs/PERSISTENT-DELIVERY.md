@@ -41,6 +41,26 @@ The opt-in framework integrity watchdog (`./install.sh --with-watchdog`) is a di
 thing. It observes drift and keeps backups, and it never executes tasks. Its default-off
 status, and that of analytics and notifications, is unchanged.
 
+## Before the first run, prove the native permissions
+
+The controller starts native sessions that cannot answer a permission prompt. A session that
+is refused an edit ends the attempt, and its profile is held. Check these four things
+separately, because none of them proves the next one.
+
+| Question | What answers it | What it leaves open |
+|---|---|---|
+| Does the CLI have the flags the adapter uses? | `scripts/check-provider-interfaces.py` | Sign-in, permissions and behavior |
+| Can a signed-in session read a file? | One authenticated session that completes a `Read` call | Whether it may edit |
+| Can that session edit a file without a prompt? | The edit probe in [EDIT-PILOT.md](EDIT-PILOT.md), confirmed by the changed file | Every other path, tool, profile and role |
+| May this plan run and commit? | Your policy and plan authority (sections 1 and 2) | Whether the native CLI allows the edit |
+
+`scripts/edit-pilot.py prepare` builds the disposable pilot. Its probe starts a real session,
+so it needs your explicit authorization. It belongs only in the linked worktree of the
+disposable `calc.py` repository, while the controller is under STOP. A successful probe
+authorizes no plan, commit or publication, and a plan authority grants no native permission.
+
+If a run already reports `permission_hold`, go to *When a permission is denied* in section 4.
+
 ## Requirements
 
 - POSIX host (macOS or Linux), Python 3.11 or newer, and native `git`. The effects library
@@ -48,6 +68,9 @@ status, and that of analytics and notifications, is unchanged.
   documents `--match-head-commit`.
 - Native CLIs for each profile you configure. Their interfaces were checked at Claude Code
   2.1.323 and Codex 0.169.0. A newer version is reported, not assumed compatible.
+  In a source checkout, `python3 scripts/check-provider-interfaces.py --claude <path>
+  --codex <path>` compares the executables you name with those versions and with the flags
+  the adapter uses. It starts no session.
 - Your own working credentials, quota and project tools. The controller supplies none of
   them.
 
@@ -205,6 +228,14 @@ from `HEAD`, setup, submit and run refuse (`dirty_instructions`). Commit the fil
 - An auth or permission failure holds that profile until you queue an explicit refresh:
   `refresh-profile --state <dir> --profile <id> --actor <name>`. A refresh does not log in
   or verify anything. It lets the next real task probe again.
+- A refresh request carries whole seconds and replaces only a restriction that ended
+  earlier. When the profile's recorded cooldown, quota limit or hold ended in the current
+  second, the command waits once for the next second, about one second at most. If the clock
+  is still not past that end, it exits INCOMPLETE and queues nothing. An outcome that ended
+  after the refresh still wins. The command cannot see an outcome the controller has not
+  recorded yet. If that outcome ended in the same second or later, the refresh is ignored as
+  stale, so check `status` after the next run and queue another refresh if the restriction
+  is still shown.
 - An optional Codex review profile uses your existing Codex authentication. It is not
   another Claude account. Adding or removing a profile later is a policy change (section 6).
 
@@ -309,8 +340,36 @@ What `run` does:
   you start yourself, is your own explicit choice. Nothing in this framework sets that up.
 - `status` shows control and fence, the context epoch with any HOLD, runtime/rules identity
   match, profiles, stale plans, task and request counts, unresolved attempts (including
-  `unknown`), unresolved effects, workspaces not removed and charged seconds. Monetary cost
-  is shown as not measured.
+  `unknown`), unresolved effects, workspaces not removed, charged seconds and the last
+  recorded availability of each profile. Monetary cost is shown as not measured. An active
+  permission hold is explained in the text output of both `status` and `run` (section 4).
+  The fields of `status --json` are unchanged.
+
+### Run without repeating native sessions
+
+`max_attempts` counts failures of the work itself. A lost session, a timeout, a quota limit
+or a refused permission is excused, so even `max_attempts` 1 can start a second session. Use
+this command when each session needs your own decision.
+
+```bash
+python3 "$CTL" run --state <dir> --once --no-native-retries
+```
+
+- Each task gets at most one implementation session and one review session. If the ledger
+  already has an attempt for that task and role, no new one starts. Every attempt counts,
+  including one from an earlier run, profile or context and one that failed to launch.
+- The count is per task and role. It is not per provider or per plan. The whole candidate has
+  its own review, so a plan with one task can still start three sessions.
+- The run names the task, the role and the number of recorded attempts. It ends FAIL when the
+  task has a recorded failure of the work and INCOMPLETE otherwise. Finished work, commits
+  and check results are kept.
+- Checks and reviews stay required, and an interrupted check may run again. A session that is
+  still alive from an earlier run is re-attached. If it ends without a recorded commit or
+  review, it counts as lost and its task is held.
+- The switch applies to this one command and is not saved. Supply it every time, because a
+  later `run` without it may retry. Without it, `run` behaves as before.
+- It needs `--once` and refuses `--background`. It is never passed to a native CLI. Sessions
+  started outside the controller, such as an edit probe, are not counted.
 
 ### How work flows
 
@@ -428,6 +487,34 @@ What recovery records:
   your reconciliation. It is never retried automatically, and nothing outside its process
   group is signalled. Settlement covers only processes the supervisor observed by polling:
   there is no OS process containment guarantee.
+
+### When a permission is denied
+
+`status` and `run` print a block for each profile with an active `permission_hold`. It names
+the waiting tasks, the denied attempt and its role, what that role needs, and the attempt
+counts.
+
+- The hold is active when the latest admitted observation of a configured profile says so. An
+  older denial is listed as history, and a hold of a profile that your policy no longer lists
+  is called stale.
+- A denied tool is named only when the attempt log still matches its recorded hash and the
+  denial event names the tool. Otherwise the tool is reported as unknown. Tools that completed
+  a call are listed for that attempt only. No log text, file content or tool input is printed.
+- `auth_hold` is a sign-in problem and `rate_limited` is a quota limit. `unknown` and
+  `not observed` prove neither access nor denial.
+- A denied attempt does not count toward `max_attempts`. It does count toward the launch limit
+  of its role, and its time counts toward `max_total_seconds`.
+- A denied attempt earns no check result and no review approval.
+
+Recover in this order.
+
+1. Run `stop`, then read the `status` text.
+2. Decide in your own native settings which scoped permission the role may have. The
+   controller never changes them.
+3. Verify it for the same profile and role. For edits, follow [EDIT-PILOT.md](EDIT-PILOT.md).
+4. As the owner, queue `refresh-profile`, then `resume` and `run`. The refresh grants no
+   permission. The next real attempt tests it again, so a refresh before step 3 can spend
+   another launch on the same denial.
 
 ### Removing managed worktrees
 
@@ -584,7 +671,8 @@ checks at the exact commit (`python3 -m unittest discover -s tests/codex -v`,
 `python3 tests/codex/mutations.py`, `./validate.sh`, `bash tests/gap/run.sh`), an
 independent review of that commit and, for runtime claims, a native smoke run with real
 CLIs in a disposable repository. This guide records none of those outcomes; report only
-checks that actually ran.
+checks that actually ran. [NATIVE-VALIDATION.md](NATIVE-VALIDATION.md) gives the steps for
+such a local smoke run, with its approval, acceptance, recovery and cleanup.
 
 ## Limits
 

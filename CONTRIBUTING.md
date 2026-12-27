@@ -31,6 +31,67 @@ For Codex development, use Python 3.11+ with `codex/requirements.txt`, then run
 An isolated native CLI discovery test runs when Codex is installed; CI explicitly skips
 that native test when no CLI exists. Do not call that skip an end-to-end pass.
 
+While you work, `scripts/run-checks.py` runs the same tests with progress, module timings
+and exact counts. Use the Python environment that has `codex/requirements.txt` installed.
+
+```bash
+python3 scripts/run-checks.py smoke                        # a few quick modules
+python3 scripts/run-checks.py focus test_lint test_status  # only the modules you name
+python3 scripts/run-checks.py standard --jobs 4            # every test that discovery finds
+python3 scripts/run-checks.py full --shard 1/4             # one of four groups, with mutations.py included
+```
+
+Each module gets its own process, home and temp directory. `--jobs` runs modules at the
+same time, and some tests start many processes, so lower it on a busy machine. `--shard`
+splits `standard` or `full` into groups that do not overlap, and every group must pass.
+A module always stays whole inside one group, so the slowest module limits how much
+sharding can help. Add `--list` to see a selection without running it.
+
+The default order and shards go by test count, which is uneven when a module with few tests
+is slow. You can record module times from a real run and use them instead.
+
+```bash
+python3 scripts/run-checks.py standard --save-timings /tmp/timings.json
+python3 scripts/run-checks.py standard --use-timings /tmp/timings.json --jobs 4
+python3 scripts/run-checks.py standard --use-timings /tmp/timings.json --shard 1/4
+```
+
+`--save-timings` writes a new file only after a complete `standard` run passes, and it never
+replaces a file. `--use-timings` changes the order and grouping and keeps the same tests.
+It refuses a file with missing, unknown or duplicate modules, a changed test list or an
+invalid time. The exit status is then 2 and no test runs. Give every shard a copy of the same
+file and check that each prints the same `Timings sha256`. A test that keeps its name and gets
+slower is not detected, so record again after such a change. Both options need `standard`,
+because a `standard` run has no time for `mutations.py`.
+
+To find out whether more jobs or recorded times help on your machine, measure them.
+
+1. Use one commit, one machine and one Python environment, with little other load. Write
+   them down with the date.
+2. Save timings from one passing serial run and leave that file unchanged.
+3. Choose the number of trials before you start, with at least three for each variant. The
+   variants are `--jobs 1`, `--jobs 4`, and `--jobs 4` with `--use-timings`. Alternate them so
+   that warm caches or background load do not favor one.
+4. Keep the last line of every run, including failed ones. It has the result, the elapsed
+   time and the counts. Compare times only between passing runs with equal counts.
+5. Report the median, lowest and highest time of each variant. If the ranges overlap, report
+   no clear difference.
+6. Read `Slowest modules` as well. A run takes at least as long as its slowest module, so one
+   long module can hide the gain from more jobs or better grouping.
+
+Module times taken with several jobs can include waiting for the processor. Results from one
+machine do not predict another machine or CI.
+
+Each test counts once, whatever number of subtests it has. A failure or error anywhere in a
+test decides its result. Otherwise one skipped subtest makes the whole test `skipped`, even
+when its other subtests passed. The output lists every skip with its reason. `not run` is a
+separate count for selected tests that never reached a result.
+
+The exit status is 0 for PASS, 1 for FAIL, 2 for a usage error and 3 for INCOMPLETE. An empty
+selection, a test that never ran and a run with nothing but skips are all INCOMPLETE.
+A run with both passed and skipped tests can still be PASS, so read the skip lines before you
+rely on it. The two commands above are still required before publishing, and CI runs them.
+
 - Branch off `main`. No long-lived feature branches.
 - Use a topic prefix matching the [conventional-commits](https://www.conventionalcommits.org/) scope you'll use in the commit:
   - `feat/<scope>` — user-visible new capability

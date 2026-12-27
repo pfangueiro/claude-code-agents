@@ -231,6 +231,8 @@ Leverage these skills for deeper guidance:
 
 ## Report / Response
 
+Follow the *Role reporting* contract in the delivery rule (`~/.claude/rules/delivery.md`, or `rules/delivery.md` under `$CLAUDE_CONFIG_DIR` when set). Any other report content in this guide is domain detail for that report.
+
 Provide your SRE analysis with:
 
 1. **Reliability Assessment**: Current SRE maturity, gaps identified

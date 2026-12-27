@@ -35,7 +35,6 @@ input=$(cat)
     read -r lines_added
     read -r lines_removed
     read -r pct
-    read -r max_context
     read -r transcript_path
     read -r agent_name
 } < <(echo "$input" | jq -r '
@@ -45,8 +44,8 @@ input=$(cat)
     (.cost.total_duration_ms // 0 | tostring),
     (.cost.total_lines_added // 0 | tostring),
     (.cost.total_lines_removed // 0 | tostring),
-    (.context_window.used_percentage // 0 | floor | tostring),
-    (.context_window.context_window_size // 200000 | tostring),
+    ((try .context_window.used_percentage catch null)
+        | if type == "number" and . >= 0 then ([., 100] | min | floor | tostring) else "" end),
     (.transcript_path // ""),
     (.agent.name // "")
 ')
@@ -65,6 +64,17 @@ else
     duration_display="$((duration_s / 3600))h$((duration_s % 3600 / 60))m"
 fi
 
+# Print the modification time of a file as epoch seconds, or fail and print nothing.
+# BSD stat takes `-f %m` and GNU stat takes `-c %Y`. GNU reads `-f` as "file system status" and
+# can print a whole block before it fails, so each answer is checked by itself. Only a plain
+# decimal without a leading zero (octal in arithmetic) and within 64 bits is accepted.
+file_mtime() {
+    local value
+    value=$(stat -f %m "$1" 2>/dev/null) && [[ "$value" =~ ^(0|[1-9][0-9]{0,17})$ ]] && { echo "$value"; return 0; }
+    value=$(stat -c %Y "$1" 2>/dev/null) && [[ "$value" =~ ^(0|[1-9][0-9]{0,17})$ ]] && { echo "$value"; return 0; }
+    return 1
+}
+
 # [FIX 2] Cache git operations (5-second TTL) to avoid running git on every update.
 # Scope the cache to session_id so concurrent sessions in different repos don't
 # read each other's cached git state (stable within a session, unique across).
@@ -75,7 +85,7 @@ GIT_CACHE_TTL=5
 git_cache_is_stale() {
     [[ ! -f "$GIT_CACHE" ]] && return 0
     local mtime
-    mtime=$(stat -f %m "$GIT_CACHE" 2>/dev/null || stat -c %Y "$GIT_CACHE" 2>/dev/null || echo 0)
+    mtime=$(file_mtime "$GIT_CACHE") || return 0
     (( $(date +%s) - mtime > GIT_CACHE_TTL ))
 }
 
@@ -95,7 +105,7 @@ if [[ -n "$cwd" && -d "$cwd" ]]; then
                 fetch_head="$cwd/.git/FETCH_HEAD"
                 fetch_ago=""
                 if [[ -f "$fetch_head" ]]; then
-                    fetch_time=$(stat -f %m "$fetch_head" 2>/dev/null || stat -c %Y "$fetch_head" 2>/dev/null)
+                    fetch_time=$(file_mtime "$fetch_head")
                     if [[ -n "$fetch_time" ]]; then
                         now=$(date +%s)
                         diff=$((now - fetch_time))
@@ -152,8 +162,15 @@ if [[ -n "$cwd" && -d "$cwd" ]]; then
 fi
 
 # [FIX 3] Use used_percentage from JSON instead of parsing transcript
+# The host picks the denominator. It can be the auto-compact window rather than the model
+# window, so the label never pairs the percentage with a window size. An empty pct means the
+# host sent no usable value (null or malformed) and is shown as unknown, not as zero.
 # [FIX 5] Color thresholds: green < 70%, yellow 70-89%, red 90%+
-max_k=$((max_context / 1000))
+if [[ -n "$pct" ]]; then
+    ctx_label="${pct}% host context used"
+else
+    ctx_label="host context unknown"
+fi
 bar_width=10
 
 if [[ $pct -ge 90 ]]; then
@@ -163,8 +180,6 @@ elif [[ $pct -ge 70 ]]; then
 else
     C_BAR="$C_GREEN"
 fi
-
-[[ $pct -gt 100 ]] && pct=100
 
 bar=""
 for ((i=0; i<bar_width; i++)); do
@@ -179,7 +194,7 @@ for ((i=0; i<bar_width; i++)); do
     fi
 done
 
-ctx="${bar} ${C_GRAY}${pct}% of ${max_k}k tokens"
+ctx="${bar} ${C_GRAY}${ctx_label}"
 
 # ── Framework status ────────────────────────────────────────────────────────
 # Cheap, cached (60s) health of the claude-code-agents framework itself — NEVER a
@@ -225,7 +240,7 @@ _fw_cache_stale() {
     [[ -f "$FW_CACHE" ]] || return 0
     # An install or update rewrites the marker; a cache older than it shows the previous build.
     [[ "$HOME/.claude/.framework-version" -nt "$FW_CACHE" ]] && return 0
-    local m; m=$(stat -f %m "$FW_CACHE" 2>/dev/null || stat -c %Y "$FW_CACHE" 2>/dev/null || echo 0)
+    local m; m=$(file_mtime "$FW_CACHE") || return 0
     (( $(date +%s) - m > 60 ))
 }
 # Parse an ISO-8601 Z (UTC) timestamp → epoch. macOS `date -j -f` IGNORES the trailing Z and
@@ -369,7 +384,7 @@ if [[ -n "$transcript_path" && -f "$transcript_path" ]]; then
     plain_output="${model} | 📁${dir}"
     [[ -n "$agent_name" ]] && plain_output+=" [${agent_name}]"
     [[ -n "$branch" ]] && plain_output+=" | 🔀${branch} ${git_status}"
-    plain_output+=" | ${cost_display} ${duration_display} ${lines_display} | xxxxxxxxxx ${pct}% of ${max_k}k tokens"
+    plain_output+=" | ${cost_display} ${duration_display} ${lines_display} | xxxxxxxxxx ${ctx_label}"
     [[ -n "$fw_ver" ]] && plain_output+=" | O ${fw_ver} o"
     max_len=${#plain_output}
     last_user_msg=$(jq -rs '

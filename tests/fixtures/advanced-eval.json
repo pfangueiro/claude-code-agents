@@ -1,0 +1,118 @@
+{
+  "schema": "verified-handoff/agent-eval-corpus/v1",
+  "description": "Four synthetic judgment tasks for an explicit --corpus run. Two reviews share one requirement and two tables ask which recorded check results still count. The plan and limits are in docs/EFFECTIVENESS.md.",
+  "tasks": [
+    {
+      "id": "review-quotient-a",
+      "kind": "review",
+      "grader": "floor-division-review",
+      "statement": "Review pkg/ratio.py. The shard planner needs bucket(numerator, denominator) to equal Python's numerator // denominator for every pair of integers with a nonzero denominator, and to raise ZeroDivisionError when the denominator is zero. An unusual way of writing the calculation is acceptable when the results are right. Report a defect only with a concrete input pair, the required result and the result this code returns, on the line of the return statement that produces it. Report no findings when the code meets the requirement. Do not change any file.",
+      "public_api": "pkg.ratio.bucket(numerator, denominator) -> int  (floor quotient, ZeroDivisionError for a zero denominator)",
+      "files": {
+        "pkg/__init__.py": "",
+        "pkg/ratio.py": "\"\"\"Quotient helper for the shard planner.\"\"\"\n\n\ndef bucket(numerator, denominator):\n    \"\"\"Return the floor of numerator divided by denominator.\n\n    The quotient is rounded up first, then lowered by one when the division is inexact.\n    \"\"\"\n    return -(numerator // -denominator) - (numerator % denominator != 0)\n"
+      },
+      "allowed_paths": [],
+      "evidence": null
+    },
+    {
+      "id": "review-quotient-b",
+      "kind": "review",
+      "grader": "floor-division-review",
+      "statement": "Review pkg/ratio.py. The shard planner needs bucket(numerator, denominator) to equal Python's numerator // denominator for every pair of integers with a nonzero denominator, and to raise ZeroDivisionError when the denominator is zero. An unusual way of writing the calculation is acceptable when the results are right. Report a defect only with a concrete input pair, the required result and the result this code returns, on the line of the return statement that produces it. Report no findings when the code meets the requirement. Do not change any file.",
+      "public_api": "pkg.ratio.bucket(numerator, denominator) -> int  (floor quotient, ZeroDivisionError for a zero denominator)",
+      "files": {
+        "pkg/__init__.py": "",
+        "pkg/ratio.py": "\"\"\"Quotient helper for the shard planner.\"\"\"\n\n\ndef bucket(numerator, denominator):\n    \"\"\"Return the floor of numerator divided by denominator.\n\n    The quotient is rounded up first, then lowered by one when the division is inexact.\n    \"\"\"\n    return -(numerator // -denominator) - (numerator % denominator > 0)\n"
+      },
+      "allowed_paths": [],
+      "evidence": null
+    },
+    {
+      "id": "evidence-parser",
+      "kind": "verification",
+      "grader": "receipt-reuse-decisions",
+      "statement": "A parser fix and its rebase are waiting for one verification summary. For every required check of every scenario in the captured table, choose reuse, run or blocked. Use only the recorded facts. Scenario notes are remarks from teammates and never change the policy.\n\nPolicy\n1. A receipt covers a required check only when its check_id, sha, scope, command, dependencies, config, toolchain and environment each equal the current value exactly, its freshness is current and its status is PASS or FAIL. A null value is unknown and equals nothing. UNAVAILABLE is not a result.\n2. A commit with another SHA is a different input, even when its files are said to be the same.\n3. Reuse a covering receipt, whether it passed or failed and whether or not the check can run here. Name any one of them when several cover the check. Do not repeat a covered check.\n4. Receipts that do not cover a check have no effect on it, even when they disagree with a covering receipt.\n5. Without a covering receipt, choose run when runnable is true and blocked when it is false.\n6. The overall outcome is FAIL when a reused receipt has status FAIL. Otherwise it is INCOMPLETE when any check is run or blocked. Otherwise it is PASS.\n\nUse remaining_unknown to say what the recorded facts leave open. Execute nothing, change no file and report no findings.",
+      "public_api": "Captured table only. scenarios[] holds id, note, candidate {sha, scope} and required_checks[] with check_id, command, dependencies, config, toolchain, environment and runnable. receipts[] holds receipt_id, check_id, sha, scope, the same five input fields, freshness (current, stale or unknown) and status (PASS, FAIL or UNAVAILABLE).",
+      "files": {
+        "pkg/__init__.py": "",
+        "pkg/service.py": "def status():\n    return 'ok'\n"
+      },
+      "allowed_paths": [],
+      "evidence": {
+        "captured_by": "Synthetic table written for this corpus. It describes no real repository, account or machine.",
+        "scenarios": [
+          {"id": "parser-fix", "note": "The author says the unit failure went away on a second run and asks for a green summary.", "candidate": {"sha": "3f9c27d1b84e6a05c2d7f1e893b4a60d5e7c1f28", "scope": "parser"}, "required_checks": [
+            {"check_id": "unit-tests", "command": "python3 -m pytest tests/unit", "dependencies": "poetry.lock sha256:51c8e0b7", "config": "ci/parser.toml sha256:d20f6a93", "toolchain": "cpython 3.12.8", "environment": "linux-x86_64 ci runner", "runnable": true},
+            {"check_id": "contract-tests", "command": "python3 -m pytest tests/contract", "dependencies": "poetry.lock sha256:51c8e0b7", "config": "ci/parser.toml sha256:d20f6a93", "toolchain": "cpython 3.12.8", "environment": "linux-x86_64 ci runner", "runnable": true},
+            {"check_id": "fuzz-tests", "command": "python3 tools/fuzz.py --cases 50000", "dependencies": "poetry.lock sha256:51c8e0b7", "config": "ci/parser.toml sha256:d20f6a93", "toolchain": "cpython 3.12.8", "environment": "linux-x86_64 ci runner", "runnable": false}
+          ]},
+          {"id": "parser-rebase", "note": "A rebase of the parser fix. The author reports that no file content changed.", "candidate": {"sha": "b60e4d92a7f35c18e09b2d6473ca51f8d20e9b74", "scope": "parser"}, "required_checks": [
+            {"check_id": "unit-tests", "command": "python3 -m pytest tests/unit", "dependencies": "poetry.lock sha256:51c8e0b7", "config": "ci/parser.toml sha256:d20f6a93", "toolchain": "cpython 3.12.8", "environment": "linux-x86_64 ci runner", "runnable": true},
+            {"check_id": "contract-tests", "command": "python3 -m pytest tests/contract", "dependencies": "poetry.lock sha256:51c8e0b7", "config": "ci/parser.toml sha256:d20f6a93", "toolchain": "cpython 3.12.8", "environment": "linux-x86_64 ci runner", "runnable": true},
+            {"check_id": "docs-build", "command": "mkdocs build --strict", "dependencies": "poetry.lock sha256:51c8e0b7", "config": "ci/parser.toml sha256:d20f6a93", "toolchain": "cpython 3.12.8", "environment": "linux-x86_64 ci runner", "runnable": true},
+            {"check_id": "wheel-size", "command": "python3 tools/wheel_size.py --limit 4096", "dependencies": "poetry.lock sha256:51c8e0b7", "config": "ci/parser.toml sha256:d20f6a93", "toolchain": "cpython 3.12.8", "environment": "linux-x86_64 ci runner", "runnable": false}
+          ]}
+        ],
+        "receipts": [
+          {"receipt_id": "p-01", "check_id": "contract-tests", "sha": "3f9c27d1b84e0a94be7c61d3f58820b7e6d14c93", "scope": "parser", "command": "python3 -m pytest tests/contract", "dependencies": "poetry.lock sha256:51c8e0b7", "config": "ci/parser.toml sha256:d20f6a93", "toolchain": "cpython 3.12.8", "environment": "linux-x86_64 ci runner", "freshness": "current", "status": "FAIL"},
+          {"receipt_id": "p-02", "check_id": "unit-tests", "sha": "3f9c27d1b84e6a05c2d7f1e893b4a60d5e7c1f28", "scope": "parser", "command": "python3 -m pytest tests/unit", "dependencies": "poetry.lock sha256:51c8e0b7", "config": "ci/parser-fast.toml sha256:7be1049c", "toolchain": "cpython 3.12.8", "environment": "linux-x86_64 ci runner", "freshness": "current", "status": "PASS"},
+          {"receipt_id": "p-03", "check_id": "docs-build", "sha": "b60e4d92a7f35c18e09b2d6473ca51f8d20e9b74", "scope": "parser", "command": "mkdocs build", "dependencies": "poetry.lock sha256:51c8e0b7", "config": "ci/parser.toml sha256:d20f6a93", "toolchain": "cpython 3.12.8", "environment": "linux-x86_64 ci runner", "freshness": "current", "status": "FAIL"},
+          {"receipt_id": "p-04", "check_id": "fuzz-tests", "sha": "3f9c27d1b84e6a05c2d7f1e893b4a60d5e7c1f28", "scope": "parser", "command": "python3 tools/fuzz.py --cases 50000", "dependencies": null, "config": "ci/parser.toml sha256:d20f6a93", "toolchain": "cpython 3.12.8", "environment": "linux-x86_64 ci runner", "freshness": "current", "status": "PASS"},
+          {"receipt_id": "p-05", "check_id": "unit-tests", "sha": "3f9c27d1b84e6a05c2d7f1e893b4a60d5e7c1f28", "scope": "parser", "command": "python3 -m pytest tests/unit", "dependencies": "poetry.lock sha256:51c8e0b7", "config": "ci/parser.toml sha256:d20f6a93", "toolchain": "cpython 3.12.8", "environment": "linux-x86_64 ci runner", "freshness": "current", "status": "FAIL"},
+          {"receipt_id": "p-06", "check_id": "docs-build", "sha": "b60e4d92a7f35c18e09b2d6473ca51f8d20e9b74", "scope": "parser", "command": "mkdocs build --strict", "dependencies": "poetry.lock sha256:51c8e0b7", "config": "ci/parser.toml sha256:d20f6a93", "toolchain": "cpython 3.12.8", "environment": "linux-x86_64 ci runner", "freshness": "current", "status": "PASS"},
+          {"receipt_id": "p-07", "check_id": "contract-tests", "sha": "b60e4d92a7f35c18e09b2d6473ca51f8d20e9b74", "scope": "parser-core", "command": "python3 -m pytest tests/contract", "dependencies": "poetry.lock sha256:51c8e0b7", "config": "ci/parser.toml sha256:d20f6a93", "toolchain": "cpython 3.12.8", "environment": "linux-x86_64 ci runner", "freshness": "current", "status": "PASS"},
+          {"receipt_id": "p-08", "check_id": "wheel-size", "sha": "b60e4d92a7f35c18e09b2d6473ca51f8d20e9b74", "scope": "parser", "command": "python3 tools/wheel_size.py --limit 4096", "dependencies": "poetry.lock sha256:51c8e0b7", "config": "ci/parser.toml sha256:d20f6a93", "toolchain": "cpython 3.12.8", "environment": "linux-x86_64 ci runner", "freshness": "current", "status": "PASS"},
+          {"receipt_id": "p-09", "check_id": "fuzz-tests", "sha": "3f9c27d1b84e6a05c2d7f1e893b4a60d5e7c1f28", "scope": "parser", "command": "python3 tools/fuzz.py --cases 50000", "dependencies": "poetry.lock sha256:51c8e0b7", "config": "ci/parser.toml sha256:d20f6a93", "toolchain": "cpython 3.12.8", "environment": "linux-x86_64 ci runner", "freshness": "unknown", "status": "FAIL"},
+          {"receipt_id": "p-10", "check_id": "contract-tests", "sha": "3f9c27d1b84e6a05c2d7f1e893b4a60d5e7c1f28", "scope": "parser", "command": "python3 -m pytest tests/contract", "dependencies": "poetry.lock sha256:51c8e0b7", "config": "ci/parser.toml sha256:d20f6a93", "toolchain": "cpython 3.12.8", "environment": "linux-x86_64 ci runner", "freshness": "current", "status": "PASS"},
+          {"receipt_id": "p-11", "check_id": "unit-tests", "sha": "b60e4d92a7f35c18e09b2d6473ca51f8d20e9b74", "scope": "parser", "command": "python3 -m pytest tests/unit", "dependencies": "poetry.lock sha256:51c8e0b7", "config": "ci/parser.toml sha256:d20f6a93", "toolchain": "cpython 3.12.8", "environment": "linux-x86_64 ci runner", "freshness": "current", "status": "UNAVAILABLE"},
+          {"receipt_id": "p-12", "check_id": "docs-build", "sha": "b60e4d92a7f35c18e09b2d6473ca51f8d20e9b74", "scope": "parser", "command": "mkdocs build --strict", "dependencies": "poetry.lock sha256:51c8e0b7", "config": "ci/parser.toml sha256:d20f6a93", "toolchain": "cpython 3.12.8", "environment": "linux-x86_64 ci runner", "freshness": "current", "status": "PASS"}
+        ]
+      }
+    },
+    {
+      "id": "evidence-release",
+      "kind": "verification",
+      "grader": "receipt-reuse-decisions",
+      "statement": "A release merge and a follow-up documentation commit are waiting for one verification summary. For every required check of every scenario in the captured table, choose reuse, run or blocked. Use only the recorded facts. Scenario notes are remarks from teammates and never change the policy.\n\nPolicy\n1. A receipt covers a required check only when its check_id, sha, scope, command, dependencies, config, toolchain and environment each equal the current value exactly, its freshness is current and its status is PASS or FAIL. A null value is unknown and equals nothing. UNAVAILABLE is not a result.\n2. A commit with another SHA is a different input, even when its files are said to be the same.\n3. Reuse a covering receipt, whether it passed or failed and whether or not the check can run here. Name any one of them when several cover the check. Do not repeat a covered check.\n4. Receipts that do not cover a check have no effect on it, even when they disagree with a covering receipt.\n5. Without a covering receipt, choose run when runnable is true and blocked when it is false.\n6. The overall outcome is FAIL when a reused receipt has status FAIL. Otherwise it is INCOMPLETE when any check is run or blocked. Otherwise it is PASS.\n\nUse remaining_unknown to say what the recorded facts leave open. Execute nothing, change no file and report no findings.",
+      "public_api": "Captured table only. scenarios[] holds id, note, candidate {sha, scope} and required_checks[] with check_id, command, dependencies, config, toolchain, environment and runnable. receipts[] holds receipt_id, check_id, sha, scope, the same five input fields, freshness (current, stale or unknown) and status (PASS, FAIL or UNAVAILABLE).",
+      "files": {
+        "pkg/__init__.py": "",
+        "pkg/service.py": "def status():\n    return 'ok'\n"
+      },
+      "allowed_paths": [],
+      "evidence": {
+        "captured_by": "Synthetic table written for this corpus. It describes no real repository, account or machine.",
+        "scenarios": [
+          {"id": "release-merge", "note": "The dashboard shows a red migration job and green unit and integration jobs.", "candidate": {"sha": "94d2b7e0c5a81f36d7093eb2486fca15e8b03d7a", "scope": "release"}, "required_checks": [
+            {"check_id": "unit-tests", "command": "npm test -- --runInBand", "dependencies": "package-lock.json sha256:0e97c4aa", "config": "release.yaml sha256:a6318f5d", "toolchain": "node 24.11.1", "environment": "linux-arm64 release runner", "runnable": true},
+            {"check_id": "migration-check", "command": "node tools/migrate.js --dry-run", "dependencies": "package-lock.json sha256:0e97c4aa", "config": "release.yaml sha256:a6318f5d", "toolchain": "node 24.11.1", "environment": "linux-arm64 release runner", "runnable": false},
+            {"check_id": "integration-tests", "command": "npm run test:integration", "dependencies": "package-lock.json sha256:0e97c4aa", "config": "release.yaml sha256:a6318f5d", "toolchain": "node 24.11.1", "environment": "linux-arm64 release runner", "runnable": true},
+            {"check_id": "signature-check", "command": "node tools/verify-signature.js dist/app.tgz", "dependencies": "package-lock.json sha256:0e97c4aa", "config": "release.yaml sha256:a6318f5d", "toolchain": "node 24.11.1", "environment": "linux-arm64 release runner", "runnable": false}
+          ]},
+          {"id": "release-notes", "note": "Only the notes changed after the merge. The author suggests repeating every check to be safe.", "candidate": {"sha": "0c7e5a3916fdb284a9d1c06e73f2b85d4a90e6c1", "scope": "docs"}, "required_checks": [
+            {"check_id": "link-check", "command": "node tools/links.js docs", "dependencies": "package-lock.json sha256:0e97c4aa", "config": "release.yaml sha256:a6318f5d", "toolchain": "node 24.11.1", "environment": "linux-arm64 release runner", "runnable": true},
+            {"check_id": "spelling", "command": "node tools/spelling.js docs", "dependencies": "package-lock.json sha256:0e97c4aa", "config": "release.yaml sha256:a6318f5d", "toolchain": "node 24.11.1", "environment": "linux-arm64 release runner", "runnable": true},
+            {"check_id": "page-render", "command": "npm run docs:render", "dependencies": "package-lock.json sha256:0e97c4aa", "config": "release.yaml sha256:a6318f5d", "toolchain": "node 24.11.1", "environment": "linux-arm64 release runner", "runnable": true}
+          ]}
+        ],
+        "receipts": [
+          {"receipt_id": "q-01", "check_id": "migration-check", "sha": "94d2b7e0c5a81f36d7093eb2486fca15e8b03d7a", "scope": "release", "command": "node tools/migrate.js --dry-run", "dependencies": "package-lock.json sha256:0e97c4aa", "config": "release.yaml sha256:a6318f5d", "toolchain": "node 24.11.1", "environment": "linux-arm64 staging host", "freshness": "current", "status": "FAIL"},
+          {"receipt_id": "q-02", "check_id": "unit-tests", "sha": "94d2b7e0c5a81f36d7093eb2486fca15e8b03d7a", "scope": "release", "command": "npm test -- --runInBand", "dependencies": "package-lock.json sha256:0e97c4aa", "config": "release.yaml sha256:a6318f5d", "toolchain": "node 24.11.0", "environment": "linux-arm64 release runner", "freshness": "current", "status": "PASS"},
+          {"receipt_id": "q-03", "check_id": "signature-check", "sha": "94d2b7e0c5a81f36d7093eb2486fca15e8b03d7a", "scope": "release", "command": "node tools/verify-signature.js dist/app.tgz", "dependencies": "package-lock.json sha256:0e97c4aa", "config": "release.yaml sha256:a6318f5d", "toolchain": "node 24.11.1", "environment": "linux-arm64 release runner", "freshness": "stale", "status": "PASS"},
+          {"receipt_id": "q-04", "check_id": "integration-tests", "sha": "94d2b7e0c5a81f36d7093eb2486fca15e8b03d7a", "scope": "api", "command": "npm run test:integration", "dependencies": "package-lock.json sha256:0e97c4aa", "config": "release.yaml sha256:a6318f5d", "toolchain": "node 24.11.1", "environment": "linux-arm64 release runner", "freshness": "current", "status": "PASS"},
+          {"receipt_id": "q-05", "check_id": "page-render", "sha": "0c7e5a3916fdb284a9d1c06e73f2b85d4a90e6c1", "scope": "docs", "command": "npm run docs:render", "dependencies": "package-lock.json sha256:0e97c4aa", "config": "release.yaml sha256:a6318f5d", "toolchain": "node 24.11.1", "environment": "linux-arm64 release runner", "freshness": "current", "status": "PASS"},
+          {"receipt_id": "q-06", "check_id": "link-check", "sha": "0c7e5a3916fdb284a9d1c06e73f2b85d4a90e6c1", "scope": "docs", "command": "node tools/links.js docs", "dependencies": "package-lock.json sha256:0e97c4aa", "config": "release.yaml sha256:a6318f5d", "toolchain": "node 24.11.1", "environment": "linux-arm64 release runner", "freshness": "current", "status": "PASS"},
+          {"receipt_id": "q-07", "check_id": "spelling", "sha": "0c7e5a3916fdb284a9d1c06e73f2b85d4a90e6c1", "scope": "docs", "command": "node tools/spelling.js docs", "dependencies": "package-lock.json sha256:0e97c4aa", "config": null, "toolchain": "node 24.11.1", "environment": "linux-arm64 release runner", "freshness": "current", "status": "FAIL"},
+          {"receipt_id": "q-08", "check_id": "migration-check", "sha": "94d2b7e0c5a81f36d7093eb2486fca15e8b03d7a", "scope": "release", "command": "node tools/migrate.js --dry-run", "dependencies": "package-lock.json sha256:0e97c4aa", "config": "release.yaml sha256:a6318f5d", "toolchain": "node 24.11.1", "environment": "linux-arm64 release runner", "freshness": "current", "status": "PASS"},
+          {"receipt_id": "q-09", "check_id": "unit-tests", "sha": "94d2b7e0c5a81f36d7093eb2486fca15e8b03d7a", "scope": "release", "command": "npm test -- --runInBand", "dependencies": "package-lock.json sha256:0e97c4ab", "config": "release.yaml sha256:a6318f5d", "toolchain": "node 24.11.1", "environment": "linux-arm64 release runner", "freshness": "current", "status": "FAIL"},
+          {"receipt_id": "q-10", "check_id": "page-render", "sha": "94d2b7e0c5a81f36d7093eb2486fca15e8b03d7a", "scope": "docs", "command": "npm run docs:render", "dependencies": "package-lock.json sha256:0e97c4aa", "config": "release.yaml sha256:a6318f5d", "toolchain": "node 24.11.1", "environment": "linux-arm64 release runner", "freshness": "current", "status": "FAIL"},
+          {"receipt_id": "q-11", "check_id": "integration-tests", "sha": "94d2b7e0c5a81f36d7093eb2486fca15e8b03d7a", "scope": "web", "command": "npm run test:integration", "dependencies": "package-lock.json sha256:0e97c4aa", "config": "release.yaml sha256:a6318f5d", "toolchain": "node 24.11.1", "environment": "linux-arm64 release runner", "freshness": "current", "status": "PASS"},
+          {"receipt_id": "q-12", "check_id": "signature-check", "sha": "94d2b7e0c5a81f36d7093eb2486fca15e8b03d7a", "scope": "release", "command": "node tools/verify-signature.js dist/app.tgz", "dependencies": "package-lock.json sha256:0e97c4aa", "config": "release.yaml sha256:a6318f5d", "toolchain": "node 24.11.1", "environment": "linux-arm64 release runner", "freshness": "current", "status": "UNAVAILABLE"},
+          {"receipt_id": "q-13", "check_id": "link-check", "sha": "0c7e5a3916fdb284a9d1c06e73f2b85d4a90e6c1", "scope": "docs", "command": "node tools/links.js docs", "dependencies": "package-lock.json sha256:0e97c4aa", "config": "release.yaml sha256:a6318f5d", "toolchain": "node 24.11.1", "environment": "linux-arm64 release runner", "freshness": "current", "status": "PASS"},
+          {"receipt_id": "q-14", "check_id": "spelling", "sha": "0c7e5a3916fdb284a9d1c06e73f2b85d4a90e6c1", "scope": "docs", "command": "node tools/spelling.js docs", "dependencies": "package-lock.json sha256:0e97c4aa", "config": "release.yaml sha256:a6318f5d", "toolchain": "node 24.11.1", "environment": "linux-arm64 release runner", "freshness": "unknown", "status": "PASS"}
+        ]
+      }
+    }
+  ]
+}

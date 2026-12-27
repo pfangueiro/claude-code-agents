@@ -200,8 +200,8 @@ planning time does not count.
 The output lists `assignments` (task, profile, directory, reason, `probe`, and `readiness`
 with its method and `checked_at`), `pending_readiness`, `waiting` (with a reason such as
 `dependencies`, `capacity`, `probe_pending` or `no_eligible_profile`), `held`, `running`,
-the per-profile report, the effective `max_parallel`, `scope` and `counts`. `execution` is
-always `none`.
+the per-profile report, the effective `max_parallel`, `scope`, `counts` and `usage`
+(*Capacity and usage summary*). `execution` is always `none`.
 
 Only `assignments` are actionable. A task routed to a label without usable evidence is
 listed in `pending_readiness` with the same fields, `next` set to `capability_check` and
@@ -212,6 +212,67 @@ against `max_parallel`, its place in balancing and the single probe turn of its
 subscription, and it is left out of the reported profile `load`. That `load` is projected
 from running work, `active_load` and ready `assignments` only. It is a planning figure, and
 the planner launches nothing.
+
+## Capacity and usage summary
+
+Every plan also carries `usage`. It restates the plan as counts so an operator can see how
+much of the wave limit is taken and why a profile has no work. It is report-only. It changes
+no assignment, reads no extra file and is computed from the same input in the same run. For
+the wave file above with the two-profile pool file, `usage` is the following.
+
+```json
+{
+  "slots": {"limit": 2, "running": 1, "active_load": 0, "reported_active": 1, "assigned": 1,
+            "pending_readiness": 0, "projected": 2, "free": 0, "oversubscribed": 0},
+  "tasks": {"total": 6, "completed": 1, "running": 1, "assigned": 1, "pending_readiness": 0,
+            "waiting": 2, "held": 1},
+  "waiting_reasons": {"capacity": 1, "dependencies": 1},
+  "waiting_on_held": [],
+  "subscriptions": {"eligible": 2, "in_use": 2, "idle": 0, "not_eligible": 0, "unknown_quota": 1,
+                    "projected_on_unknown_quota": 0, "active_outside_listed": 0},
+  "by_profile": [
+    {"profile": "primary", "subscription": "s1", "aliases": [], "eligible": true, "quota": "unknown",
+     "running": 1, "active_load": 0, "assigned": 0, "pending_readiness": 0},
+    {"profile": "work", "subscription": "s2", "aliases": [], "eligible": true, "quota": "observed",
+     "running": 0, "active_load": 0, "assigned": 1, "pending_readiness": 0}
+  ]
+}
+```
+
+- `slots` compares the wave limit with what takes it. `limit` is the effective
+  `max_parallel`. `running` and `active_load` are the work the caller reported, added up
+  as `reported_active`. `assigned` counts ready assignments and `pending_readiness` counts
+  reservations that still need a readiness check. `projected` is the sum of all four,
+  `free` is what remains under the limit and `oversubscribed` is how far `projected`
+  exceeds it. The planner never assigns past the limit, so `oversubscribed` above zero
+  means the caller reported more active work than the limit allows.
+- `tasks` counts every task once by its state in this plan. Running, assigned and held
+  tasks stay separate figures.
+- `waiting_reasons` counts the waiting tasks per reason. `waiting_on_held` lists the tasks
+  that wait behind an attempted task. They stay there until the operator resolves that
+  task, because an attempted task is never rescheduled.
+- `by_profile` has one row per distinct subscription, named by its first label in owner
+  order, with the other labels under `aliases`. Work reported on an alias is counted on
+  that one row and nowhere else. A profile without a known subscription, such as a
+  logged-out one, keeps its own row with `subscription` null.
+- A row that takes no slot carries `idle_reason`. A row that is not eligible repeats its
+  report reason, for example `blocked`, `rate_limited`, `auth_hold`, `logged_out` or
+  `identity_unknown`. An eligible row reports `no_pending_task` when nothing is left to
+  place, `capacity` when the wave limit is reached and `dependencies` when every remaining
+  task waits for unfinished work.
+- `subscriptions` counts those rows. `eligible` is the number of distinct subscriptions
+  that can take work now. `in_use` counts rows holding at least one slot, `idle` counts
+  eligible rows holding none and `not_eligible` counts the rest. `active_outside_listed`
+  is reported work on a label that is not among the probed profiles. It takes slots and
+  belongs to no row.
+- `unknown_quota` counts eligible subscriptions whose quota was not observed, and
+  `projected_on_unknown_quota` counts the assignments and reservations this plan places on
+  rows with unknown quota. Unknown quota is exposure to check. It is never treated as
+  remaining or paid capacity, and the summary carries no utilization estimate.
+
+Overlapping write scopes never show up as an idle reason. A wave whose concurrent tasks
+overlap is rejected whole with `scope-overlap`. Order those tasks with `depends_on` and the
+later one waits under `dependencies`.
 
 ## Running the wave
 
@@ -234,3 +295,29 @@ The coordinator runs each assignment in the foreground itself. The planner does 
 A signed-in profile is not proof of remaining quota, of a separate subscription beyond the
 reported grouping, or of permission to spend it. Review, merge and release gates are
 unchanged.
+
+## Comparing planned and observed work
+
+The planner keeps no history and records no outcome, so this comparison is a manual review
+by the operator after each wave. Nothing runs it automatically.
+
+1. Keep the plan output of the wave, for example by redirecting it to `plan-1.json`.
+2. When the wave ends, write down for each task the label it actually ran on and its actual
+   outcome. That is `completed`, or `attempted` with its outcome category.
+3. For each `by_profile` row, set the planned figures (`running` plus `assigned`) beside
+   the observed ones (tasks completed and tasks attempted on that label or its `aliases`).
+4. Read the gaps. A planned task that never started usually has a failed readiness check
+   or a coordinator decision behind it. An attempted task shows what the subscription
+   could not deliver. An `idle_reason` shows what kept a row empty.
+5. Enter what was observed into the next wave file. Completed tasks become `completed`,
+   attempted tasks become `attempted` with their `outcome`, and a rate limit or sign-in
+   problem becomes a hold on that label. Plan again and compare the new `usage`.
+
+For the example wave the review could look like this.
+
+| Row | Planned | Observed | Next wave file |
+|---|---|---|---|
+| `primary` | `running` 1 (`api`) | `api` completed | `api` becomes `completed` |
+| `work` | `assigned` 1 (`ui`) | `ui` attempted, `rate_limited` | `ui` becomes `attempted` and `holds.work` records `rate_limited` with its `retry_at` |
+
+The figures are counts of tasks. They say nothing about tokens, cost or remaining quota.

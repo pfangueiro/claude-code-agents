@@ -21,6 +21,11 @@ to every change, not a guaranteed enforcement mechanism or a tool sandbox.
 - A reuse recommendation must name the existing implementation and explain why it fits. This
   is not a mandate to replace a working dependency, force a one-liner, or pull in a large
   library to save a few lines.
+- For a consequential reuse choice, such as adding a dependency or duplicating a shared
+  implementation, record the strongest existing candidate and the concrete requirement it does
+  not meet. If it meets them all, use it. Search the repository and installed dependencies
+  first. Look outside only for a relevant public fact they leave unanswered. A search result
+  never authorizes installing a package. Routine choices need no record.
 - Do not add speculative wrappers, configuration, dependencies or design patterns without a
   current demonstrated need. Interfaces, abstractions and security boundaries the design
   actually requires are valid.

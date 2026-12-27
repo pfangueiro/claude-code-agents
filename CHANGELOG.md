@@ -9,6 +9,138 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Offline recovery checks (`2bd5100`). `scripts/check-recovery.py` prints four invented cases and
+  grades saved answers about which session to recover and when to ask. It starts no agent, reads
+  no real session and is not installed. An answer that continues may leave the candidates empty
+  or name only the identified session, and the printed text says so. No agent result is recorded.
+  The guide is [docs/RECOVERY-CHECKS.md](docs/RECOVERY-CHECKS.md) and the tests are in
+  `tests/codex/test_recovery_cases.py`.
+
+- Offline review of agent configuration in the security scan skill of both editions (`741c212`).
+  It reads permission grants, hooks, MCP servers and saved context that are in scope, keeps what
+  is configured apart from what ran, and changes nothing. A practice case is in
+  [docs/CONFIGURATION-REVIEW.md](docs/CONFIGURATION-REVIEW.md) and the tests are in
+  `tests/codex/test_configuration_review.py`.
+
+- First, any and all successes per task in `scripts/compare-trials.py` (`bebc6d2`). The figures
+  have no threshold and never change the outcome. Tasks with an ungraded trial are excluded and
+  listed. See [success at k](docs/EFFECTIVENESS.md#success-at-k).
+
+- `run --once --no-native-retries` for the optional controller (`24361bd`). It starts at most
+  one implementation and one review session per task, counting every attempt in the ledger
+  across runs and contexts. A blocked retry is FAIL after a recorded failure of the work and
+  INCOMPLETE otherwise. Checks and reviews stay required. The switch must be supplied on each
+  command, is never passed to a native CLI and changes nothing when absent. The controller
+  runtime digest changes, so an existing controller holds until an explicit `reconcile`.
+  [docs/PERSISTENT-DELIVERY.md](docs/PERSISTENT-DELIVERY.md) lists the limits, and the tests
+  are in `tests/codex/test_no_native_retries.py`.
+
+- Edit pilot for the optional controller (`b4efdb8`, `2879f3c`, `44759ea`).
+  `scripts/edit-pilot.py` works on one task in a disposable repository. `prepare` admits the
+  queued plan, starts no session and leaves a saved STOP when it ends by itself.
+  `probe --confirm-edit` starts one real Claude session with the controller's launch command,
+  asks for one marker line and removes it again. Each prepared state has one probe. Exit
+  codes are 0 PASS, 1 FAIL and 2 INCOMPLETE. A refused Edit is FAIL only when the log proves
+  it. SIGINT, SIGHUP and SIGTERM stop and drain the session and give INCOMPLETE. Drift found
+  after the session ended is FAIL, also after a signal, another failed step or an unwritten
+  report, and an unfinished check is never counted as drift. The guide covers an abruptly
+  ended `prepare`, a probe spent before its session starts and a worktree that cleanup
+  refuses to remove. A pass covers that profile, role and location only.
+  Tests use synthetic executables, and no live result is recorded. The guide is
+  [docs/EDIT-PILOT.md](docs/EDIT-PILOT.md) and the tests are in
+  `tests/codex/test_edit_pilot.py`.
+
+- Project rule diagnostic in the edit pilot. `probe` now reports whether Claude warned that it
+  ignored the toy's allow rule because the workspace is not trusted. The new report field
+  `project_rule` is `rule_ignored_untrusted`, `not_seen` or `unread`, and the report version
+  is 5. The error log is read only after the session ended and only while it matches its
+  recorded path, size and hash. No log text is shown. The result and exit code never depend
+  on it, and `not_seen` does not show trust. The guide explains workspace trust before setup
+  and leaves that choice to the owner. Tests are in `tests/codex/test_edit_pilot.py`.
+
+- Permission hold explanation in controller `status` and `run` text (`82a8460`). It names the
+  waiting task, the denied attempt and the owner's next step. It names the denied tool only
+  when the attempt log still matches its recorded hash. Fields of `status --json`, routing
+  and permissions are unchanged. The controller runtime digest changes, so an existing
+  controller holds until an explicit `reconcile`. Tests are in
+  `tests/codex/test_edit_diagnostics.py`.
+
+- Four harder judgment tasks for the opt-in evaluation (`dc5852f`).
+  `tests/fixtures/advanced-eval.json` is used only when named with `--corpus`, which
+  `scripts/compare-trials.py` now accepts as well. The seven bundled tasks stay the
+  default. The guide fixes the plan and thresholds before a run, allows a smaller timeout
+  written down first, asks for a subscription with pay-as-you-go overages turned off, and
+  records no provider result. Tests are in `tests/codex/test_advanced_eval.py`.
+
+- Saved module times for the progress runner (`418fad1`). `standard --save-timings FILE`
+  records them after a complete PASS and `standard --use-timings FILE` orders and shards by
+  them. The selected tests stay the same, and a file that does not match them is refused.
+  No speed gain is claimed. [CONTRIBUTING.md](CONTRIBUTING.md) explains how to measure one.
+
+- Opt-in verified receipts for the outcome check in both editions (`f0ed97d`, `8c168a6`).
+  `outcome.py check FILE --receipts MANIFEST` is for a result that is a commit. Each check
+  counted as passed needs a `verified-handoff` v1 receipt for that exact commit, verified
+  only by the sibling `evidence.py`. A contradicting receipt is FAIL and a missing or
+  unbound one is INCOMPLETE. Each manifest entry for that commit is verified once per run,
+  and a mistyped reference in the record does not hide a contradicting receipt. The mode
+  runs no check and writes nothing. It shows that the declared command ran on that commit.
+  It does not show who ran it or that the checks cover the criteria, and independent
+  review stays a recorded claim. Without the flag the check behaves as before. Tests are
+  in `tests/codex/test_outcome_receipts.py`.
+
+- Offline comparison of saved evaluator results (`f0ed97d`). `scripts/compare-trials.py
+  MANIFEST` reports six variants side by side (Claude and Codex, each plain and guided,
+  plus coordinated and controller-assisted), with exit 0 PASS, 1 FAIL, 2 usage error and
+  3 INCOMPLETE. It starts no agent and writes no file. The owner supplies every adapter,
+  no provider results are published, and PASS does not mean that guidance helped. The
+  guide is [docs/EFFECTIVENESS.md](docs/EFFECTIVENESS.md) and the tests are in
+  `tests/codex/test_compare_trials.py`.
+
+- Native CLI interface check and a disposable pilot guide (`27db538`).
+  `scripts/check-provider-interfaces.py --claude PATH` or `--codex PATH` runs only the
+  version and help commands in an empty disposable home and reports whether the flags the
+  controller adapter uses are listed (exit 0 PASS, 1 FAIL, 2 INCOMPLETE). A version other
+  than the checked one is INCOMPLETE. The result covers the interface only and gives no
+  evidence of sign-in, quota or session behavior and no authorization.
+  [docs/NATIVE-VALIDATION.md](docs/NATIVE-VALIDATION.md) describes a local pilot that
+  publishes nothing and records no results. Its session steps use the owner's own account.
+  Tests are in `tests/codex/test_provider_interfaces.py`.
+
+- Capacity and usage summary in worker pool plans (`8e0b950`). Every plan carries a
+  report-only `usage` section that counts free and taken slots, keeps ready assignments
+  apart from reservations that still need a readiness check, and gives an idle reason per
+  subscription row. It changes no assignment. The figures are task counts with no
+  utilization, token, cost or quota estimate, and comparing planned with observed work is
+  a manual review. Tests are in `tests/codex/test_pool_utilization.py`.
+
+- Execution levels in both editions (`cbdd9da`, `1f2121c`). `acceptance-by-task.md` adds
+  simple, standard and complex levels with task types and milestones, and
+  `docs/USER-EXPERIENCE.md` explains them in plain language. The delivery skill adds a
+  table for work with only one provider available. The levels are advice that nothing
+  enforces. A simple change keeps its assigned implementer and every check that applies,
+  and no level removes a role, review, completion record or publication authority. Tests
+  are in `tests/codex/test_execution_levels.py`.
+
+- One role reporting contract (`97f2faf`). The delivery rule gains a *Role reporting*
+  section with the report fields per role and the Reported, Receipt-verified and
+  Independently verified labels. All 13 agents point to it with one line, the Codex build
+  bundles it into `rules.md` and fails when a role lacks the pointer. The report and its
+  labels are written by the agent and nothing checks them. Tests are in
+  `tests/codex/test_role_reporting.py`.
+
+- Progress runner for the Codex suite (`44a7094`). `scripts/run-checks.py` offers `smoke` (a quick
+  subset), `focus` with named modules such as `test_mission_outcome`, `standard` (the
+  tests normal discovery finds, with each module in its own process) and `full` (the
+  standard set and the adapter mutations), with optional `--jobs N`, `--shard I/N` on
+  `standard` and `full`, and `--list`. A subset covers that subset only. The required
+  maintenance checks in [CONTRIBUTING.md](CONTRIBUTING.md) stand separately. A
+  skipped subtest counts its parent test as skipped, unless that test also fails or
+  errors, in which case the failure or error is counted. A module whose tests were all
+  skipped is shown as SKIPPED, and a run with only skipped tests stays INCOMPLETE. On
+  Python 3.11, CI runs normal discovery and `tests/codex/mutations.py` directly. On
+  Python 3.12 and 3.14 it uses the runner for the focused mission outcome and receipt
+  tests (`418fad1`).
+
 - Outcome check in both editions. `delivery/scripts/outcome.py check FILE` and
   `delivery/references/outcome.md` check a substantial mission outcome before claims are
   made. Each criterion needs counterexamples, anchored evidence and an independent
@@ -314,6 +446,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Manual notes and handoffs in both editions (`2f0e47c`, `1759704`). `/save-session` and `/compact`
+  put the unfinished decision, failed approaches and unresolved checks first and never replace a
+  file that belongs to other work. `/resume-session` asks which note you mean unless you name it
+  exactly, and compares it with the workspace. When both clearly match, it continues the work you
+  already authorized without another approval. It asks one question when the task or a conflict is
+  unresolved, a choice is consequential, or information or authority is missing. Saved approvals
+  are history only. `/compact` prepares for compaction, which the host controls. These are
+  instructions that nothing enforces. Tests are in `tests/codex/test_recovery_guidance.py` and
+  `tests/codex/test_recovery_docs.py`.
+
+- Requests for missing evidence and reuse decisions (`db6a657`). In both editions a worker that
+  lacks one fact asks the coordinator once for it at the exact input, and an unanswered fact
+  stays a named gap. The code-quality rule asks for a short record of a consequential reuse
+  choice. Tests are in `tests/codex/test_worker_clarification.py`.
+
+- Readiness and evidence guidance in both editions (`04b541e`). A readiness check counts only
+  for the exact profile, checkout, path, launch flags and effect, so a successful Read does
+  not prove an Edit. `acceptance-by-task.md` also separates planned, ready and executed work,
+  lists evidence that fits each kind of result and shows what a new commit invalidates. The
+  specialist selection guides of both editions now say that security work needs qualified,
+  independent expertise and that running a particular model does not supply it. The
+  Codex build drops a text rewrite that no longer matched any source. Tests are in
+  `tests/codex/test_readiness_guidance.py`.
+
+- Installer lock behavior (`b26159f`). `./install.sh --update` and `--upgrade` now share
+  one lock with the safe updater. A run that finds an existing lock exits `75` and updates
+  nothing, and exit `1` means the lock could not be created or another error stopped the
+  run. Earlier versions removed a lock whose recorded process was gone. The installer now
+  leaves any lock it does not own in place, and recovery is the manual procedure in
+  INSTALL.md (*Installer lock and recovery*). `./framework update` reports an existing
+  lock as INCOMPLETE with exit `2`. The scheduled example in INSTALL.md now keeps stderr
+  so that cron can report a held lock. Tests are in `tests/codex/test_installer_lock.py`.
+
+- Specialist selection guidance (`97f2faf`). `sdlc-patterns.md` now holds one mapping from
+  category to candidate specialists, and neither category nor severity forces a model.
+  The security and documentation agents no longer instruct a model change. The older
+  conflicting phase list in `agent-templates.json` is removed, and its `meta-agent`
+  template now cites the mapping in `sdlc-patterns.md`. All 13 templates remain.
+
 - Agent evaluation support and verification grading now reports deterministic unknowns and
   flags free prose content as unassessed. Verdicts are unchanged, and the cross-domain
   examples are test-only.
@@ -560,6 +731,62 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   policy and changes no default (input `3618b31`).
 
 ### Fixed
+
+- File ages in the Claude status bar on Linux (input `e9124f6`). GNU `stat` printed file system
+  details that the renderer took for a time, which caused shell syntax errors and wrong cache
+  ages. The framework cache, the Git cache and the last fetch now share one reader for macOS and
+  Linux that accepts only a plain number. When the age cannot be read, a cache is rebuilt and the
+  fetch age is left out. Cache files keep their format. Tests are in
+  `tests/codex/test_claude_meter.py`.
+
+- Automatic compaction snapshots in the Claude edition (`0215ffe`, `8371501`). They are now private
+  files in `compaction-snapshots/` under an absolute `CLAUDE_CONFIG_DIR`, or under `~/.claude`
+  when it is not set. They hold bounded Git metadata only. Each session keeps its newest 10 for
+  each directory it works in and never removes those of another session, so snapshots of ended
+  sessions stay until you delete them. Cleanup removes only recognized automatic snapshots.
+  Nothing in `sessions/` is read, moved or removed. After compaction the hook reports `verified`
+  once when the host's summary returns the marker of a snapshot from the same session, directory
+  and repository that is at most 15 minutes old. This confirms the event pairing only. Every
+  other result is `unverified`, and a rejected report uses up no snapshot. No hook is
+  added and nothing resumes by itself. Tests are in `tests/codex/test_compaction_snapshots.py`.
+
+- Context meter in the Claude status bar (`5af8f45`). It shows the percentage as `host context
+  used` without naming a window size, because the host can measure against its auto-compact
+  window. A missing or malformed value now shows `host context unknown` instead of zero. Tests
+  are in `tests/codex/test_claude_meter.py`.
+
+- Cleanup command in `INSTALL.md` (`b31a3f5`). The optional step after uninstall deleted
+  `sessions/`, which holds manual notes. It now removes `compaction-snapshots/` and leaves the
+  notes alone. A test in `tests/codex/test_recovery_docs.py` runs the documented removals in a
+  disposable home.
+
+- Controller `refresh-profile` directly after a failure. Requests carry whole seconds, so a
+  refresh in the second that ended a cooldown, quota limit or hold was recorded as older and
+  ignored without a message. The command now waits once for the next second, about one second
+  at most. If the clock is still not past that end, it exits INCOMPLETE and queues nothing.
+  Later outcomes still win, and the ledger, request format and routing are unchanged. The
+  controller runtime digest changes, so an existing controller holds until an explicit
+  `reconcile`. Tests are in `tests/codex/test_no_native_retries.py`.
+
+- Controller verdict when the attempt budget is spent but no failure stands. With
+  `max_attempts` 1, a successful implementation whose review was missing ended FAIL. It now
+  ends INCOMPLETE, with and without `--no-native-retries`. A spent budget also no longer
+  gives FAIL after a later attempt corrected the work. Failed work with no attempts left is
+  still FAIL. A retry blocked by the switch is still FAIL when the task has any recorded
+  failure. Attempt counts and dispatch limits are unchanged. The controller runtime digest
+  changes, so an existing controller holds until an explicit `reconcile`. Tests are in
+  `tests/codex/test_no_native_retries.py`.
+
+- Edit pilot probe under signals and STOP (`2879f3c`). SIGINT, SIGTERM and SIGHUP are recorded,
+  the session is asked to stop, and the wait for its processes is bounded. The marker is
+  removed only after they are shown to have ended. Each prepared state has one probe, and its
+  evidence goes only to the fixed `edit-evidence` directory beside the state. The state stays
+  under STOP. A refused marker Edit is FAIL for the probe, and the task that depends on it is
+  held INCOMPLETE.
+
+- Mission outcome records are limited to 512 open arrays and objects, counted before
+  parsing, so a deeply nested record is INVALID on every supported Python version
+  (`0f16cc4`).
 
 - `verified-handoff` `evidence.py` v1 keeps the symlink alias of a command, including a
   virtual environment interpreter, and resolves relative PATH entries in the command cwd.

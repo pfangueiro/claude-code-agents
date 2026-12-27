@@ -696,30 +696,69 @@ _component_selected() {
 # the bare install / --update / --migrate-legacy paths.
 # ─────────────────────────────────────────────────────────────────────────────
 
-# Concurrency lock — same mkdir scheme as update_installation, EXTRACTED so --upgrade can
-# reuse it without editing the protected --update body. Returns 0 if acquired (EXIT trap
-# cleans up), 1 if another install holds it.
-_acquire_install_lock() {
-    local lock_dir="$HOME/.claude/.install.lock.d" lock_pid_file
-    lock_pid_file="$lock_dir/pid"
-    mkdir -p "$HOME/.claude" 2>/dev/null || true
-    if [ -d "$lock_dir" ]; then
-        if [ -f "$lock_pid_file" ]; then
-            local lock_pid
-            lock_pid=$(cat "$lock_pid_file" 2>/dev/null)
-            if [ -n "$lock_pid" ] && kill -0 "$lock_pid" 2>/dev/null; then
-                echo "another install is running (pid $lock_pid) — exiting cleanly" >&2
-                return 1
-            fi
-        fi
-        echo "removing stale lock at $lock_dir" >&2
-        rm -rf "$lock_dir"
+# Installer lock shared by --update and --upgrade. scripts/framework_update.py takes the same
+# lock. mkdir is atomic and works where flock(1) is missing. An existing lock is never removed
+# here because a missing or finished owner cannot be told apart safely from one that is starting.
+_INSTALL_LOCK_DIR="$HOME/.claude/.install.lock.d"
+
+# Print the recorded owner pid, or nothing when the record is missing or invalid.
+_install_lock_owner() {
+    local owner
+    [ ! -L "$_INSTALL_LOCK_DIR" ] && [ -f "$_INSTALL_LOCK_DIR/pid" ] && [ ! -L "$_INSTALL_LOCK_DIR/pid" ] || return 0
+    owner=$(cat "$_INSTALL_LOCK_DIR/pid" 2>/dev/null) || return 0
+    case "$owner" in
+        ''|0*|*[!0-9]*) return 0 ;;
+    esac
+    echo "$owner"
+}
+
+_report_held_install_lock() {
+    local owner
+    owner=$(_install_lock_owner)
+    if [ -n "$owner" ] && kill -0 "$owner" 2>/dev/null; then
+        echo "Another install or update holds the lock (pid $owner). Nothing was updated." >&2
+        echo "Wait for it to finish, then run this command again." >&2
+    else
+        echo "An installer lock exists and its owner could not be confirmed${owner:+ (recorded pid $owner)}. Nothing was updated." >&2
+        echo "The lock was left in place at $_INSTALL_LOCK_DIR" >&2
     fi
-    mkdir "$lock_dir" 2>/dev/null || { echo "lock acquisition failed — exiting" >&2; return 1; }
-    echo $$ > "$lock_pid_file"
-    # shellcheck disable=SC2064
-    trap "rm -rf '$lock_dir' 2>/dev/null || true" EXIT INT TERM
-    return 0
+    echo "Recovery steps are in INSTALL.md under 'Installer lock and recovery'." >&2
+}
+
+# EXIT trap. Removes the lock only while it still records this process.
+_release_install_lock() {
+    trap '' HUP INT TERM
+    if [ "$(_install_lock_owner)" = "$$" ] && rm -f "$_INSTALL_LOCK_DIR/pid" && rmdir "$_INSTALL_LOCK_DIR"; then
+        return 0
+    fi
+    echo "Warning: this run could not release its installer lock. Anything at $_INSTALL_LOCK_DIR was left in place." >&2
+}
+
+# Returns 0 when acquired, 75 (EX_TEMPFAIL) when a lock exists, 1 when none could be created.
+_acquire_install_lock() {
+    local mkdir_error
+    mkdir -p "$HOME/.claude" 2>/dev/null || true
+    # Ignore signals until the owner is recorded and the release trap is set.
+    trap '' HUP INT TERM
+    if ! mkdir_error=$(mkdir "$_INSTALL_LOCK_DIR" 2>&1); then
+        if [ -e "$_INSTALL_LOCK_DIR" ] || [ -L "$_INSTALL_LOCK_DIR" ]; then
+            _report_held_install_lock
+            return 75
+        fi
+        echo "Error: could not create the installer lock. Nothing was updated. $mkdir_error" >&2
+        return 1
+    fi
+    if ! echo "$$" > "$_INSTALL_LOCK_DIR/pid"; then
+        rm -f "$_INSTALL_LOCK_DIR/pid"
+        rmdir "$_INSTALL_LOCK_DIR" || true
+        echo "Error: could not record the owner of the installer lock. Nothing was updated." >&2
+        return 1
+    fi
+    # A signal must end the run. Continuing after release would update without the lock.
+    trap _release_install_lock EXIT
+    trap 'exit 129' HUP
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
 }
 
 # Fail-closed consent for the interactive --upgrade teardown. $1=count $2=dir → 0 proceed,
@@ -1624,36 +1663,8 @@ ensure_statusline() {
 # ============================================================================
 
 update_installation() {
-    # Concurrency guard: prevent two concurrent --update runs from racing on
-    # ~/.claude/settings.json (jq read-modify-write isn't atomic). Portable
-    # lockfile via `mkdir` (atomic on POSIX filesystems) — macOS bash lacks
-    # flock(1). Non-blocking: if another install is running, exit cleanly, so a
-    # concurrent explicit run backs off instead of racing it.
-    local lock_dir="$HOME/.claude/.install.lock.d"
-    local lock_pid_file="$lock_dir/pid"
-    mkdir -p "$HOME/.claude" 2>/dev/null || true
-    # Stale-lock detection: a previous install killed mid-run leaves the lock
-    # directory but the PID inside is dead. Without this check the framework
-    # would deadlock indefinitely (next install always exits "another running").
-    if [ -d "$lock_dir" ]; then
-        if [ -f "$lock_pid_file" ]; then
-            local lock_pid
-            lock_pid=$(cat "$lock_pid_file" 2>/dev/null)
-            if [ -n "$lock_pid" ] && kill -0 "$lock_pid" 2>/dev/null; then
-                echo "another install is running (pid $lock_pid) — exiting cleanly" >&2
-                return 0
-            fi
-        fi
-        echo "removing stale lock at $lock_dir" >&2
-        rm -rf "$lock_dir"
-    fi
-    if ! mkdir "$lock_dir" 2>/dev/null; then
-        echo "lock acquisition failed unexpectedly — exiting" >&2
-        return 0
-    fi
-    echo $$ > "$lock_pid_file"
-    # shellcheck disable=SC2064
-    trap "rm -rf '$lock_dir' 2>/dev/null || true" EXIT INT TERM
+    # Two concurrent runs would race on settings.json, whose jq read-modify-write is not atomic.
+    _acquire_install_lock || exit $?
 
     echo -e "\n${BOLD}Updating Installation${NC}"
     echo "Reconciling ~/.claude against source (non-interactive)"
@@ -1674,7 +1685,7 @@ update_installation() {
     write_framework_version_marker
     install_watchdog || true
     # Only reached after the lock was acquired and every reconcile step above completed
-    # (set -e); a run that backs off on a held lock returns earlier and prints no note.
+    # (set -e). A run that cannot take the lock exits nonzero earlier and prints no note.
     print_controller_note update
 }
 
@@ -2074,10 +2085,8 @@ main() {
             echo -e "${BOLD}Running in UPGRADE mode (reconcile + interactive legacy teardown + self-verify)${NC}"
             check_prerequisites
             preflight_checks
-            # Concurrency lock (extracted helper, same scheme as update_installation) so an
-            # --upgrade can't race another explicit installer run on settings.json. --update's own
-            # inline lock is left untouched.
-            _acquire_install_lock || exit 0
+            # Same lock as --update.
+            _acquire_install_lock || exit $?
             # Reconcile core — duplicated from update_installation (which is NOT called, so its
             # protected body stays untouched). NO install_global_config / personalize_setup (same
             # as --update; sync_hooks reseeds a deleted settings.json).
@@ -2135,6 +2144,9 @@ main() {
             echo "  --with-watchdog       launchd diagnostics + backup daemon (macOS only)"
             echo "  --with-analytics      observability dashboard assets, claude-obs alias, analytics hooks (never runs the collector)"
             echo "  --with-notifications  desktop Notification hook (notify.sh)"
+            echo ""
+            echo "--update and --upgrade exit 75 when an installer lock already exists and 1 when"
+            echo "the lock cannot be created. Nothing is updated in either case."
             echo ""
             echo "The SessionStart hook and launchd watchdog are OBSERVE-ONLY: they report"
             echo "drift to ~/.claude/analytics/framework-health.jsonl and never fork an"
