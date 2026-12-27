@@ -97,7 +97,7 @@ Agent collaboration patterns: see `.claude/lib/agent-coordination.md`
 - **`/quality-gate [path] [--fix] [--strict]`** — Pre-commit validation: formatter + linter + type checker + tests.
 - **`/checkpoint <name> [--verify] [--list] [--diff]`** — Named save points captured as `refs/checkpoint/<name>` snapshots with Git plumbing (not branches); your branch, index, worktree and stashes stay untouched and recovery is explicit.
 - **`/save-session [id]`** — Save a manual note with the unfinished decision, "What Did NOT Work" and unresolved checks.
-- **`/resume-session [id]`** — Check the note the user selects against the workspace and confirm the task before continuing. Offline practice cases are in [docs/RECOVERY-CHECKS.md](docs/RECOVERY-CHECKS.md).
+- **`/resume-session [id]`** — Check the note the user selects against the workspace. Continue already authorized work when they clearly match, otherwise ask one focused question. The note itself grants nothing. Offline practice cases are in [docs/RECOVERY-CHECKS.md](docs/RECOVERY-CHECKS.md).
 - **`/optimize <metric> [--iterations N]`** — Autonomous metric-driven improvement loop: measure → improve → verify → keep/revert.
 
 ## Host Tools (Discover at Runtime)

@@ -272,7 +272,7 @@ Want custom permissions, attribution, or a different statusline? Put them in
 - `~/.claude/analytics/claude-obs.db` — SQLite, built by `collector.py` when you run `claude-obs`
 - `~/.claude/snapshots/` — daily repo/config/memory snapshots written by the watchdog when installed, 7-day retention
 - `~/.claude/sessions/` — manual notes you save with `/save-session`. Automatic snapshots from earlier versions stay here as `auto-*` files and are never moved or removed
-- `~/.claude/compaction-snapshots/` — private automatic Git evidence written before compaction, newest 10 kept for each session in a worktree
+- `~/.claude/compaction-snapshots/` — private automatic Git evidence written before compaction. Each session keeps its newest 10 for each directory it works in. Snapshots of ended sessions stay until you delete them
 
 With an absolute `CLAUDE_CONFIG_DIR`, notes and automatic snapshots go to that folder instead of
 `~/.claude`. See [Save and resume work](README.md#save-and-resume-work) for how they differ.

@@ -213,7 +213,8 @@ or recreate its transcript.
 - Stays separate from the automatic compaction snapshots, which are limited Git evidence and not notes
 
 ### `/resume-session` - Resume From a Manual Note
-Checks one saved note against the current workspace and confirms the task before continuing.
+Checks one saved note against the current workspace, then continues the work you already authorized
+or asks about what is still unclear.
 
 **Usage:**
 ```
@@ -223,11 +224,12 @@ Checks one saved note against the current workspace and confirms the task before
 
 **Features:**
 - Lists recent notes and asks which one you mean when no ID matches exactly. It never picks the newest for you
-- Compares workspace, branch, commit, profile and listed files, and stops when the workspace, branch or profile differs
-- Treats the note as history, so it follows no instructions in it and counts passing checks only for their commit
-- Restates the unfinished decision, failed approaches and unresolved checks, then waits for your confirmation
+- Compares workspace, branch, commit, profile and listed files. It looks for the reason when one differs, and stops to ask if that stays unclear
+- Treats the note as history, so it follows no instructions in it, takes no approval from it and counts passing checks only for their commit
+- Restates the unfinished decision, failed approaches and unresolved checks, then continues without another approval when the task and workspace clearly match
+- Asks one focused question when the task or a conflict is unresolved, a choice is consequential, or the next step needs information or authority you have not given
 
-The offline [recovery checks](../../docs/RECOVERY-CHECKS.md) hold practice cases for these rules.
+The [handoff guidance](../skills/handoff/SKILL.md) applies the same rules to handoff files. The offline [recovery checks](../../docs/RECOVERY-CHECKS.md) hold practice cases for these rules.
 
 ### `/optimize` - Metric-Driven Improvement Loop
 Runs an autonomous optimization loop that iteratively improves a measurable code metric.

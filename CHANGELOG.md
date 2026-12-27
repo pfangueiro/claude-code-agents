@@ -445,12 +445,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Manual notes and handoffs in both editions (`2f0e47c`). `/save-session` and `/compact` put the
-  unfinished decision, failed approaches and unresolved checks first and never replace a file
-  that belongs to other work. `/resume-session` asks which note you mean, compares it with the
-  workspace and waits for your confirmation. Saved approvals are history only. `/compact`
-  prepares for compaction, which the host controls. These are instructions that nothing
-  enforces. Tests are in `tests/codex/test_recovery_guidance.py`.
+- Manual notes and handoffs in both editions (`2f0e47c`, `1759704`). `/save-session` and `/compact`
+  put the unfinished decision, failed approaches and unresolved checks first and never replace a
+  file that belongs to other work. `/resume-session` asks which note you mean unless you name it
+  exactly, and compares it with the workspace. When both clearly match, it continues the work you
+  already authorized without another approval. It asks one question when the task or a conflict is
+  unresolved, a choice is consequential, or information or authority is missing. Saved approvals
+  are history only. `/compact` prepares for compaction, which the host controls. These are
+  instructions that nothing enforces. Tests are in `tests/codex/test_recovery_guidance.py` and
+  `tests/codex/test_recovery_docs.py`.
 
 - Requests for missing evidence and reuse decisions (`db6a657`). In both editions a worker that
   lacks one fact asks the coordinator once for it at the exact input, and an unanswered fact
@@ -728,22 +731,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Automatic compaction snapshots in the Claude edition (`0215ffe`). They are now private files in
-  `compaction-snapshots/` under an absolute `CLAUDE_CONFIG_DIR`, or under `~/.claude` when it is
-  not set. They hold bounded Git metadata only. The newest 10 are kept for each session in a
-  worktree, and cleanup removes only recognized automatic snapshots. Nothing in `sessions/` is
-  read, moved or removed. After compaction the hook reports `verified` once when the host's
-  summary returns the marker, which confirms the event pairing only. Every other result is
-  `unverified`. No hook is added and nothing resumes by itself. Tests are in
-  `tests/codex/test_compaction_snapshots.py`.
+- Automatic compaction snapshots in the Claude edition (`0215ffe`, `8371501`). They are now private
+  files in `compaction-snapshots/` under an absolute `CLAUDE_CONFIG_DIR`, or under `~/.claude`
+  when it is not set. They hold bounded Git metadata only. Each session keeps its newest 10 for
+  each directory it works in and never removes those of another session, so snapshots of ended
+  sessions stay until you delete them. Cleanup removes only recognized automatic snapshots.
+  Nothing in `sessions/` is read, moved or removed. After compaction the hook reports `verified`
+  once when the host's summary returns the marker of a snapshot from the same session, directory
+  and repository that is at most 15 minutes old. This confirms the event pairing only. Every
+  other result is `unverified`, and a rejected report uses up no snapshot. No hook is
+  added and nothing resumes by itself. Tests are in `tests/codex/test_compaction_snapshots.py`.
 
 - Context meter in the Claude status bar (`5af8f45`). It shows the percentage as `host context
   used` without naming a window size, because the host can measure against its auto-compact
   window. A missing or malformed value now shows `host context unknown` instead of zero. Tests
   are in `tests/codex/test_claude_meter.py`.
 
-- Cleanup command in `INSTALL.md`. The optional step after uninstall deleted `sessions/`, which
-  holds manual notes. It now removes `compaction-snapshots/` and leaves the notes alone.
+- Cleanup command in `INSTALL.md` (`b31a3f5`). The optional step after uninstall deleted
+  `sessions/`, which holds manual notes. It now removes `compaction-snapshots/` and leaves the
+  notes alone. A test in `tests/codex/test_recovery_docs.py` runs the documented removals in a
+  disposable home.
 
 - Controller `refresh-profile` directly after a failure. Requests carry whole seconds, so a
   refresh in the second that ended a cooldown, quota limit or hold was recorded as older and

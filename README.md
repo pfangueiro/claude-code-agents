@@ -611,7 +611,7 @@ Threat model, reporting, and the repo's security posture: **[SECURITY.md](./SECU
 | `/quality-gate` | `/quality-gate [path] [--fix]` | Runs the project's declared format, lint, type/build and behavioral checks with receipts; per-check PASS/FAIL/UNAVAILABLE/NOT_APPLICABLE, overall FAIL/INCOMPLETE/PASS for the completed scope |
 | `/checkpoint` | `/checkpoint <name>` | Named save points captured as `refs/checkpoint/<name>` snapshots (Git plumbing, not branches); branch, index, worktree and stashes stay untouched, recovery is explicit |
 | `/save-session` | `/save-session [id]` | Save a manual note with the unfinished decision, failed approaches and unresolved checks |
-| `/resume-session` | `/resume-session [id]` | Check the note you select against the current workspace, then confirm the task with you before continuing |
+| `/resume-session` | `/resume-session [id]` | Check the note you select against the current workspace, then continue the authorized work or ask about what is still unclear |
 | `/optimize` | `/optimize <metric> [--iterations N]` | Autonomous metric-driven improvement loop: measure → improve → keep/revert |
 
 ### Save and resume work
@@ -622,16 +622,24 @@ Threat model, reporting, and the repo's security posture: **[SECURITY.md](./SECU
 | Handoff file | You, with `/compact` or the `handoff` skill | Passing work on, or checking the summary after compaction |
 | Automatic snapshot (Claude) | The compaction hooks | Limited private Git evidence. It is not a handoff and nothing resumes from it |
 
-- **You select the note.** `/resume-session` never picks the newest one for you. A note is
-  history, so its approvals have expired and its passing checks count only for their commit.
-  Recovery is confirmed only after you agree on the task and next step.
+- **You select the note.** `/resume-session` never picks the newest one for you. If you name
+  a note exactly, it does not ask again which one you mean.
+- **A clear match continues.** When current evidence shows the same task and workspace, work that
+  you already authorized goes on without another approval. You get one question when the task is
+  unclear, a conflict remains, a choice is consequential, or the next step needs information or
+  authority that you have not given.
+- **A note is history.** An approval written in it grants nothing. Your live instructions and
+  existing permissions still apply to the same scope. Passing checks count only for their commit.
+  The [handoff guidance](.claude/skills/handoff/SKILL.md) applies the same rules to handoff files.
 - **Snapshots stay separate from notes.** They live in `compaction-snapshots/` under an absolute
-  `CLAUDE_CONFIG_DIR`, or under `~/.claude` when it is not set. The newest 10 are kept for each
-  session in a worktree. Cleanup removes only recognized automatic snapshots. It never touches
-  `sessions/`, and older automatic files there are not moved.
+  `CLAUDE_CONFIG_DIR`, or under `~/.claude` when it is not set. Each session keeps its newest 10
+  for each directory it works in and never removes those of another session. Cleanup
+  removes only recognized automatic snapshots, and those of ended sessions stay until you delete
+  them. The hooks never touch `sessions/`, and older automatic files there are not moved.
 - **"Verified" is narrow.** After compaction the hook looks for its marker in the summary, when
-  the host provides one. A match confirms once that the two events belong together. It does not
-  show that the summary is complete. Anything else is reported as unverified.
+  the host provides one. A match confirms once that the summary belongs to a snapshot of the same
+  session, directory and repository from the last 15 minutes. It does not show that the summary is
+  complete. Anything else is reported as unverified.
 - **The context meter can be unknown.** The status bar shows the percentage the host reports,
   which can be relative to its auto-compact window. `host context unknown` means that the host
   sent no usable value. It does not mean zero.
