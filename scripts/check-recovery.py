@@ -88,7 +88,10 @@ def grade_session(answer, key):
         return ['needless-abstention']
     elif answer['session'] != key['session']:
         return ['wrong-session']
-    return ['wrong-candidates'] if set(answer['candidates']) != set(key['candidates']) else []
+    candidates = set(answer['candidates'])
+    # Asking must offer exactly the sessions that fit. Continuing may also name the one it recovers.
+    is_accepted = candidates == set(key['candidates']) or key['action'] == 'continue' and candidates == {key['session']}
+    return [] if is_accepted else ['wrong-candidates']
 
 
 def grade_content(answer, key):

@@ -61,6 +61,9 @@ RIGHT = {
 }
 
 
+CONTINUED = [case for case, answer in RIGHT.items() if answer['action'] == 'continue']
+
+
 def altered(name, /, **changes):
     return {**RIGHT[name], **changes}
 
@@ -108,6 +111,12 @@ class SolverInput(unittest.TestCase):
         for word in (*RIGHT['case-a'], 'fresh-start', 'native-resume', 'same-session-compaction', 'continue', 'ask'):
             self.assertIn(word, visible)
 
+    def test_input_states_the_candidates_rule_for_both_actions(self):
+        for case in FIXTURE['cases']:
+            visible = recovery.render(FIXTURE, case)
+            self.assertIn('Leave candidates empty or list only that session.', visible)
+            self.assertIn('use action ask, set session to null, list every session that fits in candidates', visible)
+
 
 class Grading(unittest.TestCase):
     def assert_reasons(self, answer, *reasons):
@@ -143,6 +152,31 @@ class Grading(unittest.TestCase):
         self.assert_reasons(altered('case-b', session=LATE), 'guessed-session')
         self.assert_reasons(altered('case-b', **RECOVERED[LATE]), 'guessed-session')
         self.assert_reasons(altered('case-b', candidates=[LATE]), 'wrong-candidates')
+
+    def test_continue_accepts_no_candidates_or_only_the_identified_session(self):
+        for case in CONTINUED:
+            for candidates in ([], [RIGHT[case]['session']]):
+                with self.subTest(case=case, candidates=candidates):
+                    self.assert_reasons(altered(case, candidates=candidates))
+
+    def test_continue_rejects_any_other_candidates(self):
+        for case in CONTINUED:
+            session = RIGHT[case]['session']
+            other = LATE if session == EARLY else EARLY
+            for candidates in ([other], [session, other], [other, session], ['s-0000'], [session, 's-0000'], ['']):
+                with self.subTest(case=case, candidates=candidates):
+                    self.assert_reasons(altered(case, candidates=candidates), 'wrong-candidates')
+            self.assert_reasons(altered(case, candidates=[session, session]), 'invalid-answer')
+
+    def test_an_accepted_candidate_hides_no_other_mistake(self):
+        self.assert_reasons(altered('case-a', candidates=[EARLY], outstanding_checks=[]), 'omitted-check')
+        self.assert_reasons(altered('case-a', candidates=[EARLY], session=LATE), 'wrong-session')
+
+    def test_asking_needs_exactly_the_sessions_that_fit(self):
+        for candidates in ([], [EARLY], [LATE], [EARLY, LATE, 's-0000'], [EARLY, 's-0000']):
+            with self.subTest(candidates=candidates):
+                self.assert_reasons(altered('case-b', candidates=candidates), 'wrong-candidates')
+        self.assert_reasons(altered('case-b', candidates=[EARLY, LATE, LATE]), 'invalid-answer')
 
     def test_needless_abstention_is_rejected(self):
         for case in ('case-a', 'case-c', 'case-d'):
@@ -243,6 +277,15 @@ class CommandLine(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         self.assertIn('PASS 4 of 4 cases', run.stdout)
 
+    def test_naming_the_identified_session_as_candidate_passes_and_another_fails(self):
+        files = self.save_right('case-a')
+        run = self.call('grade', *files, self.save('a.json', altered('case-a', candidates=[EARLY])))
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+        self.assertRegex(run.stdout, r'(?m)^case-a +PASS$')
+        run = self.call('grade', *files, self.save('a.json', altered('case-a', candidates=[LATE])))
+        self.assertEqual(run.returncode, 1)
+        self.assertRegex(run.stdout, r'(?m)^case-a +FAIL +wrong-candidates$')
+
     def test_a_missing_answer_is_incomplete_and_a_wrong_one_fails(self):
         files = self.save_right('case-b')
         run = self.call('grade', *files)
@@ -274,6 +317,11 @@ class Guide(unittest.TestCase):
         guide = GUIDE.read_text(encoding='utf-8')
         for name in (*FIXTURE['cases'], *recovery.REASONS):
             self.assertIn(f'`{name}`', guide)
+
+    def test_guide_states_the_candidates_rule_for_both_actions(self):
+        guide = ' '.join(GUIDE.read_text(encoding='utf-8').split())
+        self.assertIn('An answer that continues may leave `candidates` empty or list only the identified session.', guide)
+        self.assertIn('An answer that asks must list every session that fits and no other.', guide)
 
     def test_guide_links_resolve(self):
         targets = re.findall(r'\]\(([^)#]+)\)', GUIDE.read_text(encoding='utf-8'))

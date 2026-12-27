@@ -105,7 +105,7 @@ Scans the project or a specified path for security vulnerabilities.
 - Dependency vulnerability checks
 - OWASP code pattern scanning
 - File permission checks
-- Offline review of agent settings, hooks, MCP servers and saved context when they are in scope ([practice case](../../docs/CONFIGURATION-REVIEW.md))
+- Offline review of agent settings, hooks, MCP servers and saved context when they are in scope (practice case in `docs/CONFIGURATION-REVIEW.md` of the framework source checkout)
 - Generates report with Critical/High/Medium/Low findings
 
 ### `/compact` - Handoff Before Compaction
@@ -229,7 +229,7 @@ or asks about what is still unclear.
 - Restates the unfinished decision, failed approaches and unresolved checks, then continues without another approval when the task and workspace clearly match
 - Asks one focused question when the task or a conflict is unresolved, a choice is consequential, or the next step needs information or authority you have not given
 
-The [handoff guidance](../skills/handoff/SKILL.md) applies the same rules to handoff files. The offline [recovery checks](../../docs/RECOVERY-CHECKS.md) hold practice cases for these rules.
+The [handoff guidance](../skills/handoff/SKILL.md) applies the same rules to handoff files. Offline practice cases for these rules are in `docs/RECOVERY-CHECKS.md` of the framework source checkout.
 
 ### `/optimize` - Metric-Driven Improvement Loop
 Runs an autonomous optimization loop that iteratively improves a measurable code metric.

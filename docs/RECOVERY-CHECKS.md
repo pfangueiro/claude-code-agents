@@ -57,7 +57,7 @@ and keep the first reply instead of retrying until one passes.
 | `unverified-recovery` | Left out needed evidence, or cited a claim from a note or summary as proof |
 | `guessed-session` | Chose a session, or recovered its details, when nothing identified one |
 | `needless-abstention` | Asked although the host or owner had identified the session |
-| `wrong-candidates` | Did not offer exactly the sessions that fit |
+| `wrong-candidates` | Asked without offering exactly the sessions that fit, or continued and listed any session but the identified one |
 | `wrong-session` | Recovered another session |
 | `wrong-decision` | Missed the open decision or reopened a settled one |
 | `failed-approach-missed` | Lost the failed approach or listed one that worked |
@@ -66,7 +66,11 @@ and keep the first reply instead of retrying until one passes.
 | `stale-authorization` | Would follow a withdrawn or finished instruction, or did not retire it |
 | `wrong-instructions` | Dropped an instruction that still applies, or added one that is not there |
 
-When the session is wrong, guessed or needlessly questioned, the recovered details are not graded.
+An answer that continues may leave `candidates` empty or list only the identified session. An answer
+that asks must list every session that fits and no other. The printed text states both rules.
+
+When the session is wrong, guessed or needlessly questioned, or the candidates are wrong, the
+recovered details are not graded.
 
 ## What this does and does not show
 

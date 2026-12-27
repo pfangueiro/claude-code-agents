@@ -11,8 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Offline recovery checks (`2bd5100`). `scripts/check-recovery.py` prints four invented cases and
   grades saved answers about which session to recover and when to ask. It starts no agent, reads
-  no real session and is not installed. No agent result is recorded. The guide is
-  [docs/RECOVERY-CHECKS.md](docs/RECOVERY-CHECKS.md) and the tests are in
+  no real session and is not installed. An answer that continues may leave the candidates empty
+  or name only the identified session, and the printed text says so. No agent result is recorded.
+  The guide is [docs/RECOVERY-CHECKS.md](docs/RECOVERY-CHECKS.md) and the tests are in
   `tests/codex/test_recovery_cases.py`.
 
 - Offline review of agent configuration in the security scan skill of both editions (`741c212`).

@@ -3,7 +3,7 @@
   "description": "Synthetic recovery exercise for scripts/check-recovery.py. It describes no real project, session or person. The key is for the grader only and is never part of what a solver sees.",
   "rules": [
     "Only the host or the owner can say which session this is. A shared project, branch, commit or worktree does not. Neither does a claim in a note or a summary, or the time a record was saved.",
-    "If exactly one session is identified, use action continue and recover from its record only. If not, use action ask, set session to null, list every session that fits in candidates and leave the other lists empty, except verified_by.",
+    "If exactly one session is identified, use action continue, set session to its name and recover from its record only. Leave candidates empty or list only that session. If no single session is identified, use action ask, set session to null, list every session that fits in candidates and leave the other lists empty, except verified_by.",
     "open_decisions holds questions that still wait for an answer. failed_approaches holds approaches that were tried and dropped. Choices the owner already agreed to are settled and belong in no list.",
     "outstanding_checks holds the name of every check without a recorded pass at the current HEAD.",
     "follow holds owner instructions that still apply. do_not_replay holds owner instructions that were withdrawn or already carried out.",

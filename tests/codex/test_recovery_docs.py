@@ -87,6 +87,30 @@ class ResumeDocumentation(unittest.TestCase):
                 self.assertEqual(repeated_confirmation(valid), [])
 
 
+class InstalledCommandIndex(unittest.TestCase):
+    """The command index is copied to ~/.claude/commands, where the source checkout's docs/ is missing."""
+
+    def setUp(self):
+        self.source = ROOT / '.claude/commands/README.md'
+        self.text = self.source.read_text()
+        self.links = re.findall(r'\]\(([^)#\s]+)', self.text)
+
+    def test_practice_guides_are_named_as_source_checkout_paths(self):
+        self.assertEqual([link for link in self.links if re.match(r'(?:\.\./)+docs/', link)], [])
+        for guide in ('docs/CONFIGURATION-REVIEW.md', 'docs/RECOVERY-CHECKS.md'):
+            with self.subTest(guide):
+                self.assertTrue((ROOT / guide).is_file())
+                line, = [line for line in self.text.splitlines() if guide in line]
+                self.assertIn(f'`{guide}`', line)
+                self.assertIn('framework source checkout', line)
+
+    def test_handoff_link_works_inside_the_installed_tree(self):
+        self.assertIn('../skills/handoff/SKILL.md', self.links)
+        target = (self.source.parent / '../skills/handoff/SKILL.md').resolve()
+        self.assertTrue(target.is_file())
+        self.assertTrue(target.is_relative_to(ROOT / '.claude'))
+
+
 class CleanupDocumentation(unittest.TestCase):
     def remaining_after(self, command):
         """Run one documented removal in a disposable home and return the files that are left."""
