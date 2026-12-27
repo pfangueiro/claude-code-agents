@@ -271,7 +271,13 @@ Want custom permissions, attribution, or a different statusline? Put them in
 - `~/.claude/analytics/agent-events.jsonl`, `session-summaries.jsonl`, `permission-audit.jsonl` — written by the analytics/permission hooks
 - `~/.claude/analytics/claude-obs.db` — SQLite, built by `collector.py` when you run `claude-obs`
 - `~/.claude/snapshots/` — daily repo/config/memory snapshots written by the watchdog when installed, 7-day retention
-- `~/.claude/sessions/` — pre-compact auto-snapshots, 10 kept per project
+- `~/.claude/sessions/` — manual notes you save with `/save-session`. Automatic snapshots from earlier versions stay here as `auto-*` files and are never moved or removed
+- `~/.claude/compaction-snapshots/` — private automatic Git evidence written before compaction, newest 10 kept for each session in a worktree
+
+With an absolute `CLAUDE_CONFIG_DIR`, notes and automatic snapshots go to that folder instead of
+`~/.claude`. See [Save and resume work](README.md#save-and-resume-work) for how they differ.
+The status bar shows `host context unknown` when the host sends no usable context figure. That is
+not a fault and does not mean zero.
 
 ### It is framework-scoped — your own content is preserved
 
@@ -795,17 +801,19 @@ or agents you wrote yourself.
 | Left behind | Why |
 |---|---|
 | `~/.claude/CLAUDE.md` | Yours — the installer only ever created it, personalized with your name |
-| `~/.claude/projects/`, `todos/`, `sessions/` | Your session history and auto-snapshots |
+| `~/.claude/projects/`, `todos/`, `sessions/` | Your session history and manual notes |
+| `~/.claude/compaction-snapshots/` | Automatic Git evidence. Delete it if you want it gone |
 | Personal skills / agents / commands / rules | Never framework-owned; not in the enumeration |
 | `~/.claude/snapshots/` | Your recovery path — delete it yourself once you're sure |
 | `~/.claude/analytics/*.jsonl`, `claude-obs.db` | Your usage data; delete if you want it gone |
 | The `claude-obs` alias in `~/.zshrc` / `~/.bashrc` | Editing your shell rc during removal is riskier than leaving three inert lines |
 | An empty `~/.claude/output-styles/` directory | `--uninstall` removes the style file, but this directory is not in the empty-directory cleanup list |
 
-To also clear the telemetry, snapshots and the shell alias:
+To also clear the telemetry, snapshots and the shell alias, run this command. It leaves your manual
+notes in `~/.claude/sessions/` alone.
 
 ```bash
-rm -rf ~/.claude/analytics ~/.claude/snapshots ~/.claude/sessions ~/.claude/output-styles
+rm -rf ~/.claude/analytics ~/.claude/snapshots ~/.claude/compaction-snapshots ~/.claude/output-styles
 # then delete the "# Claude Code Observability" block from ~/.zshrc (or ~/.bashrc)
 ```
 

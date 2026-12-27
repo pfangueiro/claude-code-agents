@@ -9,6 +9,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Offline recovery checks (`2bd5100`). `scripts/check-recovery.py` prints four invented cases and
+  grades saved answers about which session to recover and when to ask. It starts no agent, reads
+  no real session and is not installed. No agent result is recorded. The guide is
+  [docs/RECOVERY-CHECKS.md](docs/RECOVERY-CHECKS.md) and the tests are in
+  `tests/codex/test_recovery_cases.py`.
+
+- Offline review of agent configuration in the security scan skill of both editions (`741c212`).
+  It reads permission grants, hooks, MCP servers and saved context that are in scope, keeps what
+  is configured apart from what ran, and changes nothing. A practice case is in
+  [docs/CONFIGURATION-REVIEW.md](docs/CONFIGURATION-REVIEW.md) and the tests are in
+  `tests/codex/test_configuration_review.py`.
+
+- First, any and all successes per task in `scripts/compare-trials.py` (`bebc6d2`). The figures
+  have no threshold and never change the outcome. Tasks with an ungraded trial are excluded and
+  listed. See [success at k](docs/EFFECTIVENESS.md#success-at-k).
+
 - `run --once --no-native-retries` for the optional controller (`24361bd`). It starts at most
   one implementation and one review session per task, counting every attempt in the ledger
   across runs and contexts. A blocked retry is FAIL after a recorded failure of the work and
@@ -429,6 +445,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Manual notes and handoffs in both editions (`2f0e47c`). `/save-session` and `/compact` put the
+  unfinished decision, failed approaches and unresolved checks first and never replace a file
+  that belongs to other work. `/resume-session` asks which note you mean, compares it with the
+  workspace and waits for your confirmation. Saved approvals are history only. `/compact`
+  prepares for compaction, which the host controls. These are instructions that nothing
+  enforces. Tests are in `tests/codex/test_recovery_guidance.py`.
+
+- Requests for missing evidence and reuse decisions (`db6a657`). In both editions a worker that
+  lacks one fact asks the coordinator once for it at the exact input, and an unanswered fact
+  stays a named gap. The code-quality rule asks for a short record of a consequential reuse
+  choice. Tests are in `tests/codex/test_worker_clarification.py`.
+
 - Readiness and evidence guidance in both editions (`04b541e`). A readiness check counts only
   for the exact profile, checkout, path, launch flags and effect, so a successful Read does
   not prove an Edit. `acceptance-by-task.md` also separates planned, ready and executed work,
@@ -699,6 +727,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   policy and changes no default (input `3618b31`).
 
 ### Fixed
+
+- Automatic compaction snapshots in the Claude edition (`0215ffe`). They are now private files in
+  `compaction-snapshots/` under an absolute `CLAUDE_CONFIG_DIR`, or under `~/.claude` when it is
+  not set. They hold bounded Git metadata only. The newest 10 are kept for each session in a
+  worktree, and cleanup removes only recognized automatic snapshots. Nothing in `sessions/` is
+  read, moved or removed. After compaction the hook reports `verified` once when the host's
+  summary returns the marker, which confirms the event pairing only. Every other result is
+  `unverified`. No hook is added and nothing resumes by itself. Tests are in
+  `tests/codex/test_compaction_snapshots.py`.
+
+- Context meter in the Claude status bar (`5af8f45`). It shows the percentage as `host context
+  used` without naming a window size, because the host can measure against its auto-compact
+  window. A missing or malformed value now shows `host context unknown` instead of zero. Tests
+  are in `tests/codex/test_claude_meter.py`.
+
+- Cleanup command in `INSTALL.md`. The optional step after uninstall deleted `sessions/`, which
+  holds manual notes. It now removes `compaction-snapshots/` and leaves the notes alone.
 
 - Controller `refresh-profile` directly after a failure. Requests carry whole seconds, so a
   refresh in the second that ended a cooldown, quota limit or hold was recorded as older and

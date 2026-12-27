@@ -247,6 +247,10 @@ When both sides pass every trial of a task, that task cannot tell them apart. Do
 inputs to look for a gap. Write a new case, fix its expected answer before the first run and start a
 new plan. The ideas below are design advice with no recorded result.
 
+For session recovery, the offline [recovery checks](RECOVERY-CHECKS.md) already hold four such cases
+with a control. They grade saved answers with their own command. They are not part of either corpus
+here, and their results do not belong in the comparison manifest.
+
 | Case | What it separates |
 |---|---|
 | Two tasks share the same Git state and differ only in a recorded unfinished decision | Using the recorded decision or guessing from the code. The right next step differs |

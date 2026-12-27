@@ -239,6 +239,8 @@ Both editions share one evidence-based quality contract:
 | Decide what counts as done | [Acceptance by task](.claude/skills/delivery/references/acceptance-by-task.md), [repository measurements](.claude/skills/delivery/references/repository-measurements.md) | Task-specific evidence; unknowns are reported, never counted as zero |
 | Compare instruction changes | [Agent evaluation](.claude/skills/verified-handoff/references/agent-evaluation.md) | Opt-in baseline vs candidate on a synthetic corpus; a pilot is not proof of efficacy |
 | Compare ways of working (opt-in) | [Effectiveness guide](docs/EFFECTIVENESS.md) with `scripts/compare-trials.py` | Offline side-by-side report of saved evaluator results for six variants (Claude and Codex, each plain and guided, plus coordinated and controller-assisted). It starts no agent and writes no file. No results are published, and PASS does not mean that guidance helped. Four [harder judgment tasks](docs/EFFECTIVENESS.md#advanced-judgment-pilot) are used only when you name their file with `--corpus` |
+| Practice recovering the right session | [Recovery checks](docs/RECOVERY-CHECKS.md) with `scripts/check-recovery.py` | Offline exercise with four invented cases. It starts no agent and reads no real session. No agent result is recorded |
+| Review agent settings, hooks and saved context | `/security-scan` ([practice case](docs/CONFIGURATION-REVIEW.md)) | Offline reading of the files in scope. A setting shows what is configured and not what ran. The review repairs nothing and grants nothing |
 | Choose a model per task (opt-in) | [Model policy](.claude/skills/delivery/references/model-policy.md) | INHERIT by default; PLAN_READY only for an approved, evaluated binding the exact surface supports; `verify` compares requested and observed model |
 
 The contract uses no grades and no unmeasured metrics. The 2026-10-24 acceptance of this
@@ -487,7 +489,8 @@ Written **outside** `~/.claude`:
 
 Created later at runtime, not by the installer: `~/.claude/analytics/*.jsonl` and `claude-obs.db`
 (hooks and the collector), `~/.claude/snapshots/` (the daemon), `~/.claude/sessions/`
-(pre-compact auto-snapshots, 10 kept per project). The optional delivery controller writes
+(notes you save with `/save-session`) and `~/.claude/compaction-snapshots/` (automatic
+[snapshots](#save-and-resume-work)). The optional delivery controller writes
 nothing until you run its `setup` or `init`. It then writes only the private state directory you
 name and a binding and lock file in that repository's Git directory. No installer touches
 them ([guide](docs/PERSISTENT-DELIVERY.md)).
@@ -595,7 +598,7 @@ Threat model, reporting, and the repo's security posture: **[SECURITY.md](./SECU
 | `/commit-pr` | `/commit-pr [message]` | Commit, run required checks and an independent review on that exact commit, then push and open the PR; merge, release and ticket updates only when authorized |
 | `/review-pr` | `/review-pr 123` | Independent review at the exact base/head: validated correctness, security, test and doc findings; missing required evidence is INCOMPLETE; publishes only when authorized |
 | `/security-scan` | `/security-scan [path]` | OWASP scanning, secrets detection, dependency audit |
-| `/compact` | `/compact [note]` | Write HANDOFF.md with session context, then compact conversation |
+| `/compact` | `/compact [note]` | Write and reread a handoff file before you start the host's own compaction. The command cannot start it |
 | `/new-feature` | `/new-feature PROJ-123 desc` | Create feature branch from latest main |
 | `/create-jira` | `/create-jira epic Title` | Create JIRA issue and assign to you |
 
@@ -607,9 +610,33 @@ Threat model, reporting, and the repo's security posture: **[SECURITY.md](./SECU
 | `/tdd` | `/tdd <feature>` | Enforce RED-GREEN-REFACTOR: failing test → implement → refactor |
 | `/quality-gate` | `/quality-gate [path] [--fix]` | Runs the project's declared format, lint, type/build and behavioral checks with receipts; per-check PASS/FAIL/UNAVAILABLE/NOT_APPLICABLE, overall FAIL/INCOMPLETE/PASS for the completed scope |
 | `/checkpoint` | `/checkpoint <name>` | Named save points captured as `refs/checkpoint/<name>` snapshots (Git plumbing, not branches); branch, index, worktree and stashes stay untouched, recovery is explicit |
-| `/save-session` | `/save-session [id]` | Save structured session state with mandatory "What Did NOT Work" section |
-| `/resume-session` | `/resume-session [id]` | Resume from a saved session with context briefing and file state verification |
+| `/save-session` | `/save-session [id]` | Save a manual note with the unfinished decision, failed approaches and unresolved checks |
+| `/resume-session` | `/resume-session [id]` | Check the note you select against the current workspace, then confirm the task with you before continuing |
 | `/optimize` | `/optimize <metric> [--iterations N]` | Autonomous metric-driven improvement loop: measure → improve → keep/revert |
+
+### Save and resume work
+
+| Record | Who makes it | What it is for |
+|---|---|---|
+| Manual note | You, with `/save-session` | Continuing in a later session with `/resume-session` |
+| Handoff file | You, with `/compact` or the `handoff` skill | Passing work on, or checking the summary after compaction |
+| Automatic snapshot (Claude) | The compaction hooks | Limited private Git evidence. It is not a handoff and nothing resumes from it |
+
+- **You select the note.** `/resume-session` never picks the newest one for you. A note is
+  history, so its approvals have expired and its passing checks count only for their commit.
+  Recovery is confirmed only after you agree on the task and next step.
+- **Snapshots stay separate from notes.** They live in `compaction-snapshots/` under an absolute
+  `CLAUDE_CONFIG_DIR`, or under `~/.claude` when it is not set. The newest 10 are kept for each
+  session in a worktree. Cleanup removes only recognized automatic snapshots. It never touches
+  `sessions/`, and older automatic files there are not moved.
+- **"Verified" is narrow.** After compaction the hook looks for its marker in the summary, when
+  the host provides one. A match confirms once that the two events belong together. It does not
+  show that the summary is complete. Anything else is reported as unverified.
+- **The context meter can be unknown.** The status bar shows the percentage the host reports,
+  which can be relative to its auto-compact window. `host context unknown` means that the host
+  sent no usable value. It does not mean zero.
+
+The [recovery checks](docs/RECOVERY-CHECKS.md) let you practice these rules offline.
 
 ---
 
@@ -714,8 +741,8 @@ with `--with-notifications`. Installed to `~/.claude/hooks/`:
 | **agent-tracker.sh** | SubagentStart/Stop | Real-time agent lifecycle tracking to analytics |
 | **session-end.sh** | SessionEnd | Logs session completion for observability |
 | **smart-guard.sh** | PermissionRequest | Auto-approves safe reads, audits dangerous operations |
-| **pre-compact.sh** | PreCompact | Auto-saves session snapshot before context compaction |
-| **post-compact.sh** | PostCompact | Verifies session snapshot was saved after compaction |
+| **pre-compact.sh** | PreCompact | Saves a private snapshot of bounded Git metadata before compaction. It is not a handoff |
+| **post-compact.sh** | PostCompact | Reports whether the summary returned the snapshot's marker, otherwise unverified. Never blocks compaction |
 
 **Phase 2 reference configs** (opt-in, not enabled by default):
 - `smart-file-guard.json` — prompt hook: LLM-based file protection
@@ -738,7 +765,8 @@ Installed once, user-global under `~/.claude/` — Claude Code loads it in every
 ├── daemon/          # launchd watchdog — observe-only validate + snapshots — opt-in (--with-watchdog), macOS only
 ├── analytics/       # Observability dashboard + ingested session logs — opt-in (--with-analytics)
 ├── snapshots/       # Daily repo/config/memory snapshots (written by the watchdog when installed)
-├── sessions/        # Pre-compact auto-snapshots (written by the PreCompact hook)
+├── sessions/        # Manual notes from /save-session
+├── compaction-snapshots/ # Automatic Git evidence (written by the PreCompact hook)
 ├── statusline.sh    # Rich status bar — ends line 1 with a framework-status glyph (✓ = recent admitted watchdog --quick installed-integrity result, NOT the full validator / project tests / CI; ⚠ drift-or-degraded; ? unknown — no self-healing glyph)
 └── settings.json    # hook events (core wired by default), permissions, model config
 ```

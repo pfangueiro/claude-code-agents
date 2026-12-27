@@ -96,8 +96,8 @@ Agent collaboration patterns: see `.claude/lib/agent-coordination.md`
 - **`/tdd <feature>`** — Enforce RED-GREEN-REFACTOR cycle: write failing test → implement minimally → refactor → verify.
 - **`/quality-gate [path] [--fix] [--strict]`** — Pre-commit validation: formatter + linter + type checker + tests.
 - **`/checkpoint <name> [--verify] [--list] [--diff]`** — Named save points captured as `refs/checkpoint/<name>` snapshots with Git plumbing (not branches); your branch, index, worktree and stashes stay untouched and recovery is explicit.
-- **`/save-session [id]`** — Save structured session state with mandatory "What Did NOT Work" section.
-- **`/resume-session [id]`** — Resume from a saved session with full context briefing and file state verification.
+- **`/save-session [id]`** — Save a manual note with the unfinished decision, "What Did NOT Work" and unresolved checks.
+- **`/resume-session [id]`** — Check the note the user selects against the workspace and confirm the task before continuing. Offline practice cases are in [docs/RECOVERY-CHECKS.md](docs/RECOVERY-CHECKS.md).
 - **`/optimize <metric> [--iterations N]`** — Autonomous metric-driven improvement loop: measure → improve → verify → keep/revert.
 
 ## Host Tools (Discover at Runtime)
@@ -150,8 +150,8 @@ MCP servers provide external tools that extend Claude Code. See `.claude/lib/mcp
 - `agent-tracker.sh` — SubagentStart/SubagentStop: real-time agent lifecycle tracking to `agent-events.jsonl`
 - `session-end.sh` — SessionEnd: logs session completion to `session-summaries.jsonl`
 - `smart-guard.sh` — PermissionRequest: auto-approves safe read operations, audits dangerous ones
-- `pre-compact.sh` — PreCompact: auto-saves session snapshot before context compaction
-- `post-compact.sh` — PostCompact: verifies session snapshot was saved after compaction
+- `pre-compact.sh` — PreCompact: saves a private snapshot of bounded Git metadata, separate from manual notes in `sessions/`
+- `post-compact.sh` — PostCompact: reports whether the summary returned the snapshot's marker (event pairing only), otherwise unverified
 
 **Reference configs (Phase 2 opt-in):**
 - `smart-file-guard.json` — prompt hook: LLM-based file protection for edge cases
