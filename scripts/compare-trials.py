@@ -33,6 +33,9 @@ Outcomes and exit codes
 
 FAIL takes precedence and the report still lists every gap. PASS describes the supplied
 trials. It is no proof that one variant is better in general.
+
+The success_at_k figures describe the k planned trials of each task and never change the
+outcome. They keep the first trial, at least one success and all successes apart.
 """
 from __future__ import annotations
 
@@ -91,6 +94,7 @@ RESULT_KEYS = ('schema', 'started_at', 'ended_at', 'outcome', 'reasons', 'harnes
                'adapter', 'config', 'source_changes', 'results', 'aggregate', 'regressions',
                'regressions_undetermined', 'limitations')
 SHA256_RE = re.compile(r'[0-9a-f]{64}')
+SUCCESS_FIGURES = ('first_trial', 'at_least_one', 'all_trials')
 REASON_RE = re.compile(r'[A-Za-z0-9:_-]{1,120}')
 LIMITATIONS = (
     'Counts describe a few small synthetic tasks from one corpus and carry no statistical claim.',
@@ -102,6 +106,8 @@ LIMITATIONS = (
     'provider changes between runs are not controlled.',
     'Token and human intervention counts come from the operator and are not checked here.',
     'Cost is what each adapter reported. It is not an invoice.',
+    'Success at k describes the k planned trials of one result. It is no estimate of a success rate, '
+    'and at least one success does not cancel a failed trial.',
     'Defects found after delivery are outside this evaluation and stay unknown.',
 )
 
@@ -343,6 +349,38 @@ def measured_seconds(rows: list[dict]) -> list:
     return [seconds for seconds in map(agent_seconds, rows) if seconds is not None]
 
 
+def success_group(rows: list[dict]) -> dict:
+    """One task's trials in trial order. A figure is known only for a complete group on one model."""
+    outcomes = [row['outcome'] for row in sorted(rows, key=lambda row: row['trial'])]
+    models = {row['observed_model'] for row in rows} - {None}
+    reasons = ['unavailable-trials'] if 'UNAVAILABLE' in outcomes else []
+    reasons += ['mixed-observed-models'] if len(models) > 1 else []
+    passed = [outcome == 'PASS' for outcome in outcomes]
+    figures = (None, None, None) if reasons else (passed[0], any(passed), all(passed))
+    return {'status': 'EXCLUDED' if reasons else 'COMPLETE', 'reasons': reasons, 'outcomes': outcomes,
+            'observed_models': sorted(models),
+            'model_unknown_trials': sum(1 for row in rows if row['observed_model'] is None),
+            **dict(zip(SUCCESS_FIGURES, figures))}
+
+
+def success_groups(data: dict, arm: str) -> dict:
+    rows = variant_rows(data, arm)
+    return {task: success_group([row for row in rows if row['task'] == task])
+            for task in data['config']['tasks']}
+
+
+def success_totals(groups: list[dict]) -> dict:
+    """Tasks that meet each figure. No group at all is unknown, never zero."""
+    return {name: sum(group[name] for group in groups) if groups else None for name in SUCCESS_FIGURES}
+
+
+def variant_success(data: dict, arm: str) -> dict:
+    groups = success_groups(data, arm)
+    complete = [group for group in groups.values() if group['status'] == 'COMPLETE']
+    return {'k': data['config']['trials'], 'tasks': len(groups), 'complete_tasks': len(complete),
+            'totals': success_totals(complete), 'by_task': groups}
+
+
 def operator_counts(entry: dict | None, trials: int) -> dict:
     """Operator counts with their coverage. Counts covering more trials than exist are dropped."""
     unknown = dict.fromkeys(OBSERVED_COUNTS)
@@ -385,6 +423,7 @@ def summarize_variant(variant: str, run: dict, observation: dict | None) -> dict
                            'agent_seconds': spread(measured_seconds(
                                [row for row in rows if row['task'] == task]))}
                     for task in data['config']['tasks']},
+        'success_at_k': variant_success(data, arm),
         'defects': {
             'failure_reasons': dict(sorted(Counter(
                 reason for row in rows if row['outcome'] == 'FAIL' for reason in row['reasons']).items())),
@@ -463,11 +502,32 @@ def paired_cost(pairs: list[tuple[dict, dict]]) -> dict:
     return {'left': left, 'right': right, 'pairs_with_cost': len(priced), 'pairs': len(pairs)}
 
 
+def paired_success(left: dict, right: dict, k: int, same_run: bool) -> dict:
+    """Success at k over the tasks whose groups are complete on both sides."""
+    by_task, comparable = {}, []
+    for task, first in left.items():
+        second = right[task]
+        reasons = [f'{side}:{reason}' for side, group in (('left', first), ('right', second))
+                   for reason in group['reasons']]
+        models = first['observed_models'], second['observed_models']
+        # Between runs a model difference is already listed as uncontrolled.
+        if same_run and not reasons and all(models) and models[0] != models[1]:
+            reasons = ['different-observed-models']
+        if not reasons:
+            comparable.append((first, second))
+        by_task[task] = {'status': 'EXCLUDED' if reasons else 'COMPARED', 'reasons': reasons,
+                         **{side: None if reasons else {name: group[name] for name in SUCCESS_FIGURES}
+                            for side, group in (('left', first), ('right', second))}}
+    return {'k': k, 'tasks': len(by_task), 'comparable_tasks': len(comparable),
+            'left': success_totals([pair[0] for pair in comparable]),
+            'right': success_totals([pair[1] for pair in comparable]), 'by_task': by_task}
+
+
 def compare(left_name: str, right_name: str, runs: dict) -> dict:
     (left_run, left_arm), (right_run, right_arm) = VARIANTS[left_name], VARIANTS[right_name]
     result = {'left': left_name, 'right': right_name, 'status': None, 'reasons': [], 'uncontrolled': [],
               'pairs': None, 'regressions': None, 'regressions_undetermined': None,
-              'agent_seconds': None, 'cost_usd': None}
+              'agent_seconds': None, 'cost_usd': None, 'success_at_k': None}
     sides = {left_name: runs[left_run], right_name: runs[right_run]}
     absent = [name for name, run in sides.items() if run['status'] == 'NOT_APPLICABLE']
     if absent:
@@ -506,7 +566,9 @@ def compare(left_name: str, right_name: str, runs: dict) -> dict:
         regressions_undetermined=undetermined,
         agent_seconds={task: timing([pair[0] for pair in items], [pair[1] for pair in items])
                        for task, items in by_task.items()},
-        cost_usd=paired_cost(graded))
+        cost_usd=paired_cost(graded),
+        success_at_k=paired_success(success_groups(left, left_arm), success_groups(right, right_arm),
+                                    left['config']['trials'], same_run))
 
 
 # ---------------------------------------------------------------- report
@@ -552,6 +614,25 @@ def shown(value) -> str:
     return 'unknown' if value is None else str(value)
 
 
+def success_text(success: dict, coverage: str, sides: list[dict]) -> str:
+    figures = ', '.join(f'{label} passed ' + ' -> '.join(shown(side[name]) for side in sides)
+                        for name, label in zip(SUCCESS_FIGURES, ('first trial', 'at least one', 'all')))
+    return f'    k={success["k"]}, {coverage}, {figures}'
+
+
+def excluded_lines(success: dict) -> list[str]:
+    return [f'    excluded from k figures {task} ({", ".join(group["reasons"])})'
+            for task, group in success['by_task'].items() if group['status'] == 'EXCLUDED']
+
+
+def variant_success_lines(success: dict) -> list[str]:
+    coverage = f'{success["complete_tasks"]}/{success["tasks"]} tasks complete'
+    unknown = [f'    observed model unknown for {task} ({group["model_unknown_trials"]}/{success["k"]} trials)'
+               for task, group in success['by_task'].items()
+               if group['status'] == 'COMPLETE' and group['model_unknown_trials']]
+    return [success_text(success, coverage, [success['totals']]), *excluded_lines(success), *unknown]
+
+
 def variant_line(variant: str, summary: dict) -> str:
     metrics = summary['metrics']
     if metrics is None:
@@ -566,7 +647,8 @@ def variant_line(variant: str, summary: dict) -> str:
         f'    agent seconds {shown(seconds["total"])} ({seconds["measured_trials"]}/{seconds["trials"]} trials)'
         f', cost USD {shown(cost["reported_total"])} ({cost["reported_trials"]}/{cost["trials"]} trials)',
         f'    operator counts ({coverage}) input tokens {shown(operator["input_tokens"])}, output tokens '
-        f'{shown(operator["output_tokens"])}, human interventions {shown(operator["human_interventions"])}'))
+        f'{shown(operator["output_tokens"])}, human interventions {shown(operator["human_interventions"])}',
+        *variant_success_lines(metrics['success_at_k'])))
 
 
 def comparison_line(item: dict) -> str:
@@ -584,6 +666,9 @@ def comparison_line(item: dict) -> str:
              '    time by task ' + ', '.join(f'{name} {count}' for name, count in sorted(readings.items())),
              f'    cost USD left {shown(cost["left"])}, right {shown(cost["right"])} '
              f'({cost["pairs_with_cost"]}/{cost["pairs"]} pairs)']
+    success = item['success_at_k']
+    coverage = f'{success["comparable_tasks"]}/{success["tasks"]} tasks comparable'
+    lines += [success_text(success, coverage, [success['left'], success['right']]), *excluded_lines(success)]
     if item['regressions']:
         lines.append('    fewer passes on ' + ', '.join(entry['task'] for entry in item['regressions']))
     if item['uncontrolled']:

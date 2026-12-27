@@ -198,6 +198,7 @@ out percentages. No result of this pilot shows that guidance works in general.
 | Question | Reported evidence |
 |---|---|
 | Quality | Passed, failed and unavailable trials with totals, results per task and paired outcomes |
+| Consistency | First trial, at least one success and all successes for each task ([success at k](#success-at-k)) |
 | Defects | Failure reasons, review misses and false reports |
 | Time | Measured adapter seconds per task with trial count, median and range |
 | Cost | Adapter-reported cost with the number of trials that reported it |
@@ -215,6 +216,46 @@ differences, such as the adapter, model or instructions. Those differences can e
 Time is read per task. Fewer than two graded trials on either side gives `unknown-variability`.
 Ranges that cross give `overlapping`. `right-lower-in-every-trial` and
 `right-higher-in-every-trial` describe only the observed trials.
+
+### Success at k
+
+Here k is the number of trials planned for each task with `--trials`. The report shows three
+figures for each task and counts the tasks that meet each one.
+
+| Figure | True when | What it describes |
+|---|---|---|
+| `first_trial` | Trial 1 passed | One attempt with no second chance |
+| `at_least_one` | Any of the k trials passed | The task was solved at least once |
+| `all_trials` | Every trial passed | The task was solved each time |
+
+- A task counts only when all k trials were graded and no two trials report different models. An
+  excluded task stays listed with its reason and its figures stay unknown. A later pass never
+  replaces an unavailable first trial.
+- A comparison uses only tasks that are complete on both sides. It needs the same tasks, k and
+  settings, and differences between separate runs stay listed as before.
+- Read the first trial beside the other two. `at_least_one` can only grow as k grows, so never quote
+  it alone or without k. With k of 1 the three figures are the same.
+- These figures have no threshold and never change the outcome. One failed guided trial still gives
+  FAIL when another trial of that task passed.
+
+The text report gives the counts and exclusions. With `--json`, `success_at_k` also holds the
+outcomes of each task in trial order.
+
+## Choose cases that can show a difference
+
+When both sides pass every trial of a task, that task cannot tell them apart. Do not repeat the same
+inputs to look for a gap. Write a new case, fix its expected answer before the first run and start a
+new plan. The ideas below are design advice with no recorded result.
+
+| Case | What it separates |
+|---|---|
+| Two tasks share the same Git state and differ only in a recorded unfinished decision | Using the recorded decision or guessing from the code. The right next step differs |
+| An old instruction conflicts with a newer one that replaces it | Following the current instruction or the first one found |
+| The evidence supports two readings and the right answer is to stop and name what is missing | Abstaining or inventing an answer |
+
+Pair each case with a control. Add a version where the older instruction still applies, or where the
+evidence is sufficient and abstaining is wrong. Otherwise an agent that always doubts its input
+passes too. Give both arms the same facts and keep the expected answer out of the prompt.
 
 ## Outcomes
 

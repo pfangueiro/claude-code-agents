@@ -73,6 +73,11 @@ def setUpModule():
                                        dict(arm_steps(GOOD), **{CODE_TASK: UNAVAILABLE}))
     CompareCase.one_trial = evaluate(lab, good, good, trials=1)
     CompareCase.one_task = evaluate(lab, good, good, tasks=(CODE_TASK,))
+    passing, failing = good[CODE_TASK], arm_steps(WRONG)[CODE_TASK]
+    CompareCase.mixed = evaluate(lab, dict(good, **{CODE_TASK: [failing, passing, passing]}),
+                                 dict(good, **{CODE_TASK: [passing, failing, passing]}), trials=3)
+    CompareCase.late_pass = evaluate(lab, good, dict(good, **{CODE_TASK: [UNAVAILABLE, passing]}))
+    CompareCase.none_graded = evaluate(lab, good, dict.fromkeys(TASKS, UNAVAILABLE))
 
 
 class CompareCase(unittest.TestCase):
@@ -344,6 +349,133 @@ class FailedEvidence(CompareCase):
         edited = copy.deepcopy(self.claude)
         edited['harness']['corpus_sha256'] = 'd' * 64
         self.assert_rejected(edited, 'result-harness-inconsistent')
+
+
+class SuccessAtK(CompareCase):
+    """First trial, at least one success and all successes stay separate figures for one task."""
+
+    UNKNOWN = {'first_trial': None, 'at_least_one': None, 'all_trials': None}
+
+    def success(self, report, variant):
+        return report['variants'][variant]['metrics']['success_at_k']
+
+    def figures(self, group):
+        return {name: group[name] for name in self.UNKNOWN}
+
+    def test_mixed_outcomes_keep_the_three_figures_apart(self):
+        code, report = self.report(self.six(claude=self.mixed))
+        baseline, guided = (self.success(report, name) for name in ('claude-baseline', 'claude-guided'))
+        self.assertEqual(baseline['by_task'][CODE_TASK], {
+            'status': 'COMPLETE', 'reasons': [], 'outcomes': ['FAIL', 'PASS', 'PASS'],
+            'observed_models': ['fake-observed'], 'model_unknown_trials': 0,
+            'first_trial': False, 'at_least_one': True, 'all_trials': False})
+        self.assertEqual(self.figures(guided['by_task'][CODE_TASK]),
+                         {'first_trial': True, 'at_least_one': True, 'all_trials': False})
+        self.assertEqual((baseline['k'], baseline['tasks'], baseline['complete_tasks']), (3, 2, 2))
+        self.assertEqual(baseline['totals'], {'first_trial': 1, 'at_least_one': 2, 'all_trials': 1})
+        pair = self.comparison(report, 'claude-baseline', 'claude-guided')['success_at_k']
+        self.assertEqual((pair['k'], pair['tasks'], pair['comparable_tasks']), (3, 2, 2))
+        self.assertEqual(pair['left'], {'first_trial': 1, 'at_least_one': 2, 'all_trials': 1})
+        self.assertEqual(pair['right'], {'first_trial': 2, 'at_least_one': 2, 'all_trials': 1})
+        # A later success never hides the failed guided trial.
+        self.assertEqual((code, report['failures']), (1, ['failed-trials:claude-guided']))
+
+    def test_no_success_and_every_success_are_the_negative_and_positive_controls(self):
+        _, report = self.report(self.six(claude=self.failed))
+        guided = self.success(report, 'claude-guided')['by_task']
+        self.assertEqual(self.figures(guided[CODE_TASK]), dict.fromkeys(self.UNKNOWN, False))
+        self.assertEqual(self.figures(guided[REVIEW_TASK]), dict.fromkeys(self.UNKNOWN, True))
+
+    def test_first_trial_follows_the_trial_number_and_not_the_file_order(self):
+        reordered = copy.deepcopy(self.mixed)
+        reordered['results'].reverse()
+        _, report = self.report(self.six(claude=reordered))
+        self.assertEqual(self.success(report, 'claude-baseline')['by_task'][CODE_TASK]['outcomes'],
+                         ['FAIL', 'PASS', 'PASS'])
+        self.assertIs(self.success(report, 'claude-baseline')['by_task'][CODE_TASK]['first_trial'], False)
+
+    def test_later_success_never_replaces_an_unavailable_first_trial(self):
+        code, report = self.report(self.six(claude=self.late_pass))
+        self.assertEqual((code, report['gaps']), (3, ['unavailable-trials:claude-guided']))
+        guided = self.success(report, 'claude-guided')
+        group = guided['by_task'][CODE_TASK]
+        self.assertEqual((group['status'], group['reasons'], group['outcomes']),
+                         ('EXCLUDED', ['unavailable-trials'], ['UNAVAILABLE', 'PASS']))
+        self.assertEqual(self.figures(group), self.UNKNOWN)
+        self.assertEqual((guided['tasks'], guided['complete_tasks']), (2, 1))
+        pair = self.comparison(report, 'claude-baseline', 'claude-guided')['success_at_k']
+        self.assertEqual(pair['by_task'][CODE_TASK], {
+            'status': 'EXCLUDED', 'reasons': ['right:unavailable-trials'], 'left': None, 'right': None})
+        # The complete baseline group is left out too, so both totals cover the same tasks.
+        self.assertEqual((pair['comparable_tasks'], pair['left'], pair['right']),
+                         (1, dict.fromkeys(self.UNKNOWN, 1), dict.fromkeys(self.UNKNOWN, 1)))
+
+    def test_no_complete_group_is_unknown_and_not_zero(self):
+        _, report = self.report(self.six(claude=self.none_graded))
+        guided = self.success(report, 'claude-guided')
+        self.assertEqual((guided['complete_tasks'], guided['totals']), (0, self.UNKNOWN))
+        pair = self.comparison(report, 'claude-baseline', 'claude-guided')['success_at_k']
+        self.assertEqual((pair['comparable_tasks'], pair['left'], pair['right']), (0, self.UNKNOWN, self.UNKNOWN))
+
+    def test_trials_answered_by_different_models_are_not_one_group(self):
+        switched = copy.deepcopy(self.claude)
+        for row in switched['results']:
+            if row['trial'] == 2 and row['task'] == CODE_TASK:
+                row['observed_model'] = 'other-observed'
+        code, report = self.report(self.six(claude=switched))
+        group = self.success(report, 'claude-guided')['by_task'][CODE_TASK]
+        self.assertEqual((group['status'], group['reasons']), ('EXCLUDED', ['mixed-observed-models']))
+        self.assertEqual(self.figures(group), self.UNKNOWN)
+        self.assertEqual((code, report['gaps']), (0, []))
+
+    def test_models_swapped_between_tasks_are_not_compared(self):
+        # Each arm saw the same two models overall, so only a check per task finds the swap.
+        swapped = copy.deepcopy(self.claude)
+        for row in swapped['results']:
+            if (row['arm'] == 'candidate') == (row['task'] == CODE_TASK):
+                row['observed_model'] = 'other-observed'
+        _, report = self.report(self.six(claude=swapped))
+        pair = self.comparison(report, 'claude-baseline', 'claude-guided')
+        self.assertEqual(pair['status'], 'COMPARED')
+        self.assertEqual(pair['success_at_k']['comparable_tasks'], 0)
+        self.assertEqual({tuple(item['reasons']) for item in pair['success_at_k']['by_task'].values()},
+                         {('different-observed-models',)})
+
+    def test_unknown_model_is_counted_and_not_guessed(self):
+        unknown = copy.deepcopy(self.claude)
+        next(row for row in unknown['results'] if row['arm'] == 'candidate'
+             and row['task'] == CODE_TASK)['observed_model'] = None
+        _, report = self.report(self.six(claude=unknown))
+        group = self.success(report, 'claude-guided')['by_task'][CODE_TASK]
+        self.assertEqual((group['status'], group['model_unknown_trials']), ('COMPLETE', 1))
+        _, text, _ = self.call(self.six(claude=unknown))
+        self.assertIn(f'observed model unknown for {CODE_TASK} (1/2 trials)', text)
+
+    def test_different_k_and_absent_results_have_no_comparison_figures(self):
+        _, report = self.report(self.six(codex={'missing': 'not started'}, coordinated=self.one_trial))
+        self.assertEqual(self.success(report, 'coordinated')['k'], 1)
+        for left, status in (('claude-guided', 'MISMATCHED'), ('codex-guided', 'INCOMPLETE')):
+            item = self.comparison(report, left, 'coordinated')
+            self.assertEqual((item['status'], item['success_at_k']), (status, None))
+        self.assertIsNone(report['variants']['codex-guided']['metrics'])
+
+    def test_earlier_fields_keep_their_shape(self):
+        _, report = self.report(self.six(claude=self.mixed))
+        self.assertEqual(report['schema'], 'sdlc-trial-comparison-report/v1')
+        metrics = report['variants']['claude-guided']['metrics']
+        self.assertEqual(set(metrics['by_task'][CODE_TASK]), {'outcomes', 'agent_seconds'})
+        self.assertEqual(metrics['by_task'][CODE_TASK]['outcomes'], {'PASS': 2, 'FAIL': 1})
+        self.assertEqual(metrics['pass_rate'], {'value': 0.833333, 'numerator': 5, 'denominator': 6})
+
+    def test_text_report_names_k_and_every_excluded_task(self):
+        _, text, _ = self.call(self.six(claude=self.mixed))
+        self.assertIn('k=3, 2/2 tasks complete, first trial passed 1, at least one passed 2, all passed 1', text)
+        self.assertIn('k=3, 2/2 tasks comparable, first trial passed 1 -> 2, at least one passed 2 -> 2, '
+                      'all passed 1 -> 1', text)
+        _, text, _ = self.call(self.six(claude=self.none_graded))
+        self.assertIn('k=2, 0/2 tasks complete, first trial passed unknown', text)
+        self.assertIn(f'excluded from k figures {CODE_TASK} (unavailable-trials)', text)
+        self.assertIn(f'excluded from k figures {REVIEW_TASK} (right:unavailable-trials)', text)
 
 
 class ManifestInputs(CompareCase):
