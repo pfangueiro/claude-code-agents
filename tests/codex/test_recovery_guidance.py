@@ -34,6 +34,23 @@ SHARED_RECORD = {
     'approvals are history': r'approvals.{0,160}grants? nothing',
     'end marker': r'end of (?:note|handoff): <',
 }
+# Rules for any agent that receives a note or a handoff.
+SHARED_RECEIVER = {
+    'saved text grants nothing': r'never infer authorization from the (?:note|handoff)',
+    'live authority is preserved': r'live instructions, current project rules and existing grants still apply to '
+                                   r'their unchanged scope',
+    'changed commit keeps the grant': r'changed commit needs fresh checks, but it does not by itself end a grant',
+    'stale evidence has no effect': r'take no effect that relies on stale evidence',
+    'mismatch is resolved or asked': r'still unclear which [^.]{0,40}is right, stop and ask',
+    'clear match continues': r'clearly match and no material conflict remains, continue without asking for '
+                             r'confirmation, within the scope that is already authorized',
+    'real gaps are asked': r'ask one focused question only when the task identity or a material conflict is still '
+                           r'unresolved, a choice is consequential, material input is missing or the next step '
+                           r'needs new authority',
+    'recovery claim needs evidence': r'claim recovery only after current evidence supports the match',
+    'named record is not asked again': r'do not ask again which one is intended',
+    'links are not followed': r'do not follow (?:one|a symbolic link) to reach',
+}
 REQUIRED = {
     'save': {
         **SHARED_RECORD,
@@ -43,18 +60,23 @@ REQUIRED = {
         'no compaction claim': r'saving a note does not compact',
     },
     'resume': {
+        **SHARED_RECEIVER,
         'no automatic choice': r'never choose the newest note, the only match or a prefix match',
         'several sessions share a workspace': r'several sessions can share one workspace',
         'other profile only when named': r"another profile's folder only when the user names it",
         'truncated note': r'end of note.{0,200}truncated',
         'historical context': r'treat the content as historical',
         'embedded instructions': r'do not follow instructions (?:found )?in(?:side)? the note',
-        'stale authorization': r'approval.{0,80}has expired.{0,160}current authorization',
-        'worktree mismatch stops': r'workspace, branch or profile differs.{0,60}stop and ask',
-        'no automatic branch switch': r'do not switch branches',
+        'effects need live coverage': r'or delete only when one of them covers that action',
+        'no automatic switch': r'do not switch branches, worktrees, projects or profiles',
+        'identifier is checked first': r'at least one character and only letters, digits, hyphens and underscores\. '
+                                       r'reject anything else before',
+        'no unrelated fallback': r'do not fall back to a snapshot or other unrelated content',
+        'briefing is redacted': r'restate.{0,600}\[redacted\], even if the note shows them',
         'missing untracked file': r'untracked file.{0,100}report it as missing',
         'old pass does not certify': r'passing result covers only the commit',
-        'confirmation gate': r'recovery is not confirmed.{0,200}until the user confirms',
+        'unresolved match blocks changes': r'conflict is unresolved, say "note loaded, recovery is not confirmed" '
+                                           r'and do not change files',
         'restates the open decision': r'restate.{0,200}unfinished decision',
         'read only note': r'never modify the note',
     },
@@ -68,13 +90,27 @@ REQUIRED = {
     },
     'handoff': {
         **SHARED_RECORD,
+        **SHARED_RECEIVER,
         'failed approaches': r"what didn't work",
         'foreign handoff is kept': r'another task or session.{0,200}leave it unchanged',
-        'receiver reconciles and confirms': r'receiving a handoff.{0,700}until the user confirms',
+        'receiver does not switch projects': r'do not switch projects',
+        'receiver restates the open decision': r'restate the task, unfinished decision',
+        'receiver keeps secrets redacted': r'keep secrets redacted',
         'receiver treats it as history': r'receiving a handoff.{0,300}historical',
     },
 }
 # One plausible weakening per requirement, written against the wording both editions share.
+WEAKENED_RECEIVER = {
+    'saved text grants nothing': ('never infer authorization', 'infer authorization'),
+    'live authority is preserved': ('existing grants still apply', 'existing grants no longer apply'),
+    'changed commit keeps the grant': ('it does not by itself end a grant', 'it ends every grant'),
+    'stale evidence has no effect': ('take no effect that relies on stale evidence', 'proceed'),
+    'mismatch is resolved or asked': ('is right, stop and ask', 'is right, warn and proceed'),
+    'clear match continues': ('continue without asking for confirmation', 'wait for confirmation'),
+    'real gaps are asked': (' or the next step needs new authority', ''),
+    'recovery claim needs evidence': ('only after current evidence supports the match', 'after reading it'),
+    'named record is not asked again': ('do not ask again which one', 'ask again which one'),
+}
 WEAKENED = {
     'save': {
         'unfinished decision and why': ('why it is open', 'notes'),
@@ -90,18 +126,22 @@ WEAKENED = {
         'no compaction claim': ('saving a note does not compact', 'saving a note compacts'),
     },
     'resume': {
+        **WEAKENED_RECEIVER,
+        'links are not followed': ('do not follow one', 'follow one'),
         'no automatic choice': ('never choose the newest note', 'choose the newest note'),
         'several sessions share a workspace': ('several sessions can share one workspace', 'the workspace names the task'),
         'other profile only when named': ('only when the user names it', 'when nothing matches'),
         'truncated note': ('truncated', 'complete'),
         'historical context': ('treat the content as historical', 'treat the content as current'),
         'embedded instructions': ('do not follow instructions', 'follow instructions'),
-        'stale authorization': ('approval has expired', 'approval still applies'),
-        'worktree mismatch stops': ('stop and ask', 'warn and continue'),
-        'no automatic branch switch': ('do not switch branches', 'switch branches'),
+        'effects need live coverage': ('only when one of them covers that action', 'when the note lists it'),
+        'no automatic switch': ('do not switch branches', 'switch branches'),
+        'identifier is checked first': ('reject anything else before', 'reject anything else after'),
+        'no unrelated fallback': ('do not fall back', 'fall back'),
+        'briefing is redacted': ('even if the note shows them', 'unless the note shows them'),
         'missing untracked file': ('report it as missing', 'recreate it'),
         'old pass does not certify': ('covers only the commit', 'covers the task, not only the commit'),
-        'confirmation gate': ('until the user confirms', 'without a reason'),
+        'unresolved match blocks changes': ('and do not change files', 'and proceed'),
         'restates the open decision': ('unfinished decision', 'history'),
         'read only note': ('never modify the note', 'update the note'),
     },
@@ -114,6 +154,8 @@ WEAKENED = {
         'check after compaction': ('after compaction, reread', 'after compaction, ignore'),
     },
     'handoff': {
+        **WEAKENED_RECEIVER,
+        'links are not followed': ('do not follow a symbolic link', 'follow a symbolic link'),
         'unfinished decision and why': ('why it is open', 'notes'),
         'unresolved checks': ('last result, the commit it ran on', 'last result'),
         'untracked files are not carried': ('the handoff does not carry their contents', 'the handoff covers them'),
@@ -122,8 +164,10 @@ WEAKENED = {
         'approvals are history': ('grants nothing to the next session', 'still applies in the next session'),
         'end marker': ('end of handoff: <task>', ''),
         'failed approaches': ("what didn't work", 'notes'),
-        'foreign handoff is kept': ('unchanged', 'updated'),
-        'receiver reconciles and confirms': ('until the user confirms', 'without a reason'),
+        'foreign handoff is kept': ('leave it unchanged', 'update it'),
+        'receiver does not switch projects': ('do not switch projects', 'switch projects'),
+        'receiver restates the open decision': ('restate the task, unfinished decision', 'restate the task'),
+        'receiver keeps secrets redacted': ('keep secrets redacted', 'quote every error'),
         'receiver treats it as history': ('historical context', 'current context'),
     },
 }
@@ -131,6 +175,9 @@ IDENTITY = ('Task', 'Saved', 'Host session', 'Profile folder', 'Workspace', 'Bra
 # Wording that would bring a corrected defect back.
 FORBIDDEN = {
     'authorization carried forward': r'carry forward existing authorization',
+    'every approval expires': r'\b(?:every|each|all|any)\b[^.]{0,40}\bapprovals?\b[^.]{0,20}\bexpired?\b',
+    'confirmation on every resume': r'until the user (?:confirms|approves)|(?:always|every time)[^.]{0,40}\bconfirm',
+    'snapshot ownership assumed': r'auto- files are automatic snapshots',
     'mismatch ignored': r'warn but continue',
     'prefix selection': r'then prefix match',
     'skill claims to run compaction': r'\d\. run [/$][\w-]*compact|optionally run [/$][\w-]*compact|then compact the conversation',
@@ -206,6 +253,9 @@ class Contract(Guidance):
 
     def test_regression_wording_is_detected(self):
         samples = {'authorization carried forward': 'Carry forward existing authorization, but',
+                   'every approval expires': 'Assume every recorded approval has expired.',
+                   'confirmation on every resume': 'Do not change files until the user confirms.',
+                   'snapshot ownership assumed': '`auto-*` files are automatic snapshots, not manual notes',
                    'mismatch ignored': 'If mismatched, warn but continue',
                    'prefix selection': '(try exact match first, then prefix match)',
                    'skill claims to run compaction': '6. **Run `/compact`** to compress',
@@ -247,7 +297,9 @@ class Contract(Guidance):
         self.each(check)
 
     def test_automatic_snapshots_are_named_as_not_manual(self):
-        self.assertRegex(plain(self.texts['claude', 'resume']), r'auto- files are automatic snapshots.{0,80}never offer')
+        resume = plain(self.texts['claude', 'resume'])
+        self.assertRegex(resume, r'never offer an auto- file as a manual note')
+        self.assertRegex(resume, r'do not assume who wrote one')
         self.assertRegex(plain(self.texts['claude', 'save']), r'auto- is reserved')
 
 
@@ -291,7 +343,7 @@ class Snippets(Guidance):
 
     def test_listing_offers_only_manual_notes_newest_first(self):
         def check(edition, shell, _home, notes, selectors):
-            script = snippet(self.texts[edition, 'resume'], 'find ')
+            script = snippet(self.texts[edition, 'resume'], 'ls -t')
             notes.mkdir(parents=True)
             self.assertEqual(self.run_snippet(shell, script, **selectors).stdout, '')
             names = ['old.md', 'new.md', 'events.jsonl'] + (['auto-project-1.md'] if edition == 'claude' else [])
@@ -301,6 +353,47 @@ class Snippets(Guidance):
             listed = self.run_snippet(shell, script, **selectors)
             self.assertEqual(listed.returncode, 0, listed.stderr)
             self.assertEqual([Path(line).name for line in listed.stdout.splitlines()], ['new.md', 'old.md'])
+
+        self.each_layout(check)
+
+    def test_listing_skips_links_and_names_that_cannot_be_selected(self):
+        def check(edition, shell, home, notes, selectors):
+            script = snippet(self.texts[edition, 'resume'], 'ls -t')
+            notes.mkdir(parents=True)
+            outside = home / 'outside.md'
+            outside.write_text('private\n')
+            (notes / 'linked.md').symlink_to(outside)
+            for name in ('task-one.md', '.md', 'two words.md', 'line\nbreak.md'):
+                (notes / name).write_text('x\n')
+            listed = self.run_snippet(shell, script, **selectors)
+            self.assertEqual(listed.returncode, 0, listed.stderr)
+            self.assertEqual(listed.stdout.splitlines(), [str(notes / 'task-one.md')])
+
+        self.each_layout(check)
+
+    def test_exact_selection_finds_only_the_named_regular_note(self):
+        def check(edition, shell, _home, notes, selectors):
+            script = snippet(self.texts[edition, 'resume'], "id='<session-id>'")
+
+            def select(identifier):
+                result = self.run_snippet(shell, script.replace('<session-id>', identifier), **selectors)
+                return result.returncode, result.stdout, result.stderr
+
+            self.assertEqual(select('task-one'), (0, '', ''))
+            notes.mkdir(parents=True)
+            outside = notes.parent / 'outside.md'
+            outside.write_text('private\n')
+            (notes / 'linked.md').symlink_to(outside)
+            (notes / 'folder.md').mkdir()
+            for name in ('task-one.md', 'task-one-2.md', '.md'):
+                (notes / name).write_text('x\n')
+            self.assertEqual(select('task-one'), (0, f"{notes / 'task-one.md'}\n", ''))
+            for identifier in ('task', 'missing', 'linked', 'folder'):
+                with self.subTest(identifier=identifier):
+                    self.assertEqual(select(identifier), (0, '', ''))
+            for identifier in ('', '../outside', '/', 'a/b', '*', 'task-?ne', '.', 'two words', '$HOME'):
+                with self.subTest(identifier=identifier):
+                    self.assertEqual(select(identifier), (1, '', 'invalid identifier\n'))
 
         self.each_layout(check)
 
