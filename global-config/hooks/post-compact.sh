@@ -1,6 +1,6 @@
 #!/bin/bash
 # Report whether the compaction summary returned the marker that pre-compact.sh issued
-# for the same session and directory.
+# for the same session, directory and repository. A rejected report uses up no record.
 # Hook event: PostCompact
 #
 # The shared code lives in pre-compact.sh next to this file. This entry point passes

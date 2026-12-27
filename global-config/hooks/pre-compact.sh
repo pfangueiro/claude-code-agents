@@ -3,12 +3,27 @@
 #
 # PreCompact saves a small private record of Git state before context compaction and
 # prints fixed summary guidance plus one opaque random marker. PostCompact reports
-# whether the summary returned that marker for the same session and directory.
+# whether the summary returned that marker for the same session, directory and repository.
 #
 # The record is limited private evidence. It is not a handoff, not an instruction and
-# not authority. Records live in <config>/compaction-snapshots/<directory key>/ where
+# not authority. Records live in <config>/compaction-snapshots/<scope key>/ where
 # <config> is an absolute CLAUDE_CONFIG_DIR or else $HOME/.claude. Nothing under
 # sessions/ is read, written or removed.
+#
+# Each scope is one session in one directory of one repository and worktree, and keeps
+# its newest 10 records. One session never removes the records of another, so the total
+# grows with the number of sessions. Nothing here removes the scopes of ended sessions.
+#
+# "verified" means a returned marker matched one unused record of this scope that is at
+# most 15 minutes old. It says nothing about the quality of the summary. A summary that
+# also carries a marker unknown to this scope, or one whose record was already removed
+# by the limit of 10, is reported as unverified.
+#
+# A replaced directory, repository or worktree is noticed through file identity (device,
+# inode and for small Git files the modification time), so a replacement that reuses all
+# of these is not noticed. A directory without a repository has only its own identity and
+# is recorded as directory-uncertain. Existing files are never replaced, but another
+# process of the same user can still interfere.
 #
 # Both hooks always exit 0 so they can never block compaction.
 #
@@ -35,6 +50,7 @@ report_failure() {
 }
 
 IFS= read -r -d '' SNAPSHOT_PY <<'PYTHON'
+import fcntl
 import hashlib
 import json
 import os
@@ -57,6 +73,7 @@ RUN_SECONDS = 4
 GIT_SECONDS = 2.5
 MAX_INPUT = 8 * 1024 * 1024
 MAX_SNAPSHOT = 256 * 1024
+MAX_POINTER = 8192
 MAX_GIT_OUTPUT = 1024 * 1024
 MAX_SCAN = 256
 MAX_NAMES = 20
@@ -106,8 +123,7 @@ def read_event(hook_name):
                  and os.path.isabs(cwd) and os.path.isdir(cwd))
         if not valid:
             raise Problem('invalid-event')
-        cwd = os.path.realpath(cwd)
-        return event, sha256(session), cwd, sha256(cwd)[:32]
+        return event, sha256(session), os.path.realpath(cwd)
     except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
         raise Problem('invalid-event') from None
 
@@ -127,6 +143,64 @@ def config_root():
     if not os.path.isabs(home):
         raise Problem('home-unavailable')
     return os.path.join(home, '.claude')
+
+
+def file_identity(path):
+    """Device and inode, plus the modification time of a regular file. None if unavailable."""
+    try:
+        info = os.stat(path)
+    except (OSError, ValueError):
+        return None
+    return [info.st_dev, info.st_ino, info.st_mtime_ns if stat.S_ISREG(info.st_mode) else None]
+
+
+def read_pointer(path, prefix=''):
+    """The path stored in a small Git pointer file, resolved from its directory, else None."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                return None
+            text = os.fsdecode(os.read(fd, MAX_POINTER)).rstrip('\r\n')
+        finally:
+            os.close(fd)
+    except (OSError, ValueError):
+        return None
+    if not text.startswith(prefix):
+        return None
+    return os.path.join(os.path.dirname(path), text[len(prefix):])
+
+
+def git_identity(cwd):
+    """Identities of the worktree and repository around `cwd`, or None without one.
+
+    This only reads file metadata and Git's own pointer files. It never starts Git. The
+    small files are written once when a repository or worktree is created, so their
+    times also tell apart a replacement that was given the same inode numbers.
+    """
+    top = cwd
+    while True:
+        entry = os.path.join(top, '.git')
+        git_dir = read_pointer(entry, 'gitdir: ')
+        if git_dir is None and os.path.lexists(os.path.join(entry, 'HEAD')):
+            git_dir = entry
+        if git_dir is not None:
+            break
+        parent = os.path.dirname(top)
+        if parent == top:
+            return None
+        top = parent
+    common_pointer = os.path.join(git_dir, 'commondir')
+    common = read_pointer(common_pointer) or git_dir
+    return [file_identity(path) for path in
+            (top, entry, git_dir, common_pointer, common, os.path.join(common, 'description'))]
+
+
+def scope_of(cwd, session):
+    """The storage key for this profile, session, directory and repository, and its kind."""
+    repository = git_identity(cwd)
+    parts = [file_identity(config_root()), session, cwd, file_identity(cwd), repository]
+    return sha256(json.dumps(parts))[:32], 'git-worktree' if repository else 'directory-uncertain'
 
 
 def open_private_dir(parent_fd, name, create):
@@ -170,6 +244,12 @@ def serialize(body):
     return (json.dumps(sealed, sort_keys=True, indent=1) + '\n').encode('ascii')
 
 
+def move_without_replacing(scope_fd, source, target):
+    """Rename within the scope. An existing target of any kind raises FileExistsError."""
+    os.link(source, target, src_dir_fd=scope_fd, dst_dir_fd=scope_fd, follow_symlinks=False)
+    os.unlink(source, dir_fd=scope_fd)
+
+
 def store(scope_fd, name, data):
     temporary = '.tmp-' + secrets.token_hex(8)
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
@@ -179,7 +259,7 @@ def store(scope_fd, name, data):
             with os.fdopen(fd, 'wb') as handle:
                 os.fchmod(fd, 0o600)
                 handle.write(data)
-            os.rename(temporary, name, src_dir_fd=scope_fd, dst_dir_fd=scope_fd)
+            move_without_replacing(scope_fd, temporary, name)
         except OSError:
             os.unlink(temporary, dir_fd=scope_fd)
             raise
@@ -227,10 +307,6 @@ def owned_snapshots(scope_fd, scope):
         body = load_owned(scope_fd, name, scope)
         if body is not None:
             yield name, body
-
-
-def awaiting(name, body, now):
-    return name.endswith(PENDING) and abs(now - body['created']) <= FRESH_SECONDS
 
 
 def prune(scope_fd, scope):
@@ -351,7 +427,8 @@ def git_evidence(cwd):
 
 
 def pre_compact():
-    event, session, cwd, scope = read_event('PreCompact')
+    event, session, cwd = read_event('PreCompact')
+    scope, scope_kind = scope_of(cwd, session)
     scope_fd = open_scope(scope, create=True)
     try:
         nonce = secrets.token_hex(16)
@@ -359,8 +436,8 @@ def pre_compact():
         created = now_ns // 10**9
         stamp = time.strftime('%Y%m%dT%H%M%S', time.gmtime(created)) + '%06dZ' % (now_ns // 1000 % 10**6)
         body = {'schema': SCHEMA, 'note': NOTE, 'created': created, 'stamp': stamp, 'scope': scope,
-                'session': session, 'event': event_id(nonce), 'trigger': trigger_of(event),
-                'cwd': cwd[:1024], 'git': git_evidence(cwd)}
+                'scope_kind': scope_kind, 'session': session, 'event': event_id(nonce),
+                'trigger': trigger_of(event), 'cwd': cwd[:1024], 'git': git_evidence(cwd)}
         store(scope_fd, '%s-%s%s' % (stamp, body['event'], PENDING), serialize(body))
         print(MARKER_LINE + nonce, flush=True)
         if prune(scope_fd, scope):
@@ -369,42 +446,63 @@ def pre_compact():
         os.close(scope_fd)
 
 
+def returned_snapshot(scope_fd, scope, returned):
+    """The one pending snapshot whose marker was returned. Reads only files named after one.
+
+    Markers of completed snapshots may remain in a later summary. Any other extra marker
+    makes the summary ambiguous.
+    """
+    matches = filter(None, map(NAME_RE.match, os.listdir(scope_fd)))
+    names = [match.group() for match in matches if match.group(2) in returned]
+    if not names:
+        raise Problem('marker-not-returned')
+    if len(names) > MAX_SCAN:
+        raise Problem('ambiguous-marker')
+    owned = [(name, body) for name in names
+             for body in [load_owned(scope_fd, name, scope)] if body is not None]
+    if not owned:
+        raise Problem('no-snapshot-for-session')
+    completed = {body['event'] for name, body in owned if name.endswith(DONE)}
+    pending = [item for item in owned if item[1]['event'] not in completed]
+    if not pending:
+        raise Problem('replayed-event')
+    if len(pending) > 1 or len(returned - completed) > 1:
+        raise Problem('ambiguous-marker')
+    return pending[0]
+
+
+def claim(scope_fd, name):
+    """Mark a snapshot as used. It fails when the completion name exists in any form."""
+    try:
+        move_without_replacing(scope_fd, name, name[:-len(PENDING)] + DONE)
+    except FileExistsError:
+        raise Problem('completion-name-taken') from None
+    except FileNotFoundError:
+        raise Problem('replayed-event') from None
+    except OSError:
+        raise Problem('storage-write-failed') from None
+
+
 def post_compact():
     """Print the verdict. The marker proves the pairing only, not any later use."""
-    event, session, _, scope = read_event('PostCompact')
-    now = int(time.time())
-    scope_fd = open_scope(scope, create=False)
-    try:
-        owned = list(owned_snapshots(scope_fd, scope))
-        mine = [item for item in owned if item[1]['session'] == session]
-        if not mine:
-            raise Problem('no-snapshot-for-session')
-        name, body = mine[0]
-        if len(mine) > 1 and mine[1][1]['stamp'] == body['stamp']:
-            raise Problem('ambiguous-snapshot')
-        if not name.endswith(PENDING):
-            raise Problem('replayed-event')
-        # The rename is the claim. Only one process can win it, so an event is judged once.
-        try:
-            os.rename(name, name[:-len(PENDING)] + DONE, src_dir_fd=scope_fd, dst_dir_fd=scope_fd)
-        except FileNotFoundError:
-            raise Problem('replayed-event') from None
-        except OSError:
-            raise Problem('storage-write-failed') from None
-    finally:
-        os.close(scope_fd)
-    if abs(now - body['created']) > FRESH_SECONDS:
-        raise Problem('stale-snapshot')
-    if 'unknown' not in (body.get('trigger'), trigger_of(event)) and body.get('trigger') != trigger_of(event):
-        raise Problem('trigger-mismatch')
+    event, session, cwd = read_event('PostCompact')
+    scope, _ = scope_of(cwd, session)
     summary = event.get('compact_summary')
     returned = {event_id(nonce) for nonce in MARKER_RE.findall(summary)} if isinstance(summary, str) else set()
-    if body['event'] not in returned:
-        raise Problem('marker-not-returned')
-    others = {other['event'] for other_name, other in owned
-              if other['event'] != body['event'] and awaiting(other_name, other, now)}
-    if returned & others:
-        raise Problem('ambiguous-marker')
+    scope_fd = open_scope(scope, create=False)
+    try:
+        # Reports for one scope take turns. Every check comes before the claim, so a
+        # rejected report leaves the snapshot for the report it belongs to.
+        fcntl.flock(scope_fd, fcntl.LOCK_EX)
+        name, body = returned_snapshot(scope_fd, scope, returned)
+        if abs(time.time() - body['created']) > FRESH_SECONDS:
+            raise Problem('stale-snapshot')
+        triggers = {body.get('trigger'), trigger_of(event)}
+        if 'unknown' not in triggers and len(triggers) > 1:
+            raise Problem('trigger-mismatch')
+        claim(scope_fd, name)
+    finally:
+        os.close(scope_fd)
     print('Compaction snapshot verified (event pairing only)')
 
 

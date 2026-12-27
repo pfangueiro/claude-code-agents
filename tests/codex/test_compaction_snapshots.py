@@ -7,12 +7,12 @@ and fed the hook JSON on stdin. No real HOME, personal configuration, network or
 model is used.
 
 The cases pin that handwritten notes under `sessions/` are never cleaned up, that
-snapshots live in private per-directory storage with bounded retention of positively
-authenticated files only, that Git inspection cannot run repository-configured
+snapshots live in private storage per session and worktree with bounded retention of
+positively authenticated files only, that no existing file is ever replaced, that Git inspection cannot run repository-configured
 programs or leak commit subjects and file contents, that PreCompact prints fixed
 guidance plus one opaque marker, that PostCompact reports "verified" only for a
-fresh, unreplayed pairing of the same session, and that neither hook can block
-compaction.
+fresh, unreplayed pairing of the same session in the same repository and worktree, that
+a rejected report uses up no record, and that neither hook can block compaction.
 """
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
@@ -75,6 +75,18 @@ def reseal(path, **changes):
     target.write_text(json.dumps(body, sort_keys=True, indent=1) + '\n')
     target.chmod(0o600)
     return target
+
+
+def load_helper():
+    """The functions of the Python program embedded in pre-compact.sh, without running it."""
+    source = (HOOK_SOURCE / 'pre-compact.sh').read_text()
+    program = source.split("<<'PYTHON'\n", 1)[1].split('\nPYTHON\n', 1)[0]
+    body, entry_point, rest = program.rpartition('\nsys.exit(main())')
+    if not entry_point or rest.strip():
+        raise AssertionError('the embedded program no longer ends with its entry point')
+    namespace = {'__name__': 'compaction_helper'}
+    exec(compile(body, 'pre-compact.sh', 'exec'), namespace)
+    return namespace
 
 
 class CompactionHookCase(unittest.TestCase):
@@ -355,15 +367,27 @@ class ScopesAndRetention(CompactionHookCase):
         counts = {name: len(list(scope.iterdir())) for name, scope in scopes.items()}
         self.assertEqual(counts, {'api': 10, 'client': 1, 'twin': 1})
 
-    def test_retention_keeps_latest_ten(self):
+    def test_retention_keeps_latest_ten_of_one_session(self):
         api = self.project('work/api')
-        markers = [self.marker(self.pre(api, session=f's{index}')) for index in range(13)]
-        self.assertEqual(len(set(markers)), 13)
-        kept = self.snapshots()
-        self.assertEqual(len(kept), 10)
-        sessions = {json.loads(path.read_text())['session'] for path in kept}
-        expected = {hashlib.sha256(f's{index}'.encode()).hexdigest() for index in range(3, 13)}
-        self.assertEqual(sessions, expected)
+        created = []
+        for _ in range(13):
+            before = set(self.snapshots())
+            self.marker(self.pre(api))
+            created.extend(set(self.snapshots()) - before)
+        self.assertEqual(len(set(created)), 13)
+        self.assertEqual(self.snapshots(), sorted(created[3:]))
+
+    def test_busy_session_never_removes_evidence_of_another(self):
+        api = self.project('work/api')
+        quiet = self.marker(self.pre(api, session='quiet'))
+        evidence = self.only_snapshot()
+        content = evidence.read_bytes()
+        for _ in range(12):
+            self.marker(self.pre(api, session='busy'))
+        self.assertTrue(evidence.exists())
+        self.assertEqual(evidence.read_bytes(), content)
+        self.assertEqual(len(self.snapshots()), 11)
+        self.assert_verified(self.post(api, session='quiet', summary=quiet))
 
     def test_retention_skips_everything_it_cannot_authenticate(self):
         api = self.project('work/api')
@@ -432,6 +456,136 @@ class ScopesAndRetention(CompactionHookCase):
         self.assertFalse((self.base / 'relative').exists())
 
 
+class ExistingFilesAreNeverReplaced(CompactionHookCase):
+    def test_completion_name_in_use_is_preserved_and_unverified(self):
+        outside = self.base / 'outside.txt'
+        outside.write_text('mine\n')
+        obstacles = {
+            'file': lambda path: path.write_text('handwritten\n'),
+            'link': lambda path: path.symlink_to(outside),
+            'dangling-link': lambda path: path.symlink_to(self.base / 'missing'),
+            'directory': lambda path: path.mkdir(),
+        }
+        for kind, create in obstacles.items():
+            with self.subTest(kind=kind):
+                api = self.project(f'work/{kind}')
+                marker = self.marker(self.pre(api))
+                pending = next(path for path in self.snapshots() if path.name.endswith('.pending.json'))
+                done = pending.with_name(pending.name.replace('.pending.', '.done.'))
+                create(done)
+                before = tree_state(pending.parent)
+                self.assert_unverified(self.post(api, summary=marker), 'completion-name-taken')
+                self.assertEqual(tree_state(pending.parent), before)
+                if kind == 'directory':
+                    done.rmdir()
+                else:
+                    done.unlink()
+                self.assert_verified(self.post(api, summary=marker))
+        self.assertEqual(outside.read_text(), 'mine\n')
+        self.assertFalse((self.base / 'missing').exists())
+
+    def test_first_save_does_not_replace_an_existing_name(self):
+        helper = load_helper()
+        scope = self.base / 'scope'
+        scope.mkdir()
+        (scope / 'taken').write_text('mine\n')
+        scope_fd = os.open(scope, os.O_RDONLY)
+        self.addCleanup(os.close, scope_fd)
+        with self.assertRaises(helper['Problem']):
+            helper['store'](scope_fd, 'taken', b'new\n')
+        helper['store'](scope_fd, 'free', b'new\n')
+        self.assertEqual(tree_state(scope), {'taken': ('file', b'mine\n'), 'free': ('file', b'new\n')})
+
+
+class WorktreeIdentity(CompactionHookCase):
+    def kind(self):
+        return json.loads(self.only_snapshot().read_text())['scope_kind']
+
+    @unittest.skipUnless(GIT, 'git required')
+    def test_repository_replaced_at_the_same_path_is_unverified(self):
+        def move_aside(repo):
+            (repo / '.git').rename(repo.with_name(repo.name + '-old-repository'))
+
+        for how, displace in (('moved', move_aside), ('removed', lambda repo: shutil.rmtree(repo / '.git'))):
+            for where in ('.', 'nested/deep'):
+                with self.subTest(how=how, where=where):
+                    repo = self.project(f'work/{how}-{len(where)}', git=True)
+                    cwd = repo / where
+                    cwd.mkdir(parents=True, exist_ok=True)
+                    marker = self.marker(self.pre(cwd))
+                    displace(repo)
+                    self.git(repo, 'init', '-q')
+                    self.assert_unverified(self.post(cwd, summary=marker), 'no-snapshot')
+
+    @unittest.skipUnless(GIT, 'git required')
+    def test_ordinary_repository_work_keeps_the_identity(self):
+        repo = self.project('work/api', git=True)
+        marker = self.marker(self.pre(repo))
+        self.assertEqual(self.kind(), 'git-worktree')
+        (repo / 'tracked.txt').write_text('second\n')
+        self.git(repo, 'commit', '-qam', 'later')
+        self.git(repo, 'checkout', '-q', '-b', 'topic')
+        self.git(repo, 'config', 'user.name', 'changed')
+        self.git(repo, 'gc', '-q')
+        self.assert_verified(self.post(repo, summary=marker))
+
+    @unittest.skipUnless(GIT, 'git required')
+    def test_linked_worktree_pairs_until_it_is_replaced(self):
+        repo = self.project('work/api', git=True)
+        linked, sibling = self.base / 'work/linked', self.base / 'work/sibling'
+        self.git(repo, 'worktree', 'add', '-q', '--detach', str(linked))
+        self.git(repo, 'worktree', 'add', '-q', '--detach', str(sibling))
+        marker = self.marker(self.pre(linked))
+        self.assertEqual(self.kind(), 'git-worktree')
+        self.assert_unverified(self.post(sibling, summary=marker), 'no-snapshot')
+        self.assert_unverified(self.post(repo, summary=marker), 'no-snapshot')
+        self.assert_verified(self.post(linked, summary=marker))
+
+        marker = self.marker(self.pre(linked))
+        self.git(repo, 'worktree', 'remove', str(linked))
+        self.git(repo, 'worktree', 'add', '-q', '--detach', str(linked))
+        self.assert_unverified(self.post(linked, summary=marker), 'no-snapshot')
+
+    @unittest.skipUnless(GIT, 'git required')
+    def test_linked_worktree_is_bound_to_its_common_repository(self):
+        repo = self.project('work/api', git=True)
+        linked = self.base / 'work/linked'
+        self.git(repo, 'worktree', 'add', '-q', '--detach', str(linked))
+        marker = self.marker(self.pre(linked))
+        common, old = repo / '.git', self.base / 'old-repository'
+        common.rename(old)
+        common.mkdir()
+        for entry in old.iterdir():
+            entry.rename(common / entry.name)
+        self.git(linked, 'status')  # still a working repository with the same worktree record
+        self.assert_unverified(self.post(linked, summary=marker), 'no-snapshot')
+
+    def test_directory_without_repository_is_uncertain_and_still_pairs(self):
+        plain = self.project('plain')
+        marker = self.marker(self.pre(plain))
+        self.assertEqual(self.kind(), 'directory-uncertain')
+        self.assert_verified(self.post(plain, summary=marker))
+        marker = self.marker(self.pre(plain))
+        plain.rename(self.base / 'old-plain')
+        plain.mkdir()
+        self.assert_unverified(self.post(plain, summary=marker), 'no-snapshot')
+
+    def test_unusual_git_entries_do_not_break_the_hooks(self):
+        entries = {
+            'pipe': os.mkfifo,
+            'nul-target': lambda path: path.write_bytes(b'gitdir: a\0b\n'),
+            'missing-target': lambda path: path.write_text('gitdir: ../missing\n'),
+            'loop': lambda path: path.symlink_to(path),
+            'empty': lambda path: path.mkdir(),
+        }
+        for kind, create in entries.items():
+            with self.subTest(kind=kind):
+                project = self.project(f'work/{kind}')
+                create(project / '.git')
+                marker = self.marker(self.pre(project))
+                self.assert_verified(self.post(project, summary=marker))
+
+
 class EventPairing(CompactionHookCase):
     def setUp(self):
         super().setUp()
@@ -462,7 +616,28 @@ class EventPairing(CompactionHookCase):
             with self.subTest(summary=summary):
                 marker = self.marker(self.pre(self.api))
                 self.assert_unverified(self.post(self.api, summary=summary), reason)
-                self.assert_unverified(self.post(self.api, summary=marker), 'replayed-event')
+                self.assert_verified(self.post(self.api, summary=marker))
+
+    def test_late_reports_use_only_their_own_record(self):
+        for order in ((0, 1), (1, 0)):
+            with self.subTest(order=order):
+                markers = [self.marker(self.pre(self.api)) for _ in range(2)]
+                for index in order:
+                    self.assert_verified(self.post(self.api, summary=markers[index]))
+                for marker in markers:
+                    self.assert_unverified(self.post(self.api, summary=marker), 'replayed-event')
+
+    def test_ambiguous_summary_uses_up_no_record(self):
+        first, second = (self.marker(self.pre(self.api)) for _ in range(2))
+        foreign = self.marker(self.pre(self.api, session='other'))
+        unknown = 'compaction-event-' + '0' * 32
+        before = tree_state(self.config / STORE)
+        for summary in (f'{first} {second}', f'{first} {foreign}', f'{unknown} {first}'):
+            with self.subTest(summary=summary):
+                self.assert_unverified(self.post(self.api, summary=summary), 'ambiguous-marker')
+        self.assertEqual(tree_state(self.config / STORE), before)
+        self.assert_verified(self.post(self.api, summary=first))
+        self.assert_verified(self.post(self.api, summary=second))
 
     def test_altered_marker_is_unverified(self):
         marker = self.marker(self.pre(self.api))
@@ -471,14 +646,14 @@ class EventPairing(CompactionHookCase):
     def test_trigger_mismatch_is_unverified(self):
         marker = self.marker(self.pre(self.api, trigger='auto'))
         self.assert_unverified(self.post(self.api, summary=marker, trigger='manual'), 'trigger-mismatch')
+        self.assert_verified(self.post(self.api, summary=marker, trigger='auto'))
 
     def test_without_pre_compact_is_unverified(self):
         self.assert_unverified(self.post(self.api, summary='compaction-event-' + 'a' * 32), 'no-snapshot')
 
     def test_other_session_snapshot_is_never_used(self):
         marker = self.marker(self.pre(self.api, session='other'))
-        self.assert_unverified(self.post(self.api, session='mine', summary=marker),
-                               'no-snapshot-for-session')
+        self.assert_unverified(self.post(self.api, session='mine', summary=marker), 'no-snapshot')
         self.assertTrue(self.only_snapshot().name.endswith('.pending.json'))
 
     def test_other_directory_snapshot_is_never_used(self):
@@ -510,10 +685,10 @@ class EventPairing(CompactionHookCase):
         first, second = sessions[0], sessions[1]
         self.assert_unverified(self.post(self.api, session=first, summary=markers[second]),
                                'marker-not-returned')
-        self.assert_unverified(self.post(self.api, session=first, summary=markers[first]),
-                               'replayed-event')
+        self.assert_verified(self.post(self.api, session=first, summary=markers[first]))
         both = f'{markers[second]} {markers[sessions[2]]}'
         self.assert_unverified(self.post(self.api, session=second, summary=both), 'ambiguous-marker')
+        self.assert_verified(self.post(self.api, session=second, summary=markers[second]))
 
         with ThreadPoolExecutor(4) as pool:
             racing = list(pool.map(
@@ -539,6 +714,7 @@ class EventPairing(CompactionHookCase):
         created = json.loads(snapshot.read_text())['created']
         reseal(snapshot, created=created - 3600)
         self.assert_unverified(self.post(self.api, summary=marker), 'stale-snapshot')
+        self.assertTrue(self.only_snapshot().name.endswith('.pending.json'))
 
     def test_modified_snapshot_is_unverified_and_left_alone(self):
         marker = self.marker(self.pre(self.api))
