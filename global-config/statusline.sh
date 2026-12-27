@@ -64,6 +64,17 @@ else
     duration_display="$((duration_s / 3600))h$((duration_s % 3600 / 60))m"
 fi
 
+# Print the modification time of a file as epoch seconds, or fail and print nothing.
+# BSD stat takes `-f %m` and GNU stat takes `-c %Y`. GNU reads `-f` as "file system status" and
+# can print a whole block before it fails, so each answer is checked by itself. Only a plain
+# decimal without a leading zero (octal in arithmetic) and within 64 bits is accepted.
+file_mtime() {
+    local value
+    value=$(stat -f %m "$1" 2>/dev/null) && [[ "$value" =~ ^(0|[1-9][0-9]{0,17})$ ]] && { echo "$value"; return 0; }
+    value=$(stat -c %Y "$1" 2>/dev/null) && [[ "$value" =~ ^(0|[1-9][0-9]{0,17})$ ]] && { echo "$value"; return 0; }
+    return 1
+}
+
 # [FIX 2] Cache git operations (5-second TTL) to avoid running git on every update.
 # Scope the cache to session_id so concurrent sessions in different repos don't
 # read each other's cached git state (stable within a session, unique across).
@@ -74,7 +85,7 @@ GIT_CACHE_TTL=5
 git_cache_is_stale() {
     [[ ! -f "$GIT_CACHE" ]] && return 0
     local mtime
-    mtime=$(stat -f %m "$GIT_CACHE" 2>/dev/null || stat -c %Y "$GIT_CACHE" 2>/dev/null || echo 0)
+    mtime=$(file_mtime "$GIT_CACHE") || return 0
     (( $(date +%s) - mtime > GIT_CACHE_TTL ))
 }
 
@@ -94,7 +105,7 @@ if [[ -n "$cwd" && -d "$cwd" ]]; then
                 fetch_head="$cwd/.git/FETCH_HEAD"
                 fetch_ago=""
                 if [[ -f "$fetch_head" ]]; then
-                    fetch_time=$(stat -f %m "$fetch_head" 2>/dev/null || stat -c %Y "$fetch_head" 2>/dev/null)
+                    fetch_time=$(file_mtime "$fetch_head")
                     if [[ -n "$fetch_time" ]]; then
                         now=$(date +%s)
                         diff=$((now - fetch_time))
@@ -229,7 +240,7 @@ _fw_cache_stale() {
     [[ -f "$FW_CACHE" ]] || return 0
     # An install or update rewrites the marker; a cache older than it shows the previous build.
     [[ "$HOME/.claude/.framework-version" -nt "$FW_CACHE" ]] && return 0
-    local m; m=$(stat -f %m "$FW_CACHE" 2>/dev/null || stat -c %Y "$FW_CACHE" 2>/dev/null || echo 0)
+    local m; m=$(file_mtime "$FW_CACHE") || return 0
     (( $(date +%s) - m > 60 ))
 }
 # Parse an ISO-8601 Z (UTC) timestamp → epoch. macOS `date -j -f` IGNORES the trailing Z and

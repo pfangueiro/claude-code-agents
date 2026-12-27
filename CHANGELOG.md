@@ -732,6 +732,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- File ages in the Claude status bar on Linux (input `e9124f6`). GNU `stat` printed file system
+  details that the renderer took for a time, which caused shell syntax errors and wrong cache
+  ages. The framework cache, the Git cache and the last fetch now share one reader for macOS and
+  Linux that accepts only a plain number. When the age cannot be read, a cache is rebuilt and the
+  fetch age is left out. Cache files keep their format. Tests are in
+  `tests/codex/test_claude_meter.py`.
+
 - Automatic compaction snapshots in the Claude edition (`0215ffe`, `8371501`). They are now private
   files in `compaction-snapshots/` under an absolute `CLAUDE_CONFIG_DIR`, or under `~/.claude`
   when it is not set. They hold bounded Git metadata only. Each session keeps its newest 10 for
