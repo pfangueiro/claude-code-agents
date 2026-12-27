@@ -1,30 +1,22 @@
 #!/bin/bash
-# Verify session snapshot was saved after context compaction
-# Pairs with pre-compact.sh which saves the snapshot before compaction
+# Report whether the compaction summary returned the marker that pre-compact.sh issued
+# for the same session and directory.
 # Hook event: PostCompact
+#
+# The shared code lives in pre-compact.sh next to this file. This entry point passes
+# the hook JSON on stdin through to it with a fixed mode. "verified" confirms the
+# event pairing only. Every other outcome is "unverified", never a failure, and this
+# hook always exits 0.
 
-SESSIONS_DIR="$HOME/.claude/sessions"
-PROJECT_NAME=$(basename "$(pwd)" | tr ' ' '-' | tr '[:upper:]' '[:lower:]')
+case "${BASH_SOURCE[0]}" in
+    */*) SHARED_HOOK="${BASH_SOURCE[0]%/*}/pre-compact.sh" ;;
+    *) SHARED_HOOK="./pre-compact.sh" ;;
+esac
 
-# Check that a recent auto-snapshot exists (created by pre-compact.sh within last 60 seconds)
-LATEST=$(ls -t "${SESSIONS_DIR}/auto-${PROJECT_NAME}-"*.md 2>/dev/null | head -1)
-
-if [ -z "$LATEST" ]; then
-    echo "Warning: No pre-compact snapshot found for ${PROJECT_NAME}"
-    exit 0
-fi
-
-# Check the snapshot is recent (within last 60 seconds)
-if [ "$(uname)" = "Darwin" ]; then
-    FILE_AGE=$(( $(date +%s) - $(stat -f %m "$LATEST") ))
+if [ -f "$SHARED_HOOK" ]; then
+    /bin/bash "$SHARED_HOOK" post-compact
 else
-    FILE_AGE=$(( $(date +%s) - $(stat -c %Y "$LATEST") ))
-fi
-
-if [ "$FILE_AGE" -lt 60 ]; then
-    echo "Session snapshot verified: $(basename "$LATEST")"
-else
-    echo "Warning: Latest snapshot is ${FILE_AGE}s old — pre-compact hook may not have fired"
+    printf 'Compaction snapshot unverified (shared-hook-missing)\n'
 fi
 
 exit 0
