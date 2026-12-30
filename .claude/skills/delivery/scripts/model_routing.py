@@ -77,7 +77,9 @@ API
     "enforce" adds the binding a launch path must apply. verify reports requested,
     client_adjusted and observed separately. proof "served" passes only with an observed
     served model and any chosen effort. proof "request" passes without contradictions and
-    claims "requested" only.
+    claims "requested" only. On a native stream a reroute event or a configured model other
+    than the selected one is a contradiction. Usage metadata that no authored model explains
+    is a gap, because usage is not an observed identity.
     controller_plan refuses proof "served" for Codex and for any explicit effort before
     launch, because a native stream proves neither, and then tries the next owner-ordered
     candidate. A fixed model and effort for those cases is the explicit proof "request".
@@ -177,7 +179,9 @@ BINDING_KEYS = ('model', 'effort', 'proof', 'policy_sha256', 'request_sha256',
 STABLE_BINDING = BINDING_KEYS[:-1]
 # What an evaluation artifact may state about itself, and the declaration each must equal.
 ARTIFACT_CLAIMS = {'model': 'model', 'requested_model': 'model', 'suite': 'suite',
-                   'role': 'role', 'effort': 'effort'}
+                   'role': 'role', 'risk': 'risk', 'effort': 'effort'}
+# Top-level artifact dates that must be the declared evaluated_at instant. Trials have their own.
+ARTIFACT_DATES = ('ended_at', 'evaluated_at')
 # Environment variables that can change the effective model or effort. Only one digest over
 # their names and values is kept. No Codex variable is confirmed, so none is listed.
 MODEL_ENV = {'claude': ('ANTHROPIC_MODEL', 'ANTHROPIC_DEFAULT_FABLE_MODEL',
@@ -219,6 +223,9 @@ LIMITATIONS = (
     'launch; proof "request" for them is a request-only mode that claims no served identity',
     'proof "request" shows the selected request was planned and nothing observed '
     'contradicted it; it never shows the served model or an unobserved effort',
+    'native reroute events are matched by name and their shapes are not verified against a '
+    'client, so a stream without one leaves rerouted unknown; a configured model and usage '
+    'metadata can contradict a plan but never show which model served it',
     'a native stream carries no requested flags and no effort; the caller links the actual '
     'argv and raw log to the execution receipt',
     'a verify result is evidence about one run, not acceptance of the work',
@@ -661,10 +668,21 @@ def preferences(*, home=None) -> dict:
 
 # ---- decision -----------------------------------------------------------------------
 
+def _is_same_instant(stated, declared: str) -> bool:
+    """Whether an artifact date is the declared UTC instant in any ISO 8601 spelling. A value
+    that is malformed or has no UTC offset names no instant and never matches."""
+    try:
+        moment = _dt.datetime.fromisoformat(stated)
+    except (TypeError, ValueError):
+        return False
+    return moment.tzinfo is not None and moment == legacy._moment(declared, 'evaluated_at')
+
+
 def _artifact_reason(candidate: dict) -> str | None:
     """Why the pinned artifact does not support this candidate. Beside the legacy checks
     (digest, PASS, every trial on the bound model) an explicit statement of another model,
-    suite, role or effort anywhere in the artifact is a contradiction. Silence is not."""
+    suite, role, risk class or effort anywhere in the artifact, or of another overall date,
+    is a contradiction. Silence is not."""
     evaluation = candidate['evaluation']
     try:
         raw = legacy._read_artifact(evaluation['path'], 'evaluation artifact',
@@ -685,6 +703,10 @@ def _artifact_reason(candidate: dict) -> str | None:
         for key, field in ARTIFACT_CLAIMS.items():
             if item.get(key) is not None and item[key] != declared[field]:
                 return f'evaluation-{field}-contradicted'
+    if any(data.get(key) is not None
+           and not _is_same_instant(data[key], evaluation['evaluated_at'])
+           for key in ARTIFACT_DATES):
+        return 'evaluation-date-contradicted'
     return None
 
 
@@ -958,24 +980,40 @@ def _evaluation_view(considered):
     return view
 
 
+def _observe_stream(provider: str, stream_path) -> tuple[dict, list[str]]:
+    """(fields one native stream shows, reasons they are incomplete), or no fields when it is
+    unreadable. The configured model and usage metadata stay apart from the authored model.
+    rerouted is true or unknown, because a stream never states that no reroute happened."""
+    try:
+        raw = legacy._read_artifact(stream_path, 'provider stream', legacy.MAX_STREAM_BYTES)
+    except InputError:
+        return {}, ['stream-unreadable']
+    providers = legacy._load_sibling('sdlc_model_policy_providers', 'controller_providers.py')
+    parsed = providers.parse_stream(provider, raw)
+    identity, problems = legacy._stream_identity(provider, raw, parsed)
+    if parsed.observed_model is not None and not legacy._usable(parsed.observed_model):
+        problems.append('configured-model-unrecognized')
+    if identity['usage_models'] and not identity['executed_models']:
+        problems.append('usage-without-executed-model')
+    is_rerouted = any(providers._is_reroute_event(event)
+                      for event in providers._decode_events(raw)[0])
+    return dict(identity, source='native-stream', rerouted=is_rerouted or None,
+                terminal=legacy.STREAM_TERMINALS.get(parsed.category, 'failed')), problems
+
+
 def _observe(selected: dict, surface: str, selection_sha, stream_path,
              observation_path) -> tuple:
     """(observed fields, reasons they are incomplete). Unknown stays null, and source stays
     null when nothing usable was supplied."""
     observed = {'source': None, 'requested_model': None, 'requested_effort': None,
-                'adjusted_effort': None, 'model': None, 'executed_models': [],
-                'effort': None, 'rerouted': None, 'terminal': 'unknown'}
+                'adjusted_effort': None, 'model': None, 'configured_model': None,
+                'executed_models': [], 'usage_models': None, 'effort': None,
+                'rerouted': None, 'terminal': 'unknown'}
     if (stream_path is None) == (observation_path is None):
         return observed, ['observation-missing']
     if stream_path is not None:
-        native, problems = legacy._observe(selected['provider'], '', selection_sha,
-                                           stream_path, None)
-        if native['source'] is None:
-            return observed, problems
-        observed.update(source='native-stream', model=native['model'],
-                        executed_models=native['executed_models'],
-                        terminal=native['terminal'])
-        return observed, problems
+        native, problems = _observe_stream(selected['provider'], stream_path)
+        return dict(observed, **native), problems
     try:
         raw = legacy._read_artifact(observation_path, 'observation', legacy.MAX_INPUT_BYTES)
         data = validate_observation(inputs._parse_json(raw, 'observation'))
@@ -1013,6 +1051,8 @@ def _compare(selected: dict, observed: dict) -> tuple[list[str], list[str]]:
         failures.append('effort-client-adjusted')
     if observed['rerouted']:
         failures.append('reroute-reported')
+    if observed['configured_model'] not in (None, model):
+        failures.append('configured-model-mismatch')
     executed = observed['executed_models']
     if any(name != model for name in executed):
         failures.append('observed-model-mixed' if model in executed

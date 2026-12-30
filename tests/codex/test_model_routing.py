@@ -738,7 +738,8 @@ class ControllerPlanning(RoutingFixture):
                                ({'role': 'review'}, 'evaluation-role-contradicted'),
                                ({'suite': 'other-suite'}, 'evaluation-suite-contradicted'),
                                ({'model': MODEL_B}, 'evaluation-model-contradicted'),
-                               ({'requested_model': MODEL_B}, 'evaluation-model-contradicted')):
+                               ({'requested_model': MODEL_B}, 'evaluation-model-contradicted'),
+                               ({'risk': 'routine'}, 'evaluation-risk-contradicted')):
             policy = self.policy()
             policy['candidates']['first'] = self.candidate('first', MODEL_A, claims=claims)
             self.write_policy(policy)
@@ -747,10 +748,46 @@ class ControllerPlanning(RoutingFixture):
             self.assertEqual(plan['selected']['candidate'], 'second')
         policy = self.policy()
         policy['candidates']['first'] = self.candidate(
-            'first', MODEL_A, claims={'effort': 'high', 'role': 'implement',
+            'first', MODEL_A, claims={'effort': 'high', 'role': 'implement', 'risk': 'critical',
                                       'suite': 'delivery-core', 'model': MODEL_A})
         self.write_policy(policy)
         self.assertEqual(self.plan()['selected']['candidate'], 'first')
+
+    def plan_with_dates(self, evaluated_at, claims) -> dict:
+        policy = self.policy()
+        policy['candidates']['first'] = self.candidate('first', MODEL_A, claims=claims)
+        policy['candidates']['first']['evaluation']['evaluated_at'] = evaluated_at
+        self.write_policy(policy)
+        return self.plan()
+
+    def test_artifact_date_that_differs_from_the_declaration_is_refused(self):
+        self.write_evidence()
+        declared = stamp(-86400)
+        for claims in ({'ended_at': stamp(-730 * 86400)}, {'ended_at': stamp(-86399)},
+                       {'evaluated_at': stamp(-730 * 86400)}, {'ended_at': 'yesterday'},
+                       {'ended_at': declared[:-1]}, {'ended_at': 7},
+                       {'ended_at': '0001-01-01T00:00:00+14:00'}):
+            with self.subTest(claims=claims):
+                plan = self.plan_with_dates(declared, claims)
+                self.assertEqual(plan['considered'][0]['reasons'],
+                                 ['evaluation-date-contradicted'])
+                self.assertEqual(plan['selected']['candidate'], 'second')
+
+    def test_artifact_date_is_compared_as_one_utc_instant(self):
+        self.write_evidence()
+        moment = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=1)).replace(microsecond=0)
+        declared = moment.strftime('%Y-%m-%dT%H:%M:%SZ')
+        shifted = moment.astimezone(dt.timezone(dt.timedelta(hours=2)))
+        trials = [{'arm': arm, 'outcome': 'PASS', 'observed_model': MODEL_A,
+                   'ended_at': stamp(-86400 - 600)} for arm in ('baseline', 'candidate')]
+        for claims in ({'ended_at': declared}, {'ended_at': declared[:-1] + '.000Z'},
+                       {'ended_at': moment.isoformat()}, {'ended_at': shifted.isoformat()},
+                       {'evaluated_at': declared}, {'ended_at': None}, {},
+                       {'ended_at': declared, 'started_at': stamp(-86400 - 900),
+                        'results': trials}):
+            with self.subTest(claims=claims):
+                plan = self.plan_with_dates(declared, claims)
+                self.assertEqual(plan['selected']['candidate'], 'first', plan['considered'])
 
     def test_evaluation_digest_change_is_denied(self):
         self.ready()
@@ -1056,6 +1093,107 @@ class PreviewSelectAndVerify(RoutingFixture):
         self.assertEqual(result['outcome'], 'INCOMPLETE', result)
         self.assertEqual(result['observed']['model'], MODEL_A)
         self.assertIn('observed-effort-unknown', result['reasons'])
+
+
+class NativeStreamContradictions(RoutingFixture):
+    """Both verification entry points judge the same native streams alike."""
+
+    def runs(self, provider='claude', proof='request'):
+        """(entry point, verify callable) for one plan of the attended and controller path."""
+        fixture = controller_fixture(self.routing, self.private_dir(self.root / 'native'),
+                                     provider=provider, proof=proof)
+        home, dispatch = fixture['home'], fixture['dispatch']
+        if (provider, proof) != ('codex', 'served'):  # the controller refuses that plan
+            plan = self.routing.controller_plan(home=home, **dispatch)
+            self.assertEqual(plan['decision'], 'PLAN_READY', plan)
+            yield 'controller', lambda stream: self.routing.controller_verify(
+                plan, stream_path=stream, home=home, **dispatch)
+        surface = f'{provider}-cli'
+        scope = {key: dispatch[key] for key in ('config_dir', 'executable', 'cwd')}
+        request = self.write_request(self.request(provider=provider, surface=surface,
+                                                  scope=scope))
+        evidence = self.write_private(self.work / 'evidence.json', evidence_fixture(
+            self.routing, home, dict(scope, provider=provider, profile_id='profile-one'),
+            surface=surface))
+        selection = self.routing.select(request, evidence, home=home)
+        self.assertEqual(selection['decision'], 'PLAN_READY', selection)
+        path = self.write_private(self.work / 'selection.json', selection)
+        yield 'attended', lambda stream: self.routing.verify(
+            path, request, evidence, stream_path=stream, home=home)
+
+    def codex_stream(self, *middle, **thread) -> Path:
+        events = [{'type': 'thread.started', 'thread_id': 't', **thread}, *middle,
+                  {'type': 'turn.completed'}]
+        path = self.work / 'stream.jsonl'
+        path.write_text(''.join(json.dumps(event) + '\n' for event in events))
+        return path
+
+    def claude_stream_with(self, event) -> Path:
+        path = self.stream(MODEL_A)
+        lines = path.read_text().splitlines()
+        path.write_text('\n'.join([lines[0], json.dumps(event), *lines[1:]]) + '\n')
+        return path
+
+    def assert_each(self, runs, stream, outcome, reasons, claim=None):
+        for name, verify in runs:
+            with self.subTest(entry=name, reasons=reasons):
+                result = verify(stream)
+                self.assertEqual((result['outcome'], result['reasons'], result['claim'],
+                                  result['served_verified']),
+                                 (outcome, reasons, claim, claim == 'served'), result)
+
+    def test_codex_reroute_event_fails(self):
+        runs = list(self.runs('codex'))
+        for event in ({'type': 'model.rerouted'},
+                      {'type': 'item.completed', 'item': {'type': 'model_reroute'}}):
+            self.assert_each(runs, self.codex_stream(event), 'FAIL', ['reroute-reported'])
+
+    def test_codex_configured_model_must_be_the_selected_one(self):
+        runs = list(self.runs('codex'))
+        self.assert_each(runs, self.codex_stream(model=MODEL_B), 'FAIL',
+                         ['configured-model-mismatch'])
+        self.assert_each(runs, self.codex_stream(model='<other>'), 'INCOMPLETE',
+                         ['configured-model-unrecognized'])
+        self.assert_each(runs, self.codex_stream(model=MODEL_A), 'PASS', [], 'requested')
+
+    def test_ordinary_codex_stream_names_no_model(self):
+        prose = {'type': 'item.completed', 'item': {
+            'type': 'agent_message', 'text': f'model.rerouted fallback model {MODEL_B}'}}
+        stream = self.codex_stream(prose)
+        for name, verify in self.runs('codex'):
+            with self.subTest(entry=name):
+                result = verify(stream)
+                self.assertEqual((result['outcome'], result['claim']), ('PASS', 'requested'))
+                observed = result['observed']
+                self.assertEqual([observed[key] for key in
+                                  ('model', 'configured_model', 'usage_models', 'rerouted')],
+                                 [None] * 4)
+
+    def test_configured_model_never_satisfies_served_proof(self):
+        runs = list(self.runs('codex', 'served'))
+        self.assert_each(runs, self.codex_stream(model=MODEL_A), 'INCOMPLETE',
+                         ['observed-model-unknown'])
+
+    def test_claude_reroute_event_fails_even_when_the_selected_model_authored(self):
+        runs = list(self.runs(proof='served'))
+        self.assert_each(runs, self.claude_stream_with(
+            {'type': 'system', 'subtype': 'model_fallback'}), 'FAIL', ['reroute-reported'])
+        self.assert_each(runs, self.stream(MODEL_A), 'PASS', [], 'served')
+
+    def test_claude_configured_model_must_be_the_selected_one(self):
+        runs = list(self.runs())
+        self.assert_each(runs, self.stream(init=MODEL_B), 'FAIL', ['configured-model-mismatch'])
+        self.assert_each(runs, self.stream(MODEL_A, init=MODEL_B), 'FAIL',
+                         ['configured-model-mismatch', 'configured-model-differs'])
+
+    def test_claude_usage_without_an_authored_model_is_a_gap_not_an_identity(self):
+        runs = list(self.runs())
+        for usage in ((MODEL_B,), (MODEL_A,)):
+            stream = self.stream(usage=usage)
+            self.assert_each(runs, stream, 'INCOMPLETE', ['usage-without-executed-model'])
+            observed = runs[0][1](stream)['observed']
+            self.assertEqual((observed['model'], observed['executed_models'],
+                              observed['usage_models']), (None, [], list(usage)))
 
 
 class PortablePreferences(RoutingFixture):
