@@ -2,7 +2,8 @@
 
 Every case runs in a disposable home (HOME is patched; temporary roots are resolved so the
 macOS /var symlink does not trip the helper's own symlink guards). Nothing contacts a
-provider, starts a process or touches the real home.
+provider or touches the real home. The only processes started are isolated runs of copies of
+this helper at its two installed paths.
 """
 from __future__ import annotations
 
@@ -15,6 +16,7 @@ import json
 import os
 from pathlib import Path
 import stat
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -751,6 +753,91 @@ class PresenceIsNotOperation(Base):
         for short in ('Codex lint', 'controller', 'model policy'):
             self.assertIn(f'{short} Not checked', text)
             self.assertNotIn(f'{short} On', text)
+
+
+class ModelPolicyVersions(Base):
+    """Only the header is read. A supported header is never proof of a valid or selected route."""
+
+    def policy(self, body: dict) -> Path:
+        return self.write(self.private_config_dir() / 'model-policy.json', json.dumps(body).encode(), 0o600)
+
+    def policy_extra(self) -> tuple[int, dict]:
+        code, report = self.status()
+        return code, self.extra(report, 'model_policy')
+
+    def test_supported_headers_are_not_checked_or_off_and_never_on(self):
+        for version in (1, 2):
+            for active, state in ((True, 'not_checked'), (False, 'off')):
+                with self.subTest(version=version, active=active):
+                    self.policy({'version': version, 'active': active})
+                    before = self.snapshot()
+                    code, extra = self.policy_extra()
+                    self.assertEqual((code, extra['state'], extra.get('configured_active')), (0, state, active))
+                    self.assertEqual(self.snapshot(), before)
+
+    def test_unsupported_headers_need_attention(self):
+        headers = [{'version': version, 'active': True} for version in (0, 3, True, 2.0, '2', None, [2])]
+        headers += [{'version': 2, 'active': active} for active in (1, 'true', None)]
+        headers += [{'active': True}, {'version': 2}]
+        for header in headers:
+            with self.subTest(header=header):
+                self.policy(header)
+                code, extra = self.policy_extra()
+                self.assertEqual((code, extra['state']), (1, 'needs_attention'))
+                self.assertIn('version 1 or 2', extra['detail'])
+                self.assertNotIn('configured_active', extra)
+
+    def test_version_2_body_is_neither_judged_nor_shown(self):
+        sentinel = 'owner-private-route-7b2e'
+        self.policy({'version': 2, 'active': True, 'candidates': sentinel, 'routes': [sentinel],
+                     'controller': {'enforce': sentinel}, sentinel: {'account': sentinel}})
+        outputs = []
+        for argv in (('status', '--json'), ('status', '--detail', 'full'), ('settings',), ('settings', '--json')):
+            code, out, err, _ = self.run_cli(*argv)
+            self.assertEqual(code, 0)
+            outputs.append(out + err)
+        self.assertNotIn(sentinel, ''.join(outputs))
+        _, extra = self.policy_extra()
+        self.assertEqual(extra['state'], 'not_checked')
+        self.assertIn('not here', extra['detail'])
+
+    def test_active_text_separates_the_controller_rule_of_each_version(self):
+        self.policy({'version': 1, 'active': True})
+        self.assertIn('never applies to the delivery controller', self.policy_extra()[1]['detail'])
+        self.policy({'version': 2, 'active': True})
+        detail = self.policy_extra()[1]['detail']
+        self.assertIn('only for roles the owner separately opted in', detail)
+        self.assertIn('was not read here', detail)
+
+    def test_active_policy_cannot_be_remembered_as_reviewed(self):
+        self.policy({'version': 2, 'active': True})
+        code, _, err, _ = self.run_cli('settings', '--acknowledge', 'model_policy')
+        self.assertEqual(code, 2)
+        self.assertIn('is Not checked, so it cannot be remembered', err)
+        self.assertFalse(self.prefs.exists())
+
+    def test_settings_separate_inherited_checked_and_selected_models(self):
+        _, text, _, _ = self.run_cli('settings')
+        for expected in ('inherits your normal model settings', 'in the framework source folder',
+                         './framework models status',
+                         './framework models check --provider codex --surface codex-review',
+                         './framework models check --provider claude', 'does not select a model'):
+            self.assertIn(expected, text)
+
+    def test_both_installed_copies_read_version_2(self):
+        self.policy({'version': 2, 'active': True})
+        helper = (ROOT / '.claude/lib/framework_settings.py').read_bytes()
+        for rel in ('.claude/lib/framework_settings.py', '.codex/framework/settings.py'):
+            with self.subTest(rel):
+                installed = self.write(self.home / rel, helper)
+                before = self.snapshot()
+                result = subprocess.run([sys.executable, '-I', '-B', str(installed), 'status', '--json'],
+                                        cwd=self.work, env={'HOME': str(self.home), 'PATH': ''},
+                                        capture_output=True, text=True, timeout=30, check=False)
+                self.assertEqual((result.returncode, result.stderr), (0, ''))
+                extra = self.extra(json.loads(result.stdout), 'model_policy')
+                self.assertEqual((extra['state'], extra['configured_active']), ('not_checked', True))
+                self.assertEqual(self.snapshot(), before)
 
 
 class ReminderCatalog(Base):
