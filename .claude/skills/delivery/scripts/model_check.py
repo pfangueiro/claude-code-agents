@@ -149,6 +149,17 @@ GAPS = {
                                    'another client version. Refresh the catalog or choose a listed effort.',
     'effort-support-unknown': 'The catalog does not say which efforts this model supports.',
 }
+# Replacement advice for a model whose catalog entry lists no effort, so no level can be chosen.
+NO_EFFORT_HELP = {
+    'effort-unsupported': 'The catalog lists no effort level for this model, so another level would not help. '
+                          'Leave out the effort you asked for, or choose a model that lists effort support. '
+                          'If the effort is inherited, take the effort source above to its owner.',
+    'effort-adjusted': 'The client would change the effort you asked for, and the catalog lists no effort '
+                       'level for this model.',
+    'effort-adjusted-unconfirmed': 'The client may change the effort you asked for, and the catalog lists no '
+                                   'effort level for this model. That rests on a catalog that is not known to '
+                                   'be current, or on a rule seen in another client version. Refresh the catalog.',
+}
 # A Claude --probe reports the client version only, so it is never offered as a catalog source.
 CLAUDE_GAPS = {
     'catalog-unavailable': 'No model catalog was available, so support was not checked. Supply Agent SDK '
@@ -638,6 +649,9 @@ def _catalog_lines(record: dict) -> list[str]:
 
 def _reason_lines(record: dict) -> list[str]:
     texts = {**FAILURES, **GAPS, **(CLAUDE_GAPS if record['provider'] == 'claude' else {})}
+    models = record['catalog']['models'] if record['catalog'] else {}
+    if models.get(record['effective']['model'], {}).get('efforts') == []:
+        texts.update(NO_EFFORT_HELP)
     lines = [f'  - {texts[code]} [{code}]' for code in record['reasons']]
     return lines + [f'    - {WARNING_HELP.get(code, "See the provider configuration.")} [{code}]'
                     for code in record['blocking_warnings']]
@@ -879,13 +893,18 @@ def launch_guidance(record: dict, invocation: str) -> list[str]:
     try:
         model, effort = _safe_model(binding.get('model')), _optional(_token, binding.get('effort'))
         surface = inputs._enum(request.get('surface'), tuple(SURFACES), 'surface')
+        provider = inputs._enum(request.get('provider'), tuple(inputs.DEFAULT_CONFIG), 'provider')
     except InputError:
         return []
+    selector = inputs.DEFAULT_CONFIG[provider][0]
+    profile = (f'The session that starts the agent must already run with {selector} set to'
+               if surface in AGENT_SURFACES else f'For that run, set {selector} to')
     target = 'as the review model' if surface == 'codex-review' else 'as its model'
     claim = ('PASS needs the served model to be observed' if binding.get('proof') == 'served'
              else 'PASS claims the request only, never the served model')
     return [f'To apply this plan, start the run yourself through {surface} and request {model} {target}, '
             f'with {"effort " + effort if effort else "the native default effort"}.',
+            f'{profile} the exact config_dir declared in the request. Another profile is not covered by this plan.',
             f'Afterwards use {invocation} verify with this record, the same request and the same evidence. '
             f'{claim}.']
 

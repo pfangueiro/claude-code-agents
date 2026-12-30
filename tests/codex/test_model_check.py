@@ -496,6 +496,32 @@ class Presentation(Base):
                 self.assertIn(f'Alias: {expected}', out)
                 self.assertEqual('pinned' in out, not warnings)
 
+    def test_a_model_without_effort_support_never_advises_choosing_a_level(self):
+        none = {'model-a': entry(efforts=[], default_effort=None)}
+        adjusted = {'adjusted_effort': 'low', 'adjusted_effort_basis': 'catalog'}
+        cases = (('codex-app-server', {}, (), 1, ['effort-unsupported']),
+                 ('codex-app-server', {}, ('--effort', 'high'), 1, ['effort-unsupported']),
+                 ('codex-app-server', adjusted, ('--effort', 'high'), 1, ['effort-adjusted', 'effort-unsupported']),
+                 ('cached', adjusted, ('--effort', 'high'), 3,
+                  ['effort-adjusted-unconfirmed', 'catalog-not-current', 'effort-unsupported-unconfirmed']))
+        for source, changes, argv, expected, reasons in cases:
+            with self.subTest(source=source, reasons=reasons, argv=argv):
+                self.report(catalog=catalog(source, **none), **changes)
+                self.assertEqual(self.probed(*argv)['reasons'], reasons)
+                code, out, _ = self.run_main('check', '--provider', 'codex', '--probe', '--cli', self.cli, *argv)
+                self.assertEqual(code, expected)
+                self.assertIn('lists no effort level for this model', out)
+                for advice in ('listed effort', 'Choose an effort'):
+                    self.assertNotIn(advice, out)
+                if expected == 1:
+                    self.assertIn('choose a model that lists effort support', out)
+                    self.assertIn('take the effort source above to its owner', out)
+        # A model that lists other levels keeps the advice to choose one of them.
+        self.report(catalog=catalog(**{'model-a': entry(efforts=['low'])}))
+        out = self.run_main('check', '--provider', 'codex', '--probe', '--cli', self.cli)[1]
+        self.assertIn('Choose one of the listed efforts', out)
+        self.assertNotIn('lists no effort level', out)
+
     def test_every_reason_and_note_code_has_text(self):
         self.report('raise')
         code, out, _ = self.run_main('check', '--provider', 'claude')

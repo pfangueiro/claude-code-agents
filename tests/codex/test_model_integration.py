@@ -282,6 +282,21 @@ class ClaudeChecks(Integration):
         self.assertEqual((record['result'], record['reasons'], record['blocking_warnings']), ('READY', [], []))
         self.assertIn('managed-settings-unobserved', record['provider_warnings'])
 
+    def test_an_inherited_effort_on_a_model_without_effort_support_fails_with_usable_advice(self):
+        self.claude_settings({'model': MODEL, 'effortLevel': 'high'})
+        for name, fields in (('flag', {'supportsEffort': False}), ('empty', {'supportedEffortLevels': []})):
+            with self.subTest(name):
+                known = self.supplied({'source': 'claude-sdk', 'observed_at': stamp(-60),
+                                       'data': [{'value': MODEL, **fields}]})
+                record = self.check('claude', *known)
+                self.assertEqual((record['result'], record['requested']['effort'], record['effective']['effort']),
+                                 ('FAIL', None, 'high'))
+                self.assertIn('effort-unsupported', record['reasons'])
+                code, out, _ = self.main('check', '--provider', 'claude', '--cwd', self.project, *known)
+                self.assertEqual(code, 1)
+                self.assertIn('take the effort source above to its owner', out)
+                self.assertNotIn('listed efforts', out)
+
     def test_probe_reports_the_version_and_never_promises_a_catalog(self):
         argv = ('check', '--provider', 'claude', '--cwd', self.project, '--model', MODEL, '--probe', '--cli',
                 self.claude_cli())
@@ -603,6 +618,23 @@ class ScopeAndPolicy(Integration):
         seen = self.observation(selection, version=2, adjusted_effort=None)
         self.assertEqual(self.main('verify', '--selection', kept, *argv, '--observation', seen)[0], 3)
 
+    def test_guidance_names_the_profile_selector_and_never_the_path(self):
+        cases = (('claude', 'claude-cli', 'CLAUDE_CONFIG_DIR'), ('codex', 'codex-cli', 'CODEX_HOME'),
+                 ('codex', 'codex-review', 'CODEX_HOME'))
+        for provider, surface, selector in cases:
+            with self.subTest(surface):
+                request, evidence = self.version_two(provider=provider, surface=surface)
+                # main() also asserts that no output contains a private path.
+                code, _, err = self.main('select', '--request', request, '--capabilities', evidence)
+                self.assertEqual(code, 0)
+                self.assertIn(f'For that run, set {selector} to the exact config_dir declared in the request', err)
+        # An agent runs inside a session, so the selector belongs to that session.
+        record = {'decision': 'PLAN_READY', 'binding': {'model': MODEL, 'effort': None, 'proof': 'served'},
+                  'request': {'provider': 'claude', 'surface': 'claude-agent'}}
+        text = ' '.join(self.module.launch_guidance(record, 'models'))
+        self.assertIn('session that starts the agent must already run with CLAUDE_CONFIG_DIR set to', text)
+        self.assertNotIn('For that run', text)
+
     def test_request_only_proof_never_claims_the_served_model(self):
         request, evidence = self.version_two(proof='request')
         argv = ('--request', request, '--capabilities', evidence)
@@ -861,6 +893,7 @@ class ScopeAndPolicy(Integration):
         code, out, err = self.main('select', *argv)
         self.assertEqual((code, json.loads(out)['selected']['model']), (0, MODEL))
         self.assertIn('version 1 policy', err)
+        self.assertNotIn('config_dir', err)
         kept = self.write(self.root / 'selection.json', out)
         for served, expected in ((MODEL, 'PASS'), ('other-model', 'FAIL')):
             code, out, _ = self.main('verify', '--selection', kept, *argv, '--stream', self.stream(served))
