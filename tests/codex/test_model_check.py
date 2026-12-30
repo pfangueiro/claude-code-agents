@@ -486,6 +486,25 @@ class Policy(Base):
                     self.assertIn(state, out)
                     self.assertNotIn(SENTINEL, out + err)
 
+    def test_status_names_a_policy_of_another_host_and_this_host_digest(self):
+        digest = 'b' * 64
+        status = {'state': 'invalid', 'version': 2, 'reasons': ['policy-host-mismatch'], 'machine_sha256': digest,
+                  'path': SENTINEL}
+        self.answers(status=status)
+        code, out, _ = self.run_main('status')
+        self.assertEqual(code, 3)
+        for expected in ('Model policy: invalid', 'another machine or user', digest, 'activates nothing'):
+            self.assertIn(expected, out)
+        code, out, _ = self.run_main('status', '--json')
+        record = json.loads(out)
+        self.assertEqual((code, record['reasons'], record['machine_sha256']), (3, ['policy-host-mismatch'], digest))
+        self.assertEqual(set(record), {'schema', 'state', 'version', 'handled_by', 'reasons', 'machine_sha256'})
+        self.answers(status=dict(status, state='active', reasons=[f'/{SENTINEL}'], machine_sha256=SENTINEL))
+        code, out, _ = self.run_main('status', '--json')
+        record = json.loads(out)
+        self.assertEqual((code, record['reasons'], record['machine_sha256']), (0, [], None))
+        self.assertNotIn('another machine', self.run_main('status')[1])
+
     def test_preferences_and_helper_errors(self):
         self.answers()
         code, out, _ = self.run_main('preferences')
@@ -545,12 +564,21 @@ class EntryPoints(Base):
         clean = {'state': 'incomplete', 'exit': 2, 'detail': 'synthetic'}
         with patch.object(control, 'MODEL_CHECK', broken), \
                 patch.object(control, 'compare_with_checkout', return_value=clean):
-            for flags, is_shown in (((), True), (('--json',), False)):
+            shown = {}
+            for flags in ((), ('--json',)):
                 out = io.StringIO()
                 with contextlib.redirect_stdout(out):
                     self.assertEqual(control.main(['status', *flags]), 2)
-                self.assertEqual('./framework models check --provider codex' in out.getvalue(), is_shown)
-        self.assertEqual(set(json.loads(out.getvalue())), {'schema', 'exit_code', 'installed', 'source_comparison'})
+                shown[flags] = out.getvalue()
+        pointer = ('Models: not checked by status. Before a run, use ./framework models check --provider codex '
+                   '(or claude)')
+        self.assertEqual(control.MODELS_POINTER, pointer)
+        # The pointer is one line of the readable report. It is text and the broken check never loaded.
+        self.assertEqual(shown[()].splitlines().count(pointer), 1)
+        self.assertNotIn('Models: not checked by status', shown[('--json',)])
+        self.assertEqual(set(json.loads(shown[('--json',)])),
+                         {'schema', 'exit_code', 'installed', 'source_comparison'})
+        self.assertNotIn('framework_model_check', sys.modules)
 
 
 if __name__ == '__main__':

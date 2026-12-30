@@ -10,7 +10,7 @@ Codex then reports its effective configuration and catalog. Claude reports only 
 Commands
     check        Preflight for one provider and surface. READY, FAIL or INCOMPLETE.
     scope        Host digests for the owner's strict version 2 evidence. Runs nothing.
-    status       State and version of the owner's optional model policy.
+    status       State and version of the owner's optional model policy, and this host's digest.
     preview      Explain what the policy would approve for a request. Not a retained record.
     select       Print the selection record to keep. A plan, never an execution.
     verify       Compare a finished run with its retained selection.
@@ -89,6 +89,7 @@ OPAQUE_KEY = re.compile(r'[0-9a-f]{32}', re.IGNORECASE)  # API keys are often lo
 TOKEN = re.compile(r'[a-z0-9][a-z0-9._-]{0,63}')
 COMPONENT = re.compile(r'[a-z][a-z0-9_]{0,63}')
 LABEL = re.compile(r'[A-Za-z0-9][A-Za-z0-9 ._:+-]{0,63}')
+REVIEW_CONFLICT = 'review-model-override-conflict'
 EXIT = {'READY': 0, 'PLAN_READY': 0, 'INHERIT': 0, 'PASS': 0, 'FAIL': 1, 'INCOMPLETE': 3}
 
 FAILURES = {
@@ -162,7 +163,7 @@ INFORMATIONAL = frozenset((
     'automatic-fallback-possible', 'access-fallback-possible', 'fallback-chain-configured',
     'fallback-scope-conflict', 'fallback-invalid', 'fallback-entry-dropped', 'client-version-unknown',
     'ancestor-settings-not-applied', 'session-model-not-inherited', 'controller-flags-checked-separately',
-    'alias-resolution-unknown', 'default-model-account-dependent', 'catalog-missing', 'catalog-rows-skipped',
+    'alias-resolution-unknown', 'alias-follows-parent-model', 'default-model-account-dependent', 'catalog-missing', 'catalog-rows-skipped',
     'effort-support-unknown', 'effort-adjusted', 'effort-unsupported', 'effort-setting-may-not-persist', 'effort-auto',
     'effort-request-overridden', 'model-not-in-allowlist', 'subagent-model-forced', 'fork-ignores-model',
     'fork-ignores-effort', 'fork-ignores-request', 'review-model-overrides-main-model',
@@ -631,14 +632,26 @@ def policy_helper():
     return routing, current
 
 
+def _checked(validator, value, default=None):
+    """The validated value, or the default when it is absent or unsafe to repeat."""
+    try:
+        return default if value is None else validator(value)
+    except InputError:
+        return default
+
+
 def summarize_status(current: dict) -> dict:
-    """Only the state and version. Routes, paths and approvals stay out of this summary."""
+    """The state, version, reason codes of an unusable policy and the digest of this host.
+    Routes, paths and approvals stay out of this summary."""
     state = current.get('state')
     version = current.get('version')
-    return {'schema': STATUS_SCHEMA,
-            'state': state if state in ('missing', 'invalid', 'inactive', 'active') else 'invalid',
+    state = state if state in ('missing', 'invalid', 'inactive', 'active') else 'invalid'
+    reasons = _checked(lambda value: _items(_token, value), current.get('reasons'), [])
+    return {'schema': STATUS_SCHEMA, 'state': state,
             'version': version if type(version) is int else None,
-            'handled_by': 'model_policy.py' if version == 1 else 'model_routing.py'}
+            'handled_by': 'model_policy.py' if version == 1 else 'model_routing.py',
+            'reasons': reasons if state == 'invalid' else [],
+            'machine_sha256': _checked(_digest, current.get('machine_sha256'))}
 
 
 def render_policy_status(record: dict) -> str:
@@ -652,6 +665,12 @@ def render_policy_status(record: dict) -> str:
         lines.append(f'  Version {record["version"]}, handled by {record["handled_by"]}')
     if record['version'] == 1:
         lines.append('  Version 1 covers attended runs only and does not apply to the persistent controller.')
+    if 'policy-host-mismatch' in record['reasons']:
+        lines.append('  It was activated for another machine or user, so it selects nothing here. Its owner '
+                     'must activate it for this host.')
+    if record['machine_sha256']:
+        lines += [f'  machine_sha256 of this host and user: {record["machine_sha256"]}',
+                  '  A version 2 activation names this value. Showing it activates nothing.']
     lines.append('  Status does not check a model. Use check for that.')
     return '\n'.join(lines)
 
@@ -678,8 +697,9 @@ def render_scope(record: dict) -> str:
                 'settings files are readable.')
     lines = ['Model scope: ok (the client was not run)', f'  scope_sha256: {record["scope_sha256"]}',
              *(f'  {name}: {value}' for name, value in record['components'].items()),
-             '  Next, check the profile yourself and copy scope_sha256 into its version 2 evidence file. A '
-             'changed client, setting, profile or host needs a new one.',
+             '  Next, check the profile yourself and copy scope_sha256 and executable_sha256 into its version '
+             '2 evidence file. A changed client, setting, profile or host needs new ones.',
+             '  machine_sha256 is the value a version 2 policy activation names for this host and user.',
              *(f'  {text}' for text in record['limitations'])]
     return '\n'.join(lines)
 
@@ -703,6 +723,65 @@ def build_preview(selection: dict, current: dict) -> dict:
             'handled_by': summary['handled_by'], 'executed': False}
 
 
+REASON_HELP = {
+    'evidence-scope-mismatch': 'The client, settings, profile or host changed. Use {invocation} scope, then renew '
+                               'the evidence file.',
+    'client-executable-changed': 'The client file changed after the evidence was recorded. Use {invocation} '
+                                 'scope, then renew the evidence file.',
+    'policy-host-mismatch': 'The policy was activated for another machine or user. Its owner must activate it '
+                            'for this host. {invocation} status shows the machine_sha256 to name.',
+    REVIEW_CONFLICT: 'This profile sets another review_model, which native Codex review uses first. Its owner '
+                     'must remove or align that setting, then renew the evidence file.',
+}
+
+
+def review_override(helper, record: dict, request_path) -> str | None:
+    """'conflict' when a nonempty review_model setting of the requested profile and project wins
+    over the selected model in native Codex review, 'unverified' when one exists and cannot be
+    compared, otherwise None. Only local settings are read and the client is never run."""
+    request, selected = record.get('request'), record.get('selected')
+    is_native_review = (record.get('decision') == 'PLAN_READY' and type(request) is dict
+                        and type(selected) is dict and request.get('surface') == 'codex-review')
+    if not is_native_review:
+        return None
+    declared, _ = helper.legacy._read_private_json(request_path, 'request', helper.validate_request)
+    options = dict.fromkeys(('catalog', 'cli', 'session_model', 'review_model', 'agent', 'agent_model',
+                             'agent_effort'))
+    options.update(provider='codex', surface='codex-review', role=declared['role'], home=str(Path.home()),
+                   cwd=declared['scope']['cwd'], config_dir=declared['scope']['config_dir'], probe=False,
+                   model=selected['model'], effort=selected['effort'])
+    report, _ = inspect_provider(options)
+    if report['review_model'] not in (None, selected['model']):
+        return 'conflict'
+    return 'unverified' if 'profile-review-model-unverified' in report['warnings'] else None
+
+
+def refuse_selection(record: dict, reason: str) -> dict:
+    """The same record without a plan. Nothing in it can bind or verify a run."""
+    refused = {key: value for key, value in record.items() if key != 'binding'}
+    refused.update(decision='INCOMPLETE', reasons=[reason], selected=None, digests=None)
+    return refused
+
+
+def launch_guidance(record: dict, invocation: str) -> list[str]:
+    """Plain instructions for an enforceable plan. They are text for a person, never a command."""
+    binding, request = record.get('binding'), record.get('request')
+    if record.get('decision') != 'PLAN_READY' or type(binding) is not dict or type(request) is not dict:
+        return []
+    try:
+        model, effort = _safe_model(binding.get('model')), _optional(_token, binding.get('effort'))
+        surface = inputs._enum(request.get('surface'), tuple(SURFACES), 'surface')
+    except InputError:
+        return []
+    target = 'as the review model' if surface == 'codex-review' else 'as its model'
+    claim = ('PASS needs the served model to be observed' if binding.get('proof') == 'served'
+             else 'PASS claims the request only, never the served model')
+    return [f'To apply this plan, start the run yourself through {surface} and request {model} {target}, '
+            f'with {"effort " + effort if effort else "the native default effort"}.',
+            f'Afterwards use {invocation} verify with this record, the same request and the same evidence. '
+            f'{claim}.']
+
+
 def render_preview(record: dict, invocation: str) -> str:
     lines = [f'Model plan preview: {record["decision"]} (nothing was run)']
     if record['decision'] == 'INHERIT':
@@ -719,9 +798,8 @@ def render_preview(record: dict, invocation: str) -> str:
         lines.append(f'  Reasons: {", ".join(record["reasons"])}')
     if record['candidate_reasons']:
         lines.append(f'  Candidates passed over because: {", ".join(record["candidate_reasons"])}')
-    if 'evidence-scope-mismatch' in record['reasons']:
-        lines.append(f'  The client, settings, profile or host changed. Use {invocation} scope, then renew '
-                     'the evidence file.')
+    lines += [f'  {text.format(invocation=invocation)}' for code, text in REASON_HELP.items()
+              if code in record['reasons']]
     if record['policy_version'] == 1:
         lines.append('  This is a version 1 policy, handled by model_policy.py.')
     return '\n'.join(lines)
@@ -888,6 +966,12 @@ def _run_policy(args, invocation: str) -> int:
         code = EXIT.get(record.get('outcome'), EXIT['INCOMPLETE'])
     else:
         record = helper.select(args.request, args.capabilities)
+        override = None if current.get('version') == 1 else review_override(helper, record, args.request)
+        if override == 'conflict':
+            record = refuse_selection(record, REVIEW_CONFLICT)
+        elif override == 'unverified':
+            sys.stderr.write('A named Codex profile sets review_model and could not be compared with this '
+                             'plan. Check it before a native review.\n')
         if args.command == 'preview':
             preview = build_preview(record, current)
             _print_json(preview) if args.json else print(render_preview(preview, invocation))
@@ -896,6 +980,9 @@ def _run_policy(args, invocation: str) -> int:
         sys.stderr.write('This is a plan to keep. Nothing was run.\n')
         if record.get('mode') == 'preview':
             sys.stderr.write('The request is preview only, so this record cannot bind or verify a run.\n')
+        if REVIEW_CONFLICT in (record.get('reasons') or []):
+            sys.stderr.write(REASON_HELP[REVIEW_CONFLICT] + '\n')
+        sys.stderr.write(''.join(f'{line}\n' for line in launch_guidance(record, invocation)))
     if current.get('version') == 1:
         sys.stderr.write('A version 1 policy is in use, so model_policy.py handled this command.\n')
     _print_json(record)

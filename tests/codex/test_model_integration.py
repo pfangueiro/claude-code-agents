@@ -83,13 +83,10 @@ class Integration(unittest.TestCase):
         self.addCleanup(environment.stop)
         self.module = load('model_check_integration', SCRIPT)
         codex = self.module._load_sibling('sdlc_model_check_codex', 'model_codex.py')
-        routing = self.module._load_sibling('sdlc_model_check_routing', 'model_routing.py')
-        account = type('Account', (), {'pw_dir': str(self.home)})
-        # The host system files and the account database are the only inputs outside HOME.
-        for change in (patch.object(codex, 'SYSTEM_FILES', ()),
-                       patch.object(routing.pwd, 'getpwuid', return_value=account)):
-            change.start()
-            self.addCleanup(change.stop)
+        # The host system files are the only input outside HOME. The router takes the owner home from HOME.
+        change = patch.object(codex, 'SYSTEM_FILES', ())
+        change.start()
+        self.addCleanup(change.stop)
         self.codex = codex
 
     def write(self, path: Path, value, mode: int = 0o600) -> Path:
@@ -280,11 +277,29 @@ class ClaudeChecks(Integration):
 
     def test_a_complete_agent_call_is_settled_once_the_client_version_is_known(self):
         self.claude_settings({'env': {'ANTHROPIC_DEFAULT_OPUS_MODEL': MODEL}})
+        family_parent = 'vendor-opus-a'
         argv = ('--surface', 'claude-agent', '--agent-model', 'opus', '--agent-effort', 'high',
-                *self.supplied(catalog(MODEL)))
-        self.assertEqual(self.check('claude', *argv)['blocking_warnings'], ['per-call-effort-version-unknown'])
-        self.assertEqual(self.check('claude', *argv, '--probe', '--cli', self.claude_cli())['result'], 'READY')
-        record = self.check('claude', *argv, '--probe', '--cli', self.claude_cli('2.1.200'))
+                *self.supplied(catalog(MODEL, family_parent)))
+        probe = ('--probe', '--cli', self.claude_cli())
+        parent = ('--session-model', family_parent)
+        # Two independent unknowns. Each one alone keeps the call unsettled.
+        record = self.check('claude', *argv)
+        self.assertEqual((record['result'], sorted(record['blocking_warnings'])),
+                         ('INCOMPLETE', ['alias-parent-family-unknown', 'per-call-effort-version-unknown']))
+        record = self.check('claude', *argv, *probe)
+        self.assertEqual((record['result'], record['blocking_warnings']),
+                         ('INCOMPLETE', ['alias-parent-family-unknown']))
+        self.assertIn('alias-unresolved', record['reasons'])
+        record = self.check('claude', *argv, *parent)
+        self.assertEqual((record['result'], record['blocking_warnings']),
+                         ('INCOMPLETE', ['per-call-effort-version-unknown']))
+        # A parent of the same family and a known client version settle it on the parent's model.
+        record = self.check('claude', *argv, *parent, *probe)
+        self.assertEqual((record['result'], record['effective']['model']), ('READY', family_parent))
+        # A parent of no known family is still unknown, so a named parent alone proves nothing.
+        record = self.check('claude', *argv, '--session-model', MODEL, *probe)
+        self.assertEqual(record['blocking_warnings'], ['alias-parent-family-unknown'])
+        record = self.check('claude', *argv, *parent, '--probe', '--cli', self.claude_cli('2.1.200'))
         self.assertEqual(record['result'], 'FAIL')
 
     def test_a_fallback_alias_does_not_block_a_concrete_choice(self):
@@ -409,25 +424,49 @@ class ScopeAndPolicy(Integration):
         return (self.request(version=1, surface='claude-cli', capabilities=['code']),
                 self.evidence(version=1, surface='claude-cli'))
 
-    def version_two(self, mode: str = 'enforce') -> tuple:
+    def machine(self) -> str:
+        """The digest an owner activation names, as the command itself shows it."""
+        code, out, _ = self.main(*self.scope_argv(), '--json')
+        self.assertEqual(code, 0)
+        return json.loads(out)['components']['machine_sha256']
+
+    def version_two(self, mode: str = 'enforce', *, provider: str = 'claude', surface: str = 'claude-cli',
+                    proof: str = 'served', machine: str | None = None, **candidate) -> tuple:
+        """An owner policy, request and evidence as an owner would record them from scope output."""
         self.client()
-        evaluation = dict(self.evaluation(), suite='core', role='implement', effort='high', evaluated_at=stamp(-60))
-        self.policy({'version': 2, 'active': True, 'evidence_max_age_seconds': 3600,
-                     'evaluation_max_age_seconds': 86400, 'controller': {'enforce': []},
-                     'routes': {'claude': {'implement': {'critical': ['first']}}},
+        folder = self.home / f'.{provider}'
+        argv = self.scope_argv(**{'--provider': provider, '--config-dir': folder})
+        code, out, _ = self.main(*argv, '--json')
+        self.assertEqual(code, 0)
+        scope = json.loads(out)
+        evaluation = dict(self.evaluation(), suite='core', role='implement', risk='critical', effort='high',
+                          evaluated_at=stamp(-120))
+        self.policy({'version': 2, 'active': True,
+                     'activation': {'machine_sha256': machine or scope['components']['machine_sha256'],
+                                    'by': 'owner', 'at': stamp(-30)},
+                     'evidence_max_age_seconds': 3600, 'evaluation_max_age_seconds': 86400,
+                     'controller': {'enforce': []},
+                     'routes': {provider: {'implement': {'critical': ['first']}}},
                      'candidates': {'first': {
-                         'provider': 'claude', 'model': MODEL, 'effort': 'high', 'proof': 'served',
-                         'status': 'approved', 'evaluation': evaluation,
-                         'approval': {'by': 'owner', 'at': stamp(-60), 'cost_reviewed': True}}}})
-        paths = {'config_dir': str(self.home / '.claude'), 'executable': str(self.bin / 'client'),
-                 'cwd': str(self.project)}
-        return (self.request(version=2, mode=mode, profile_id='profile-one', scope=paths),
-                self.evidence(version=2, profile_id='profile-one', scope_sha256=self.scope_sha(),
-                              account='owner-confirmed', billing='owner-confirmed'))
+                         'provider': provider, 'model': MODEL, 'effort': 'high', 'proof': proof,
+                         'capabilities': ['code'], 'status': 'approved', 'evaluation': evaluation,
+                         'approval': {'by': 'owner', 'at': stamp(-60), 'cost_reviewed': True,
+                                      'account_ref': 'acct-main'}, **candidate}}})
+        paths = {'config_dir': str(folder), 'executable': str(self.bin / 'client'), 'cwd': str(self.project)}
+        return (self.request(version=2, mode=mode, provider=provider, profile_id='profile-one', surface=surface,
+                             capabilities=['code'], scope=paths),
+                self.evidence(version=2, provider=provider, profile_id='profile-one', surface=surface,
+                              scope_sha256=scope['scope_sha256'],
+                              executable_sha256=scope['components']['executable_sha256'],
+                              account_ref='acct-main', account='owner-confirmed', billing='owner-confirmed'))
+
+    def edit(self, path: Path, **changes) -> Path:
+        return self.write(path, {**json.loads(path.read_text()), **changes})
 
     def observation(self, selection: dict, **changes) -> Path:
         return self.write(self.root / 'observation.json', {
             'selection_sha256': selection['digests']['selection_sha256'], 'provider': 'claude',
+            'surface': selection['request']['surface'],
             'observed_by': 'host', 'requested_model': MODEL, 'requested_effort': 'high',
             'observed_model': MODEL, 'observed_effort': 'high', 'rerouted': False, 'terminal': 'success', **changes})
 
@@ -447,19 +486,170 @@ class ScopeAndPolicy(Integration):
         self.assertEqual((code, json.loads(out)['decision']), (0, 'PLAN_READY'))
         for word in ('binding', 'digests', 'sha256'):
             self.assertNotIn(word, out)
-        code, out, _ = self.main('select', *argv)
+        code, out, err = self.main('select', *argv)
         selection = json.loads(out)
         self.assertEqual((code, selection['binding']['model'], selection['executed']), (0, MODEL, False))
+        # The guidance is text for a person. It names the surface, model and effort and no path.
+        for text in ('Nothing was run', f'through claude-cli and request {MODEL} as its model, with effort high',
+                     'model_check.py verify', 'needs the served model to be observed'):
+            self.assertIn(text, err)
         kept = self.write(self.root / 'selection.json', out)
-        for served, expected in ((MODEL, 0), ('other-model', 1), (None, 3)):
-            seen = self.observation(selection, version=2, adjusted_effort=None, observed_model=served)
-            code, out, _ = self.main('verify', '--selection', kept, *argv, '--observation', seen)
-            self.assertEqual(code, expected, out)
+        cases = {'served': ({}, 0, 'served'), 'other model': ({'observed_model': 'other-model'}, 1, None),
+                 'unobserved': ({'observed_model': None}, 3, None), 'rerouted': ({'rerouted': True}, 1, None),
+                 'adjusted effort': ({'adjusted_effort': 'low'}, 1, None),
+                 'other request': ({'requested_model': 'other-model'}, 1, None),
+                 'other surface': ({'surface': 'claude-agent'}, 3, None),
+                 'failed run': ({'terminal': 'failed'}, 3, None)}
+        for name, (changes, expected, claim) in cases.items():
+            with self.subTest(name):
+                seen = self.observation(selection, **{'version': 2, 'adjusted_effort': None, **changes})
+                code, out, _ = self.main('verify', '--selection', kept, *argv, '--observation', seen)
+                record = json.loads(out)
+                self.assertEqual((code, record['claim'], record['served_verified']),
+                                 (expected, claim, claim == 'served'), record['reasons'])
+        # A native stream names the model and no effort, so a chosen effort stays unproven.
+        code, out, _ = self.main('verify', '--selection', kept, *argv, '--stream', self.stream(MODEL))
+        self.assertEqual((code, json.loads(out)['reasons']), (3, ['observed-effort-unknown']))
         self.claude_settings({'model': 'changed'})
         code, out, _ = self.main('preview', *argv)
         self.assertEqual(code, 3)
         self.assertIn('evidence-scope-mismatch', out)
         self.assertIn('model_check.py scope', out)
+        seen = self.observation(selection, version=2, adjusted_effort=None)
+        self.assertEqual(self.main('verify', '--selection', kept, *argv, '--observation', seen)[0], 3)
+
+    def test_request_only_proof_never_claims_the_served_model(self):
+        request, evidence = self.version_two(proof='request')
+        argv = ('--request', request, '--capabilities', evidence)
+        code, out, err = self.main('select', *argv)
+        selection = json.loads(out)
+        self.assertEqual((code, selection['binding']['proof']), (0, 'request'))
+        self.assertIn('claims the request only, never the served model', err)
+        kept = self.write(self.root / 'selection.json', out)
+        seen = self.observation(selection, version=2, adjusted_effort=None, observed_model=None,
+                                observed_effort=None, rerouted=None)
+        code, out, _ = self.main('verify', '--selection', kept, *argv, '--observation', seen)
+        record = json.loads(out)
+        self.assertEqual((code, record['claim'], record['served_verified']), (0, 'requested', False))
+        seen = self.observation(selection, version=2, adjusted_effort=None, observed_model='other-model')
+        self.assertEqual(self.main('verify', '--selection', kept, *argv, '--observation', seen)[0], 1)
+
+    def test_stale_changed_and_unconfirmed_evidence_approves_nothing(self):
+        request, evidence = self.version_two()
+        good = json.loads(evidence.read_text())
+        cases = {'evidence-stale': {'observed_at': stamp(-7200)}, 'evidence-future': {'observed_at': stamp(7200)},
+                 'billing-unknown': {'billing': 'unknown'}, 'account-unknown': {'account': 'unknown'},
+                 'client-version-unknown': {'client_version': None},
+                 'client-executable-changed': {'executable_sha256': 'c' * 64},
+                 'evidence-surface-mismatch': {'surface': 'claude-agent'},
+                 'evidence-profile-mismatch': {'profile_id': 'profile-two'},
+                 'surface-inherit-only': {'model_control': 'inherit-only'}}
+        for reason, changes in cases.items():
+            with self.subTest(reason):
+                self.write(evidence, {**good, **changes})
+                code, out, _ = self.main('preview', '--request', request, '--capabilities', evidence, '--json')
+                record = json.loads(out)
+                self.assertEqual((code, record['decision'], record['reasons'], record['selected']),
+                                 (3, 'INCOMPLETE', [reason], None))
+        self.write(evidence, good)
+        code, out, _ = self.main('select', '--request', request)
+        self.assertEqual((code, json.loads(out)['reasons']), (3, ['capabilities-missing']))
+        self.write(evidence, dict(good, account_ref='acct-other'))
+        code, out, _ = self.main('preview', '--request', request, '--capabilities', evidence, '--json')
+        self.assertEqual((code, json.loads(out)['candidate_reasons']), (3, ['account-reference-mismatch']))
+
+    def test_unsupported_surfaces_and_unreviewed_cost_are_refused(self):
+        request, evidence = self.version_two()
+        argv = ('--request', request, '--capabilities', evidence)
+        for surface in ('delivery-controller', 'codex-cli', 'claude-web'):
+            with self.subTest(surface):
+                self.edit(request, surface=surface)
+                code, out, _ = self.main('select', *argv)
+                self.assertEqual((code, json.loads(out)['reasons']), (3, ['request-invalid']))
+        self.version_two(approval={'by': 'owner', 'at': stamp(-60), 'cost_reviewed': False,
+                                   'account_ref': 'acct-main'})
+        for command in ('status', 'preview', 'select'):
+            with self.subTest(command):
+                extra = () if command == 'status' else argv
+                self.assertEqual(self.main(command, *extra)[0], 3)
+
+    def test_a_policy_activated_on_another_host_is_named_and_selects_nothing(self):
+        request, evidence = self.version_two(machine='d' * 64)
+        machine = self.machine()
+        code, out, _ = self.main('status')
+        self.assertEqual(code, 3)
+        for text in ('Model policy: invalid', 'another machine or user', machine):
+            self.assertIn(text, out)
+        code, out, _ = self.main('status', '--json')
+        record = json.loads(out)
+        self.assertEqual((record['state'], record['reasons'], record['machine_sha256']),
+                         ('invalid', ['policy-host-mismatch'], machine))
+        code, out, _ = self.main('preview', '--request', request, '--capabilities', evidence)
+        self.assertEqual(code, 3)
+        self.assertIn('model_check.py status shows the machine_sha256', out)
+        code, out, _ = self.main('select', '--request', request, '--capabilities', evidence)
+        self.assertEqual((code, json.loads(out)['reasons']), (3, ['policy-host-mismatch']))
+        # A malformed policy is invalid for another reason, and an activated one is active.
+        self.policy({'version': 2, 'active': True})
+        code, out, _ = self.main('status')
+        self.assertEqual(code, 3)
+        self.assertNotIn('another machine', out)
+        self.version_two()
+        code, out, _ = self.main('status', '--json')
+        self.assertEqual((code, json.loads(out)['state'], json.loads(out)['reasons']), (0, 'active', []))
+
+    def test_the_activation_digest_is_shown_without_any_policy(self):
+        self.client()
+        machine = self.machine()
+        self.assertRegex(machine, '^[0-9a-f]{64}$')
+        code, out, _ = self.main(*self.scope_argv())
+        self.assertEqual(code, 0)
+        for text in (f'machine_sha256: {machine}', 'executable_sha256', 'policy activation names'):
+            self.assertIn(text, out)
+        code, out, _ = self.main('status', '--json')
+        record = json.loads(out)
+        self.assertEqual((code, record['state'], record['machine_sha256']), (0, 'missing', machine))
+        self.assertIn(machine, self.main('status')[1])
+        self.assertFalse((self.root / 'ran').exists())
+
+    def review(self, config: str | None) -> tuple:
+        request, evidence = self.version_two(provider='codex', surface='codex-review')
+        if config is not None:
+            self.codex_config(config)
+            evidence = self.edit(evidence, scope_sha256=json.loads(self.main(*self.scope_argv(
+                **{'--provider': 'codex', '--config-dir': self.home / '.codex'}), '--json')[1])['scope_sha256'])
+        return '--request', request, '--capabilities', evidence
+
+    def test_native_review_refuses_a_conflicting_review_model_setting(self):
+        argv = self.review('review_model = "review-b"\n')
+        code, out, err = self.main('select', *argv)
+        record = json.loads(out)
+        self.assertEqual((code, record['decision'], record['reasons']),
+                         (3, 'INCOMPLETE', ['review-model-override-conflict']))
+        self.assertEqual((record['selected'], record['digests'], 'binding' in record), (None, None, False))
+        self.assertIn('sets another review_model', err)
+        self.assertNotIn('To apply this plan', err)
+        for flags in ((), ('--json',)):
+            code, out, _ = self.main('preview', *argv, *flags)
+            self.assertEqual(code, 3)
+            self.assertIn('review-model-override-conflict', out)
+        kept = self.write(self.root / 'selection.json', json.dumps(record))
+        seen = self.write(self.root / 'observation.json', {})
+        self.assertEqual(self.main('verify', '--selection', kept, *argv, '--observation', seen)[0], 3)
+        self.assertFalse((self.root / 'ran').exists())
+
+    def test_native_review_accepts_no_or_the_same_review_model_setting(self):
+        for config in (None, f'review_model = "{MODEL}"\n', 'model = "main-b"\n'):
+            with self.subTest(config):
+                code, out, err = self.main('select', *self.review(config))
+                self.assertEqual((code, json.loads(out)['binding']['model']), (0, MODEL))
+                self.assertIn(f'through codex-review and request {MODEL} as the review model', err)
+        # The same setting does not concern another surface of that profile.
+        request, evidence = self.version_two(provider='codex', surface='codex-cli')
+        self.codex_config('review_model = "review-b"\n')
+        self.edit(evidence, scope_sha256=json.loads(self.main(*self.scope_argv(
+            **{'--provider': 'codex', '--config-dir': self.home / '.codex'}), '--json')[1])['scope_sha256'])
+        self.assertEqual(self.main('select', '--request', request, '--capabilities', evidence)[0], 0)
 
     def test_a_preview_request_is_never_an_enforceable_selection(self):
         request, evidence = self.version_two('preview')
