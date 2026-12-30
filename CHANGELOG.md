@@ -27,9 +27,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Opt-in model requests for the optional controller. A version 2 policy can name single
   provider and role pairs in `controller.enforce`. The provider adapter adds only the approved
   model and effort flags to those launches and reads the served model from the verified stream
-  (`06b0f34`). Codex streams name no served model, so a Codex pair can claim only the request.
-  All other controller runs inherit. STOP, permissions and independent review are unchanged. The
-  runtime digest changes, so an existing controller holds until an explicit `reconcile`.
+  (`06b0f34`). The engine selects before it claims an attempt, checks again before release and
+  accepts no commit or review verdict from a session whose model is contradicted or unproven
+  (`143ffbe`). A lost or unproven session is not repeated in the same context. Codex streams name
+  no served model, so a Codex pair can claim only the request. A missing or inactive policy, a
+  valid version 1 policy and an unlisted pair inherit. An invalid, unreadable or host-mismatched
+  policy holds every controller model launch. STOP, permissions and independent review are
+  unchanged. The runtime digest changes, so an existing controller holds until an explicit
+  `reconcile`. Tests are in `tests/codex/test_controller_model_policy.py`, and no live result is
+  recorded. See
+  [Owner-approved models](docs/PERSISTENT-DELIVERY.md#8-owner-approved-models-optional).
 
 - `--model-flags` in `scripts/check-provider-interfaces.py` (`7db15a1`). It decides the outcome
   by a separate check that help lists `--model` and `--effort` at its own checked versions. It

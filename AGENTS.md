@@ -69,8 +69,10 @@ without it both editions inherit configured models and effort. It selects only w
 already authorized provider and role, never accounts or providers, and never changes
 permissions, gates or reviewer independence. Version 1 covers attended runs only and never
 applies to the controller. The owner authorized one controller path, an active version 2
-policy whose `controller.enforce` list names the provider and role. Every other controller run
-inherits. Any further change to model or effort handling in `controller*.py` needs a separate
+policy whose `controller.enforce` list names the provider and role. A missing or inactive
+policy, a valid version 1 policy and an unlisted pair inherit. A malformed, unreadable or
+non-private policy, or an active version 2 policy for another machine or user, holds every
+controller model launch, including unlisted pairs. Any further change to model or effort handling in `controller*.py` needs a separate
 owner decision. The model preflight (`model_check.py check`) is a separate read-only step that
 reports configuration and never selects, enables or proves a model.
 

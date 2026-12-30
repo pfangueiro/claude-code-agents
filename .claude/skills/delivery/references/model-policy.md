@@ -28,7 +28,9 @@ commands.
 
 Every command except `select`, `verify` and `preferences` prints text, or JSON with `--json`.
 Those three always print JSON. The exit code is `0` for READY, PLAN_READY, INHERIT, PASS or a
-known scope, `1` for FAIL, `2` for a usage error and `3` for INCOMPLETE.
+known scope, `1` for FAIL, `2` for a usage error and `3` for INCOMPLETE. `status` exits `0` for a
+missing, inactive or active policy and `3` for an invalid one. An active policy for another
+machine or user also counts as invalid.
 
 New policies use version 2. Version 1 files keep working and are described in
 *Version 1 reference (legacy)* below. The entry point reads the version and calls the right
@@ -87,7 +89,8 @@ activate it.
 2. Add each exact model as a candidate with `"status": "candidate"`. It cannot be selected yet.
 3. Evaluate it on tasks you judge representative of one role and risk class (verified-handoff
    `references/agent-evaluation.md`). This runs a provider and may cost money, so it needs your
-   decision. Keep `result.json` and fill `evaluation` from it.
+   decision. Keep `result.json` and fill `evaluation` from it. Use its top-level `ended_at` as
+   `evaluated_at`.
 4. Review quality and cost yourself. Then set `"status": "approved"` and add `approval`.
 5. Put the candidate ID in the route for its provider, role and risk class.
 6. Run `scope --json` for the profile on this machine. Copy `components.machine_sha256` into
@@ -143,7 +146,10 @@ Schemas are closed, so an extra or missing key makes the file invalid. Times are
 | `controller.enforce` | Separate controller opt-in. See *Persistent controller*. |
 
 The suite, role and risk class are your statements about the evaluation. A file that contradicts
-the suite, role, effort or model is refused, and a silent one is not confirmed.
+the suite, role, risk class, effort or model is refused, and a silent one is not confirmed. When
+the file states a top-level `ended_at` or `evaluated_at`, it must be the same instant as the
+`evaluated_at` in your policy. The policy value is UTC and ends in `Z`. The file may spell that
+instant with another offset, but a date without an offset is refused.
 
 ## Record what this machine offers
 
@@ -228,7 +234,7 @@ python3 "$CHECK" select  --request request.json --capabilities capabilities.json
 | Decision | What to do |
 |---|---|
 | PLAN_READY | Start the run with exactly `binding.model` and `binding.effort` through the client's own options. Nothing was started for you. |
-| INHERIT | No active version 2 or version 1 policy applies. Use native settings and claim no selection. |
+| INHERIT | The policy is missing or inactive. Use native settings and claim no selection. An invalid policy is INCOMPLETE instead. |
 | INCOMPLETE | Not approved. Read the reasons and do not start it as a selected run. |
 
 A later route entry may be chosen when an earlier one is not eligible. The record then says
@@ -279,11 +285,34 @@ independent review of the work are separate.
 | `evidence-scope-mismatch` | Settings, profile, project or model variables changed | Run `scope` again and renew the evidence |
 | `evidence-stale` | Older than the policy allows | Observe again and write the new time |
 | `evaluation-stale` | The evaluation is older than the policy allows | Evaluate again and approve again |
+| `evaluation-date-contradicted` | `evaluated_at` is not the time stated in the result file | Use the real time from that file |
 | `account-reference-mismatch` | Approved for another account label | Review cost for this account |
 | `no-route` | Nothing is approved for this role and risk class | Approve a candidate for it |
 | `no-eligible-candidate` | Every candidate was refused | Read the reasons under `considered` |
+| `review-model-override-conflict` | The Codex profile or project sets another `review_model` | Its owner aligns or removes that setting, then renew the evidence |
+| `review-model-setting-unresolved` | The effective native review model could not be settled | Run `check --surface codex-review` for the same profile and project, correct the cause, then renew the evidence |
+| `review-system-config-not-read` | System Codex configuration exists on this host | See *Native Codex review on a managed host* |
 
 Renewing evidence means checking again. Changing only a time or digest defeats its purpose.
+
+**Native Codex review on a managed host.** `preview` and `select` notice a system Codex
+configuration file but do not read it. It could set another `review_model`, so a version 2
+`codex-review` plan stays INCOMPLETE while the file is present. This command shows the effective
+review model.
+
+```bash
+python3 "$CHECK" check --surface codex-review --probe --cli /absolute/path/to/codex \
+    --config-dir /path/to/profile --cwd /path/to/project
+```
+
+The check does not release the hold. Take its result to the administrator of the host and report
+the selection as INCOMPLETE. Do not remove or edit managed configuration to clear the hold. The
+hold belongs to native Codex review only. The persistent controller does not start that command
+and does not look for the system file.
+
+Some layers stay unknown even when a plan is ready. Managed device settings, endpoint settings and
+model variables outside the known list are not part of the scope digest. `check` names layers it
+knows it could not see. A result without such a note does not show that no other layer exists.
 
 **A model is retired or rejected.** First reconcile any effects of the failed run. Mark the model
 `"available": false` in the evidence for that profile, so that only another approved candidate in
@@ -677,16 +706,19 @@ evidence is old.
 This section covers both versions. Both installers export this skill's scripts, references and
 example policies. Installing or updating never creates, reads for approval or modifies the owner
 policy, request, evidence or artifacts, and never activates the policy. Updating this skill's
-guidance (`SKILL.md`, `references/task-contract.md`, `references/acceptance-by-task.md`) changes
-the persistent controller's runtime digest: an existing controller holds new execution until
-its owner reconciles explicitly under STOP. Nothing reconciles automatically.
+guidance (`SKILL.md`, `references/task-contract.md`, `references/acceptance-by-task.md`),
+`model_policy.py`, `model_routing.py` or the controller scripts changes the persistent
+controller's runtime digest. An existing controller then holds new execution until its owner
+reconciles explicitly under STOP. Nothing reconciles automatically.
 
 ## Persistent controller
 
 The optional persistent controller inherits the native configuration by default. An active policy
-for attended runs does not change that.
+for attended runs does not change that. A policy file that is malformed, unreadable, not private or
+active for another machine or user does. It holds every controller model launch, also for a
+provider and role you never listed, until you repair it or activate it for this host.
 
-- **Version 1** never applies to it. `select` for the `delivery-controller` surface is always
+- **Version 1** never applies to it, and a valid version 1 file leaves it on inheritance. `select` for the `delivery-controller` surface is always
   INCOMPLETE (`controller-unsupported`).
 - **Version 2** has a separate opt-in. Each `controller.enforce` entry names one provider and
   role (`implement` or `review`), a risk class (`null` means `critical`) and required
@@ -695,6 +727,13 @@ for attended runs does not change that.
   `~/.config/sdlc/model-evidence/PROVIDER.PROFILE_ID.json`.
 - For a controller plan, proof `served` is refused for every Codex model and for any explicit
   effort, because the native stream cannot show them. Use proof `request` there.
+- A model alias (`model-id-not-concrete`) or an effort the adapter does not send as named
+  (`model-effort-unsupported`) is refused before launch, whatever the evidence lists.
+  `provider-constraints-unavailable` means the installed adapter file could not be read.
+- The evidence matches one task worktree. The controller creates that worktree first and names it
+  when it refuses the launch, so record the evidence then and run again.
+- A released session that was lost, or whose model is contradicted or unproven, is not repeated in
+  the same controller context. Renewing evidence or deactivating the policy does not clear that.
 
 An `enforce` entry is a request to the controller, not proof that it was applied. Describe a
 controller run as model-selected only when its own retained record shows the binding. The operator

@@ -82,7 +82,11 @@ AGENTS.md and relevant source before relying on these notes.
   means a model was served. Exit codes are 0, 1 FAIL, 2 usage and 3 INCOMPLETE. Version 2 uses
   the same private policy file, binds activation to one machine and evidence to one profile,
   client and account label, and accepts proof `served` or `request`. It reaches the controller
-  only for pairs in `controller.enforce`. Everything else inherits.
+  only for pairs in `controller.enforce` (`controller_models.py`). A missing, inactive or valid
+  version 1 policy and an unlisted pair inherit. An invalid, unreadable or host-mismatched policy
+  holds every controller model launch. Controller evidence is one file per profile and matches
+  one worktree. A released strict session that is lost or unproven is not repeated in the same
+  context. See section 8 of the operator guide.
 - Opt-in model policy, version 1 (attended runs only): `delivery/scripts/model_policy.py` (stdlib, read-only JSON, exported by
   both installers inside the existing skill; skill counts unchanged, managed-file lists grow by
   the new resources) with `references/model-policy.md`
@@ -104,8 +108,8 @@ AGENTS.md and relevant source before relying on these notes.
   capability evidence are private-file inputs; selection, stream, observation and evaluation
   artifacts are caller-trusted retained files. `verify` compares metadata with the plan and
   proves neither emitted flags nor log provenance. The controller never applies a version 1 policy. Editing
-  delivery SKILL, task-contract or acceptance-by-task changes its runtime digest (explicit
-  reconcile).
+  delivery SKILL, task-contract, acceptance-by-task, `model_policy.py` or `model_routing.py`
+  changes its runtime digest (explicit reconcile).
 - Security review has one canonical clause: `## Security review` in
   `delivery/references/acceptance-by-task.md` (risk categories, one independent qualified
   reviewer that may also be the general verifier, scanner never substitutes, missing review
