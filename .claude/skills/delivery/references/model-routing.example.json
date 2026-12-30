@@ -1,6 +1,7 @@
 {
   "version": 2,
   "active": false,
+  "activation": null,
   "evidence_max_age_seconds": 3600,
   "evaluation_max_age_seconds": 2592000,
   "candidates": {
@@ -9,6 +10,7 @@
       "model": "REPLACE-WITH-CONCRETE-MODEL-ID",
       "effort": null,
       "proof": "served",
+      "capabilities": [],
       "status": "candidate",
       "evaluation": null,
       "approval": null
@@ -18,6 +20,7 @@
       "model": "REPLACE-WITH-CONCRETE-MODEL-ID",
       "effort": null,
       "proof": "request",
+      "capabilities": [],
       "status": "candidate",
       "evaluation": null,
       "approval": null

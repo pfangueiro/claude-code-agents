@@ -9,47 +9,82 @@ and remains the legacy interface. This module reuses its private-file and stream
 
 Owner policy (the same single file, ~/.config/sdlc/model-policy.json, mode within 0600)
     {"version": 2, "active": bool,
+     "activation": null or {"machine_sha256", "by", "at"},
      "evidence_max_age_seconds": 60..604800, "evaluation_max_age_seconds": 3600..31536000,
      "candidates": {ID: {"provider": "claude|codex", "model": concrete ID,
                          "effort": level or null, "proof": "served|request",
-                         "status": "candidate|approved|revoked",
-                         "evaluation": null or {"path", "sha256", "suite", "role",
+                         "capabilities": [tags], "status": "candidate|approved|revoked",
+                         "evaluation": null or {"path", "sha256", "suite", "role", "risk",
                                                 "effort", "evaluated_at"},
-                         "approval": null or {"by", "at", "cost_reviewed": true}}},
+                         "approval": null or {"by", "at", "cost_reviewed": true,
+                                              "account_ref"}}},
      "routes": {PROVIDER: {ROLE: {RISK: [candidate IDs in owner order]}}},
-     "controller": {"enforce": [{"provider", "role", "risk": null or RISK}]}}
-    Every schema is closed. An approved candidate needs an evaluation bound to its effort and
-    an approval with cost_reviewed true. "active" turns on attended selection. The separate
+     "controller": {"enforce": [{"provider", "role", "risk": null or RISK,
+                                 "capabilities": [tags]}]}}
+    Every schema is closed. An approved candidate needs an evaluation bound to its role, risk
+    class and effort, and a later approval with cost_reviewed true for one account_ref. A
+    candidate that is not approved is never selected. "active" turns on attended selection and
+    needs an activation naming this machine (machine_sha256 from status()). A policy copied to
+    another machine or user therefore selects nothing (policy-host-mismatch) until its owner
+    activates it there. Version 1 files are never read as version 2. The separate
     "controller.enforce" list opts single provider and role pairs in to controller
-    enforcement, at critical risk unless the entry names another class. Order is owner data.
-    No model name, order, price or successor is built in.
+    enforcement, at critical risk unless the entry names another class, with the capability
+    tags the controller requires. Order is owner data. No model name, order, price or
+    successor is built in.
+
+Surfaces
+    claude-cli, claude-agent, codex-review, codex-cli, codex-spawn, codex-fork and
+    delivery-controller. A request, its evidence and its observation must name the same
+    surface, and a native surface belongs to one provider. codex-review is the native review
+    command and is distinct from codex-cli. Only controller_plan declares
+    delivery-controller. A request file that names it is invalid.
 
 Request (private file, version 2)
     {"version": 2, "task_id", "source": {"kind", "value"}, "declared_by", "provider", "role",
-     "risk", "mode": "preview|enforce", "profile_id",
+     "risk", "mode": "preview|enforce", "profile_id", "surface", "capabilities": [tags],
      "scope": {"config_dir": absolute or null, "executable": absolute, "cwd": absolute}}
+    capabilities are required tags. A candidate lacking one is refused before selection.
 
-Capability evidence (private file, version 2, one provider profile on one machine)
-    {"version": 2, "provider", "profile_id", "observed_at", "observed_by",
-     "client_version": text or null, "scope_sha256", "account": "owner-confirmed|unknown",
+Capability evidence (private file, version 2, one provider profile and surface on one machine)
+    {"version": 2, "provider", "profile_id", "surface", "observed_at", "observed_by",
+     "client_version": text or null, "scope_sha256", "executable_sha256",
+     "account_ref", "account": "owner-confirmed|unknown",
      "billing": "owner-confirmed|unknown", "model_control", "effort_control",
      "models": {ID: {"available": bool|null, "resolves_to": ID|null, "efforts": [..]|null}}}
-    scope_sha256 comes from scope(). select and controller_plan recompute it locally on every
-    call, so a changed executable, settings file, profile or machine denies the plan. The
-    controller reads this file from evidence_path(provider, profile_id) in the owner HOME.
+    scope_sha256 and executable_sha256 come from scope(). select and controller_plan
+    recompute them locally on every call, so a changed machine, user, profile directory,
+    executable path or bytes, settings file, working directory or model environment denies
+    the plan. A changed client file is reported as client-executable-changed because the
+    recorded client_version no longer describes it. account_ref is an opaque label the owner
+    chooses for the signed-in account (for example "acct-main"), never an email, account id
+    or key. Cost approval applies to one account_ref only. No credential file is read, so an
+    account change is not detected here. The owner must record new evidence with another
+    account_ref after signing in elsewhere, and a changed OS user changes the scope digest.
+    The controller reads this file from evidence_path(provider, profile_id) in the owner HOME
+    and accepts it only with the delivery-controller surface.
 
 Observation (retained file, version 2)
-    {"version": 2, "selection_sha256", "provider", "observed_by", "requested_model",
-     "requested_effort", "adjusted_effort", "observed_model", "observed_effort",
-     "rerouted": bool|null, "terminal"}
+    {"version": 2, "selection_sha256", "provider", "surface", "observed_by",
+     "requested_model", "requested_effort", "adjusted_effort", "observed_model",
+     "observed_effort", "rerouted": bool|null, "terminal"}
 
 API
-    status(), preferences(), scope(), evidence_path(), select(), verify(), controller_plan().
+    status(), preferences(), scope(), evidence_path(), select(), verify(), controller_plan(),
+    controller_recheck(), controller_verify().
+    The owner HOME is the explicit home argument, otherwise HOME as model_policy.py resolves
+    it. It is never a provider configuration directory.
     select never launches. "preview" plans beside existing behavior and is never proof.
     "enforce" adds the binding a launch path must apply. verify reports requested,
     client_adjusted and observed separately. proof "served" passes only with an observed
     served model and any chosen effort. proof "request" passes without contradictions and
     claims "requested" only.
+    controller_plan refuses proof "served" for Codex and for any explicit effort before
+    launch, because a native stream proves neither, and then tries the next owner-ordered
+    candidate. A fixed model and effort for those cases is the explicit proof "request".
+    selection_sha256 covers decided_at, so a later plan has another one. Before release call
+    controller_recheck(binding, ...), which recomputes the plan now and compares
+    STABLE_BINDING (model, effort, proof and the policy, request and capabilities digests).
+    controller_plan(now=the retained decided_at) reproduces the whole binding exactly.
 """
 from __future__ import annotations
 
@@ -60,7 +95,7 @@ import importlib.util
 import os
 from pathlib import Path
 import platform
-import pwd
+import re
 import stat
 import sys
 
@@ -94,6 +129,7 @@ InputError = inputs.InputError
 
 SELECTION_SCHEMA = 'sdlc-model-selection/v2'
 RUN_CHECK_SCHEMA = 'sdlc-model-run-check/v2'
+RECHECK_SCHEMA = 'sdlc-model-recheck/v2'
 STATUS_SCHEMA = 'sdlc-model-routing-status/v2'
 SCOPE_SCHEMA = 'sdlc-model-scope/v2'
 PREFERENCES_SCHEMA = 'sdlc-model-preferences/v2'
@@ -106,22 +142,51 @@ DEFAULT_CONTROLLER_RISK = 'critical'
 MODES = ('preview', 'enforce')
 PROOFS = ('served', 'request')
 ATTESTATIONS = ('owner-confirmed', 'unknown')
+CONTROLLER_SURFACE = legacy.CONTROLLER_SURFACE
+# Exact invocation surfaces and the provider each belongs to. The controller surface serves
+# either provider and is declared by controller_plan alone.
+SURFACES = {'claude-cli': 'claude', 'claude-agent': 'claude', 'codex-review': 'codex',
+            'codex-cli': 'codex', 'codex-spawn': 'codex', 'codex-fork': 'codex',
+            CONTROLLER_SURFACE: None}
+# An opaque owner label for one signed-in account. Identifier shapes are refused.
+ACCOUNT_REF = re.compile(r'[a-z][a-z0-9-]{0,31}')
+ACCOUNT_REF_RAW = re.compile(r'^sk-|\d{5}|[0-9a-f]{12}')
 EVIDENCE_PARTS = ('.config', 'sdlc', 'model-evidence')
-POLICY_KEYS = ('version', 'active', 'evidence_max_age_seconds', 'evaluation_max_age_seconds',
-               'candidates', 'routes', 'controller')
-CANDIDATE_KEYS = ('provider', 'model', 'effort', 'proof', 'status', 'evaluation', 'approval')
-EVALUATION_KEYS = ('path', 'sha256', 'suite', 'role', 'effort', 'evaluated_at')
-APPROVAL_KEYS = ('by', 'at', 'cost_reviewed')
-ENFORCE_KEYS = ('provider', 'role', 'risk')
+POLICY_KEYS = ('version', 'active', 'activation', 'evidence_max_age_seconds',
+               'evaluation_max_age_seconds', 'candidates', 'routes', 'controller')
+ACTIVATION_KEYS = ('machine_sha256', 'by', 'at')
+CANDIDATE_KEYS = ('provider', 'model', 'effort', 'proof', 'capabilities', 'status',
+                  'evaluation', 'approval')
+EVALUATION_KEYS = ('path', 'sha256', 'suite', 'role', 'risk', 'effort', 'evaluated_at')
+APPROVAL_KEYS = ('by', 'at', 'cost_reviewed', 'account_ref')
+ENFORCE_KEYS = ('provider', 'role', 'risk', 'capabilities')
 REQUEST_KEYS = ('version', 'task_id', 'source', 'declared_by', 'provider', 'role', 'risk',
-                'mode', 'profile_id', 'scope')
+                'mode', 'profile_id', 'surface', 'capabilities', 'scope')
+REQUEST_SUMMARY = ('task_id', 'source', 'provider', 'role', 'risk', 'mode', 'profile_id',
+                   'surface', 'capabilities')
 SCOPE_KEYS = ('config_dir', 'executable', 'cwd')
-EVIDENCE_KEYS = ('version', 'provider', 'profile_id', 'observed_at', 'observed_by',
-                 'client_version', 'scope_sha256', 'account', 'billing', 'model_control',
-                 'effort_control', 'models')
-OBSERVATION_KEYS = ('version', 'selection_sha256', 'provider', 'observed_by',
+EVIDENCE_KEYS = ('version', 'provider', 'profile_id', 'surface', 'observed_at', 'observed_by',
+                 'client_version', 'scope_sha256', 'executable_sha256', 'account_ref',
+                 'account', 'billing', 'model_control', 'effort_control', 'models')
+OBSERVATION_KEYS = ('version', 'selection_sha256', 'provider', 'surface', 'observed_by',
                     'requested_model', 'requested_effort', 'adjusted_effort', 'observed_model',
                     'observed_effort', 'rerouted', 'terminal')
+BINDING_KEYS = ('model', 'effort', 'proof', 'policy_sha256', 'request_sha256',
+                'capabilities_sha256', 'selection_sha256')
+# Binding fields that do not depend on decided_at. A release recheck compares exactly these.
+STABLE_BINDING = BINDING_KEYS[:-1]
+# What an evaluation artifact may state about itself, and the declaration each must equal.
+ARTIFACT_CLAIMS = {'model': 'model', 'requested_model': 'model', 'suite': 'suite',
+                   'role': 'role', 'effort': 'effort'}
+# Environment variables that can change the effective model or effort. Only one digest over
+# their names and values is kept. No Codex variable is confirmed, so none is listed.
+MODEL_ENV = {'claude': ('ANTHROPIC_MODEL', 'ANTHROPIC_DEFAULT_FABLE_MODEL',
+                        'ANTHROPIC_DEFAULT_HAIKU_MODEL', 'ANTHROPIC_DEFAULT_OPUS_MODEL',
+                        'ANTHROPIC_DEFAULT_SONNET_MODEL', 'CLAUDE_CODE_SUBAGENT_MODEL',
+                        'CLAUDE_CODE_SUBAGENT_EFFORT', 'CLAUDE_CODE_EFFORT_LEVEL',
+                        'CLAUDE_CODE_DISABLE_MODEL_ACCESS_FALLBACK', 'CLAUDE_CODE_USE_BEDROCK',
+                        'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY'),
+             'codex': ()}
 SELECTION_KEYS = ('schema', 'decided_at', 'decision', 'reasons', 'mode', 'policy', 'request',
                   'capabilities', 'selected', 'considered', 'digests', 'executed',
                   'limitations')
@@ -139,12 +204,19 @@ LIMITATIONS = (
     'sandbox or boundary against the same OS user',
     'PLAN_READY is a plan: this module launches nothing and renders no flags',
     'the scope digest is a local attestation built from the host name, platform, user id, '
-    'executable bytes and provider settings files; it is not hardware or account proof, and '
-    'environment overrides and managed settings are outside it',
-    'account, billing and client version are owner statements in the evidence file; unknown '
-    'is never guessed from a profile or file name and always denies the plan',
-    'the evaluation suite, role, effort and date are owner declarations bound to a pinned '
-    'artifact digest; whether its tasks cover the routed work is the owner\'s judgment',
+    'profile directory, executable path, file identity and bytes, provider settings files, '
+    'working directory and listed model environment variables; it is not hardware or account '
+    'proof, and endpoint settings, managed settings and unlisted variables are outside it',
+    'account, billing, account_ref and client version are owner statements in the evidence '
+    'file; no credential file is read, so a changed sign-in is not detected, and unknown is '
+    'never guessed from a profile or file name and always denies the plan',
+    'the activation is an owner statement naming one machine digest; it keeps a copied policy '
+    'from selecting elsewhere and is not a signature',
+    'the evaluation suite, role, risk class, effort and date are owner declarations bound to '
+    'a pinned artifact digest; an artifact that states another value is refused, a silent one '
+    'is not confirmed, and coverage of the routed work is the owner\'s judgment',
+    'the controller refuses proof "served" for Codex and for any explicit effort before '
+    'launch; proof "request" for them is a request-only mode that claims no served identity',
     'proof "request" shows the selected request was planned and nothing observed '
     'contradicted it; it never shows the served model or an unobserved effort',
     'a native stream carries no requested flags and no effort; the caller links the actual '
@@ -156,8 +228,20 @@ LIMITATIONS = (
 # ---- primitives -------------------------------------------------------------------
 
 def _owner_home(home) -> str:
-    """The owner HOME from the account database, so a provider HOME override is ignored."""
-    return os.fspath(home) if home is not None else pwd.getpwuid(os.geteuid()).pw_dir
+    """The owner HOME: the explicit argument, otherwise HOME as model_policy.py resolves it.
+    A relative, unnormalizable or control-character value is refused, never guessed."""
+    text = os.fspath(home) if home is not None else os.path.expanduser('~')
+    if type(text) is not str or not os.path.isabs(text):
+        raise InputError('path', 'home must be an absolute path')
+    return inputs._abs_path(os.path.normpath(text), 'home')
+
+
+def _home_conflict(home, config_dir) -> bool:
+    """Whether the owner HOME is a provider configuration directory or lies inside one."""
+    if config_dir is None:
+        return False
+    owner, profile = os.path.realpath(_owner_home(home)), os.path.realpath(config_dir)
+    return owner == profile or owner.startswith(profile.rstrip('/') + '/')
 
 
 def _policy_file(home) -> Path:
@@ -183,16 +267,23 @@ def _text_digest(*parts: str) -> str:
     return hashlib.sha256('\0'.join(parts).encode('utf-8', 'surrogatepass')).hexdigest()
 
 
-def _executable_digest(path: str) -> str:
-    """sha256 of the resolved executable bytes, streamed. The file is never run."""
+def _machine_digest() -> str:
+    return _text_digest('sdlc-machine-v2', *_machine_parts())
+
+
+def _executable_digests(path: str) -> dict:
+    """Digests of the given and resolved path, the file identity and the streamed bytes of
+    one executable. The file is never run."""
+    resolved = os.path.realpath(path)
     flags = os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0)
     try:
-        fd = os.open(os.path.realpath(path), flags)
+        fd = os.open(resolved, flags)
     except OSError as err:
         raise InputError('file', 'executable unreadable') from err
     digest, total = hashlib.sha256(), 0
     try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
             raise InputError('file', 'executable must be a regular file')
         while chunk := os.read(fd, 1 << 20):
             total += len(chunk)
@@ -203,20 +294,35 @@ def _executable_digest(path: str) -> str:
         raise InputError('file', 'executable unreadable') from err
     finally:
         os.close(fd)
-    return digest.hexdigest()
+    return {'executable_path_sha256': _text_digest('sdlc-executable-path-v2', path, resolved),
+            'executable_sha256': digest.hexdigest(),
+            'install_sha256': _text_digest('sdlc-install-v2', resolved, str(info.st_dev),
+                                           str(info.st_ino), str(info.st_size))}
 
 
-def _settings_digest(directory: str, names) -> str:
-    """One digest over named settings files. A missing file is recorded as absent."""
+def _settings_digest(label: str, directory: str, names) -> str:
+    """One digest over the resolved directory and its named settings files. A missing file
+    is recorded as absent. A symlinked, unreadable or irregular one is refused."""
+    resolved = os.path.realpath(directory)
+    if not os.path.isdir(resolved):
+        raise InputError('path', 'settings directory is not a directory')
     states = []
     for name in names:
-        path = os.path.join(directory, name)
+        path = os.path.join(resolved, name)
         if not os.path.lexists(path):
             states.append('absent')
             continue
-        raw = inputs._read_regular(os.path.realpath(path), 'settings', MAX_SETTINGS_BYTES)
+        if os.path.realpath(path) != path:
+            raise InputError('file', 'settings must not be reached through a symlink')
+        raw = inputs._read_regular(path, 'settings', MAX_SETTINGS_BYTES)
         states.append(hashlib.sha256(raw).hexdigest())
-    return _text_digest(*names, *states)
+    return _text_digest(label, resolved, *names, *states)
+
+
+def _environment_digest(provider: str) -> str:
+    states = [f'{name}={os.environ[name]}' if name in os.environ else f'{name} absent'
+              for name in MODEL_ENV[provider]]
+    return _text_digest('sdlc-environment-v2', provider, *states)
 
 
 def _scope_components(provider, profile_id, config_dir, executable, cwd, home) -> dict:
@@ -224,23 +330,29 @@ def _scope_components(provider, profile_id, config_dir, executable, cwd, home) -
     inputs._match(profile_id, inputs.SAFE_ID, 'profile_id')
     inputs._abs_path(executable, 'executable')
     inputs._abs_path(cwd, 'cwd')
+    owner = _owner_home(home)
+    if _home_conflict(home, _optional(config_dir, inputs._abs_path, 'config_dir')):
+        raise InputError('path', 'home is a provider configuration directory')
     if config_dir is None:
-        config_dir = os.path.join(_owner_home(home), inputs.DEFAULT_CONFIG[provider][1])
-    inputs._abs_path(config_dir, 'config_dir')
-    if not os.path.isdir(cwd):
-        raise InputError('path', 'cwd is not a directory')
-    return {'machine_sha256': _text_digest('sdlc-machine-v2', *_machine_parts()),
-            'profile_sha256': _text_digest('sdlc-profile-v2', provider, profile_id),
-            'executable_sha256': _executable_digest(executable),
-            'settings_sha256': _settings_digest(config_dir, PROFILE_SETTINGS[provider]),
-            'workspace_sha256': _settings_digest(cwd, WORKSPACE_SETTINGS[provider])}
+        config_dir = os.path.join(owner, inputs.DEFAULT_CONFIG[provider][1])
+    return {'machine_sha256': _machine_digest(),
+            'profile_sha256': _text_digest('sdlc-profile-v2', provider, profile_id,
+                                           os.path.realpath(config_dir)),
+            **_executable_digests(executable),
+            'settings_sha256': _settings_digest('sdlc-settings-v2', config_dir,
+                                                PROFILE_SETTINGS[provider]),
+            'workspace_sha256': _settings_digest('sdlc-workspace-v2', cwd,
+                                                 WORKSPACE_SETTINGS[provider]),
+            'environment_sha256': _environment_digest(provider)}
 
 
 def scope(*, provider, profile_id, config_dir, executable, cwd, home=None) -> dict:
-    """Nonsecret fingerprint of the current machine, profile, executable and settings.
+    """Nonsecret fingerprint of the current machine, user, profile directory, executable,
+    settings, working directory and model environment.
 
-    The owner copies scope_sha256 into the capability evidence after checking the profile.
-    Every strict decision recomputes it. Only digests are returned, never a path or content."""
+    The owner copies scope_sha256 and components.executable_sha256 into the capability
+    evidence after checking the profile. Every strict decision recomputes them. Only digests
+    are returned, never a path, a value or content."""
     record = {'schema': SCOPE_SCHEMA, 'state': 'unknown', 'reasons': ['scope-unknown'],
               'scope_sha256': None, 'components': None,
               'trust': 'local host attestation, not hardware, account or billing proof'}
@@ -254,12 +366,31 @@ def scope(*, provider, profile_id, config_dir, executable, cwd, home=None) -> di
 
 # ---- schemas ----------------------------------------------------------------------
 
+def _account_ref(value, where: str) -> str:
+    """An opaque owner label. An email, a numeric or hexadecimal identifier or a key shape
+    is refused so that no raw account data is stored or digested."""
+    inputs._match(value, ACCOUNT_REF, where)
+    if ACCOUNT_REF_RAW.search(value):
+        raise InputError('schema', f'{where} must be an opaque label, not an identifier')
+    return value
+
+
+def _surface(value, provider: str, where: str, *, controller: bool) -> str:
+    """A surface of this provider. The controller surface is accepted or required by flag."""
+    surface = inputs._enum(value, tuple(SURFACES), where)
+    owner = SURFACES[surface]
+    if (owner is None and not controller) or owner not in (None, provider):
+        raise InputError('schema', f'{where} is not a surface of this provider here')
+    return surface
+
+
 def _validate_candidate(candidate, where: str) -> None:
     inputs._fields(candidate, CANDIDATE_KEYS, where)
     inputs._enum(candidate['provider'], PROVIDERS, f'{where}.provider')
     legacy._model(candidate['model'], f'{where}.model')
     effort = _optional(candidate['effort'], inputs._match, legacy.TOKEN, f'{where}.effort')
     inputs._enum(candidate['proof'], PROOFS, f'{where}.proof')
+    legacy._tags(candidate['capabilities'], f'{where}.capabilities')
     status = inputs._enum(candidate['status'], legacy.STATUSES, f'{where}.status')
     evaluation, approval = candidate['evaluation'], candidate['approval']
     if evaluation is not None:
@@ -268,6 +399,7 @@ def _validate_candidate(candidate, where: str) -> None:
         inputs._match(evaluation['sha256'], inputs.DIGEST, f'{where}.evaluation.sha256')
         inputs._match(evaluation['suite'], legacy.TOKEN, f'{where}.evaluation.suite')
         inputs._enum(evaluation['role'], ROLES, f'{where}.evaluation.role')
+        inputs._enum(evaluation['risk'], RISKS, f'{where}.evaluation.risk')
         _optional(evaluation['effort'], inputs._match, legacy.TOKEN,
                   f'{where}.evaluation.effort')
         if evaluation['effort'] != effort:
@@ -278,10 +410,14 @@ def _validate_candidate(candidate, where: str) -> None:
         inputs._text(approval['by'], f'{where}.approval.by', limit=200)
         inputs._timestamp(approval['at'], f'{where}.approval.at')
         inputs._bool(approval['cost_reviewed'], f'{where}.approval.cost_reviewed')
+        _account_ref(approval['account_ref'], f'{where}.approval.account_ref')
     if status == 'approved' and (evaluation is None or approval is None
                                  or not approval['cost_reviewed']):
         raise InputError('unauthorized', f'{where} is approved without an evaluation and an '
                                          'approval that reviewed cost')
+    if status == 'approved' and (legacy._moment(approval['at'], 'approval.at')
+                                 < legacy._moment(evaluation['evaluated_at'], 'evaluated_at')):
+        raise InputError('unauthorized', f'{where} was approved before its evaluation')
     if status == 'candidate' and approval is not None:
         raise InputError('unauthorized', f'{where} is a candidate carrying an approval')
 
@@ -315,6 +451,7 @@ def _validate_controller(controller, routes: dict) -> None:
         provider = inputs._enum(entry['provider'], PROVIDERS, 'enforce.provider')
         role = inputs._enum(entry['role'], CONTROLLER_ROLES, 'enforce.role')
         risk = _optional(entry['risk'], inputs._enum, RISKS, 'enforce.risk')
+        legacy._tags(entry['capabilities'], 'enforce.capabilities')
         if not routes.get(provider, {}).get(role, {}).get(risk or DEFAULT_CONTROLLER_RISK):
             raise InputError('schema', 'policy.controller.enforce names a pair with no route')
         pairs.append(f'{provider}/{role}')
@@ -327,6 +464,14 @@ def validate_policy(data) -> dict:
     if type(data['version']) is not int or data['version'] != VERSION:
         raise InputError('unsupported', 'policy.version must be the integer 2')
     inputs._bool(data['active'], 'policy.active')
+    activation = data['activation']
+    if activation is not None:
+        inputs._fields(activation, ACTIVATION_KEYS, 'policy.activation')
+        inputs._match(activation['machine_sha256'], inputs.DIGEST, 'activation.machine_sha256')
+        inputs._text(activation['by'], 'policy.activation.by', limit=200)
+        inputs._timestamp(activation['at'], 'policy.activation.at')
+    elif data['active']:
+        raise InputError('unauthorized', 'policy is active without an activation')
     inputs._int(data['evidence_max_age_seconds'], 60, 604800, 'policy.evidence_max_age_seconds')
     inputs._int(data['evaluation_max_age_seconds'], 3600, 31536000,
                 'policy.evaluation_max_age_seconds')
@@ -341,8 +486,9 @@ def validate_policy(data) -> dict:
     return copy.deepcopy(data)
 
 
-def _validate_core(data, where: str) -> None:
-    """Fields shared by a request file and the controller's in-memory declaration."""
+def _validate_core(data, where: str, *, controller: bool = False) -> None:
+    """Fields shared by a request file and the controller's in-memory declaration. Only the
+    controller's declaration may, and must, name the controller surface."""
     inputs._match(data['task_id'], inputs.SAFE_ID, f'{where}.task_id')
     source = inputs._fields(data['source'], legacy.SOURCE_KEYS, f'{where}.source')
     kind = inputs._enum(source['kind'], tuple(legacy.SOURCE_KINDS), f'{where}.source.kind')
@@ -353,6 +499,11 @@ def _validate_core(data, where: str) -> None:
     inputs._enum(data['risk'], RISKS, f'{where}.risk')
     inputs._enum(data['mode'], MODES, f'{where}.mode')
     inputs._match(data['profile_id'], inputs.SAFE_ID, f'{where}.profile_id')
+    surface = _surface(data['surface'], data['provider'], f'{where}.surface',
+                       controller=controller)
+    if controller and surface != CONTROLLER_SURFACE:
+        raise InputError('schema', f'{where}.surface must be the controller surface')
+    legacy._tags(data['capabilities'], f'{where}.capabilities')
     paths = inputs._fields(data['scope'], SCOPE_KEYS, f'{where}.scope')
     _optional(paths['config_dir'], inputs._abs_path, f'{where}.scope.config_dir')
     inputs._abs_path(paths['executable'], f'{where}.scope.executable')
@@ -373,12 +524,15 @@ def validate_evidence(data) -> dict:
     inputs._fields(data, EVIDENCE_KEYS, 'capabilities')
     if type(data['version']) is not int or data['version'] != VERSION:
         raise InputError('unsupported', 'capabilities.version must be the integer 2')
-    inputs._enum(data['provider'], PROVIDERS, 'capabilities.provider')
+    provider = inputs._enum(data['provider'], PROVIDERS, 'capabilities.provider')
     inputs._match(data['profile_id'], inputs.SAFE_ID, 'capabilities.profile_id')
+    _surface(data['surface'], provider, 'capabilities.surface', controller=True)
     legacy._moment(data['observed_at'], 'capabilities.observed_at')
     inputs._text(data['observed_by'], 'capabilities.observed_by', limit=200)
     _optional(data['client_version'], inputs._text, 'capabilities.client_version')
     inputs._match(data['scope_sha256'], inputs.DIGEST, 'capabilities.scope_sha256')
+    inputs._match(data['executable_sha256'], inputs.DIGEST, 'capabilities.executable_sha256')
+    _account_ref(data['account_ref'], 'capabilities.account_ref')
     inputs._enum(data['account'], ATTESTATIONS, 'capabilities.account')
     inputs._enum(data['billing'], ATTESTATIONS, 'capabilities.billing')
     inputs._enum(data['model_control'], legacy.MODEL_CONTROLS, 'capabilities.model_control')
@@ -401,7 +555,8 @@ def validate_observation(data) -> dict:
     if type(data['version']) is not int or data['version'] != VERSION:
         raise InputError('unsupported', 'observation.version must be the integer 2')
     inputs._match(data['selection_sha256'], inputs.DIGEST, 'observation.selection_sha256')
-    inputs._enum(data['provider'], PROVIDERS, 'observation.provider')
+    provider = inputs._enum(data['provider'], PROVIDERS, 'observation.provider')
+    _surface(data['surface'], provider, 'observation.surface', controller=True)
     inputs._text(data['observed_by'], 'observation.observed_by', limit=200)
     for key in ('requested_model', 'observed_model'):
         _optional(data[key], legacy._model, f'observation.{key}')
@@ -415,15 +570,18 @@ def validate_observation(data) -> dict:
 # ---- owner policy -------------------------------------------------------------------
 
 def load_policy(home=None) -> dict:
-    """{'state': missing|invalid|inactive|active, 'version', 'policy', 'sha256'}. The file is
-    re-read on every call, so a revocation or rollback applies to the next decision."""
-    state = {'state': 'invalid', 'version': None, 'policy': None, 'sha256': None}
-    path = _policy_file(home)
+    """{'state': missing|invalid|inactive|active, 'reason', 'version', 'policy', 'sha256'}.
+    The file is re-read on every call, so a revocation or rollback applies to the next
+    decision. An active version 2 policy activated for another machine or user is invalid
+    with the reason policy-host-mismatch, so a copied file selects nothing."""
+    state = {'state': 'invalid', 'reason': 'policy-invalid', 'version': None, 'policy': None,
+             'sha256': None}
     try:
+        path = _policy_file(home)
         os.lstat(path)
     except FileNotFoundError:
-        return dict(state, state='missing')
-    except OSError:
+        return dict(state, state='missing', reason='policy-missing')
+    except (InputError, OSError):
         return state
     try:
         raw = inputs._read_regular(inputs.private_file(path), 'model policy',
@@ -437,12 +595,28 @@ def load_policy(home=None) -> dict:
             policy = validate_policy(data)
     except InputError:
         return state
-    return dict(state, state='active' if policy['active'] else 'inactive',
-                version=policy['version'], policy=policy)
+    if not policy['active']:
+        return dict(state, state='inactive', reason='policy-inactive',
+                    version=policy['version'], policy=policy)
+    if (policy['version'] == VERSION
+            and policy['activation']['machine_sha256'] != _machine_digest()):
+        return dict(state, reason='policy-host-mismatch', version=VERSION)
+    return dict(state, state='active', reason=None, version=policy['version'], policy=policy)
 
 
 def _policy_summary(state: dict) -> dict:
     return {'state': state['state'], 'version': state['version'], 'sha256': state['sha256']}
+
+
+def _gate(state: dict, record: dict):
+    """The record that ends a decision before any request is read, or None to continue."""
+    if state['state'] in ('missing', 'inactive'):
+        return dict(record, decision='INHERIT', reasons=[state['reason']])
+    if state['state'] == 'invalid':
+        return dict(record, reasons=[state['reason']])
+    if state['version'] != VERSION:
+        return dict(record, decision='INHERIT', reasons=['policy-legacy'])
+    return None
 
 
 def _enforced(policy: dict) -> list:
@@ -453,9 +627,11 @@ def _enforced(policy: dict) -> list:
 def status(*, home=None) -> dict:
     """Read-only state of the owner policy and its controller opt-ins."""
     state = load_policy(home)
-    record = {'schema': STATUS_SCHEMA, **_policy_summary(state), 'controller_enforce': [],
+    reasons = [state['reason']] if state['state'] == 'invalid' else []
+    record = {'schema': STATUS_SCHEMA, **_policy_summary(state), 'reasons': reasons,
+              'machine_sha256': _machine_digest(), 'controller_enforce': [],
               'candidates': None, 'limitations': list(LIMITATIONS)}
-    if state['version'] != VERSION:
+    if state['policy'] is None or state['version'] != VERSION:
         return record
     policy = state['policy']
     counts = {name: 0 for name in legacy.STATUSES}
@@ -471,7 +647,7 @@ def preferences(*, home=None) -> dict:
     state = load_policy(home)
     record = {'schema': PREFERENCES_SCHEMA, 'active': False, 'authority': 'none',
               'preferences': {}}
-    if state['version'] != VERSION:
+    if state['policy'] is None or state['version'] != VERSION:
         return record
     policy = state['policy']
     for provider, roles in policy['routes'].items():
@@ -485,27 +661,69 @@ def preferences(*, home=None) -> dict:
 
 # ---- decision -----------------------------------------------------------------------
 
-def _evaluation_reasons(candidate: dict, role: str, policy: dict, now) -> list[str]:
+def _artifact_reason(candidate: dict) -> str | None:
+    """Why the pinned artifact does not support this candidate. Beside the legacy checks
+    (digest, PASS, every trial on the bound model) an explicit statement of another model,
+    suite, role or effort anywhere in the artifact is a contradiction. Silence is not."""
+    evaluation = candidate['evaluation']
+    try:
+        raw = legacy._read_artifact(evaluation['path'], 'evaluation artifact',
+                                    legacy.MAX_EVALUATION_BYTES)
+    except InputError:
+        return 'evaluation-unavailable'
+    if hashlib.sha256(raw).hexdigest() != evaluation['sha256']:
+        return 'evaluation-digest-mismatch'
+    try:
+        data = inputs._parse_json(raw, 'evaluation artifact')
+    except InputError:
+        return 'evaluation-malformed'
+    verdict = legacy._evaluation_verdict(data, candidate['model'])
+    if verdict:
+        return verdict
+    declared = dict(evaluation, model=candidate['model'])
+    for item in (data, *data['results']):
+        for key, field in ARTIFACT_CLAIMS.items():
+            if item.get(key) is not None and item[key] != declared[field]:
+                return f'evaluation-{field}-contradicted'
+    return None
+
+
+def _evaluation_reasons(candidate: dict, request: dict, policy: dict, now) -> list[str]:
     evaluation = candidate['evaluation']
     reasons = []
-    if evaluation['role'] != role:
+    if evaluation['role'] != request['role']:
         reasons.append('evaluation-role-mismatch')
+    if evaluation['risk'] != request['risk']:
+        reasons.append('evaluation-risk-mismatch')
     evaluated_at = legacy._moment(evaluation['evaluated_at'], 'evaluated_at')
     if evaluated_at > now + inputs.CLOCK_SKEW:
         reasons.append('evaluation-future')
     elif (now - evaluated_at).total_seconds() > policy['evaluation_max_age_seconds']:
         reasons.append('evaluation-stale')
-    artifact = legacy.check_evaluation({'path': evaluation['path'],
-                                        'sha256': evaluation['sha256'],
-                                        'model': candidate['model']})
+    artifact = _artifact_reason(candidate)
     return reasons + ([artifact] if artifact else [])
 
 
-def candidate_reasons(candidate: dict, role: str, evidence: dict, policy: dict, now) -> list:
+def _proof_reasons(candidate: dict, request: dict) -> list[str]:
+    """Why the controller cannot prove what this candidate promises. A native stream names
+    no served Codex model and no effort, so such a plan is refused before any launch."""
+    if request['surface'] != CONTROLLER_SURFACE or candidate['proof'] != 'served':
+        return []
+    reasons = ['served-model-unprovable'] if candidate['provider'] == 'codex' else []
+    return reasons + (['served-effort-unprovable'] if candidate['effort'] is not None else [])
+
+
+def candidate_reasons(candidate: dict, request: dict, evidence: dict, policy: dict,
+                      now) -> list:
     """Every reason one candidate is not eligible now (empty when eligible)."""
     if candidate['status'] != 'approved':
         return [f'candidate-{candidate["status"]}']
-    reasons = _evaluation_reasons(candidate, role, policy, now)
+    reasons = _proof_reasons(candidate, request)
+    reasons += _evaluation_reasons(candidate, request, policy, now)
+    if set(request['capabilities']) - set(candidate['capabilities']):
+        reasons.append('capability-missing')
+    if candidate['approval']['account_ref'] != evidence['account_ref']:
+        reasons.append('account-reference-mismatch')
     seen = evidence['models'].get(candidate['model'])
     if seen is None:
         reasons.append('model-support-unknown')
@@ -529,17 +747,22 @@ def candidate_reasons(candidate: dict, role: str, evidence: dict, policy: dict, 
     return reasons
 
 
-def _evidence_reason(policy: dict, request: dict, evidence, scope_sha, now) -> str | None:
-    """The first reason the host evidence cannot support any plan for this request."""
+def _evidence_reason(policy: dict, request: dict, evidence, current: dict, now) -> str | None:
+    """The first reason the host evidence cannot support any plan for this request.
+    ``current`` is the scope() record recomputed for this call."""
     if evidence is None:
         return 'capabilities-missing'
     if evidence['provider'] != request['provider']:
         return 'evidence-provider-mismatch'
     if evidence['profile_id'] != request['profile_id']:
         return 'evidence-profile-mismatch'
-    if scope_sha is None:
+    if evidence['surface'] != request['surface']:
+        return 'evidence-surface-mismatch'
+    if current['scope_sha256'] is None:
         return 'scope-unknown'
-    if evidence['scope_sha256'] != scope_sha:
+    if evidence['executable_sha256'] != current['components']['executable_sha256']:
+        return 'client-executable-changed'
+    if evidence['scope_sha256'] != current['scope_sha256']:
         return 'evidence-scope-mismatch'
     observed_at = legacy._moment(evidence['observed_at'], 'observed_at')
     if observed_at > now + inputs.CLOCK_SKEW:
@@ -557,10 +780,11 @@ def _evidence_reason(policy: dict, request: dict, evidence, scope_sha, now) -> s
     return None
 
 
-def decide(policy: dict, request: dict, evidence, scope_sha, now) -> dict:
+def decide(policy: dict, request: dict, evidence, current: dict, now) -> dict:
     """Decision for an active validated policy. Only the request's provider, role, exact risk
-    class and profile are used, in owner order. No other class, profile or account is tried."""
-    blocked = _evidence_reason(policy, request, evidence, scope_sha, now)
+    class, surface and profile are used, in owner order. No other class, surface, profile or
+    account is tried."""
+    blocked = _evidence_reason(policy, request, evidence, current, now)
     if blocked:
         return {'decision': 'INCOMPLETE', 'reasons': [blocked], 'selected': None,
                 'considered': []}
@@ -572,7 +796,7 @@ def decide(policy: dict, request: dict, evidence, scope_sha, now) -> dict:
     considered = []
     for index, candidate_id in enumerate(route):
         candidate = policy['candidates'][candidate_id]
-        reasons = candidate_reasons(candidate, request['role'], evidence, policy, now)
+        reasons = candidate_reasons(candidate, request, evidence, policy, now)
         considered.append({'candidate': candidate_id, 'eligible': not reasons,
                            'reasons': reasons})
         if not reasons:
@@ -598,18 +822,18 @@ def _record(now, state: dict) -> dict:
 def _plan(record: dict, state: dict, request: dict, request_sha: str, evidence,
           evidence_sha, now) -> dict:
     """Fill one record from validated inputs. The scope is recomputed here on every call."""
-    paths = request['scope']
-    scope_sha = scope(provider=request['provider'], profile_id=request['profile_id'],
-                      home=state['home'], **paths)['scope_sha256']
-    summary = {key: request[key] for key in ('task_id', 'source', 'provider', 'role', 'risk',
-                                             'mode', 'profile_id')}
+    current = scope(provider=request['provider'], profile_id=request['profile_id'],
+                    home=state['home'], **request['scope'])
+    scope_sha = current['scope_sha256']
+    summary = {key: request[key] for key in REQUEST_SUMMARY}
     record.update(mode=request['mode'],
                   request=dict(summary, scope_sha256=scope_sha, sha256=request_sha))
     if evidence is not None:
-        record['capabilities'] = {'observed_at': evidence['observed_at'],
+        record['capabilities'] = {'surface': evidence['surface'],
+                                  'observed_at': evidence['observed_at'],
                                   'client_version': evidence['client_version'],
                                   'sha256': evidence_sha}
-    record.update(decide(state['policy'], request, evidence, scope_sha, now))
+    record.update(decide(state['policy'], request, evidence, current, now))
     if record['decision'] != 'PLAN_READY':
         return record
     selected = record['selected']
@@ -630,12 +854,9 @@ def select(request_path, evidence_path=None, *, home=None, now=None) -> dict:
     now = now or legacy._now()
     state = dict(load_policy(home), home=home)
     record = _record(now, state)
-    if state['state'] in ('missing', 'inactive'):
-        return dict(record, decision='INHERIT', reasons=[f'policy-{state["state"]}'])
-    if state['state'] == 'invalid':
-        return dict(record, reasons=['policy-invalid'])
-    if state['version'] != VERSION:
-        return dict(record, decision='INHERIT', reasons=['policy-legacy'])
+    ended = _gate(state, record)
+    if ended is not None:
+        return ended
     try:
         request, request_sha = legacy._read_private_json(request_path, 'request',
                                                          validate_request)
@@ -655,16 +876,25 @@ def controller_plan(*, provider, role, profile_id, config_dir, executable, cwd, 
                     source, home=None, now=None) -> dict:
     """Plan for one controller dispatch. INHERIT unless the owner policy is an active version
     2 policy that opts this provider and role in. Then the plan is strict for every profile
-    of that pair, at the opted-in risk class, and PLAN_READY carries the launch binding."""
+    of that pair, at the opted-in risk class, and PLAN_READY carries the launch binding.
+
+    The request is declared here with the delivery-controller surface and the capability
+    tags of the opt-in entry. A candidate whose proof "served" a native stream cannot show
+    (any Codex model, any explicit effort) is refused before launch and the next
+    owner-ordered candidate is tried. An owner HOME that is a provider configuration
+    directory is refused (home-unsafe) instead of being read as an absent policy."""
     now = now or legacy._now()
+    try:
+        unsafe = _home_conflict(home, config_dir)
+    except (InputError, OSError, TypeError, ValueError):
+        unsafe = True
     state = dict(load_policy(home), home=home)
     record = _record(now, state)
-    if state['state'] in ('missing', 'inactive'):
-        return dict(record, decision='INHERIT', reasons=[f'policy-{state["state"]}'])
-    if state['state'] == 'invalid':
-        return dict(record, reasons=['policy-invalid'])
-    if state['version'] != VERSION:
-        return dict(record, decision='INHERIT', reasons=['policy-legacy'])
+    if unsafe:
+        return dict(record, reasons=['home-unsafe'])
+    ended = _gate(state, record)
+    if ended is not None:
+        return ended
     if provider not in PROVIDERS or role not in CONTROLLER_ROLES:
         return dict(record, reasons=['request-invalid'])
     entry = next((item for item in _enforced(state['policy'])
@@ -675,9 +905,11 @@ def controller_plan(*, provider, role, profile_id, config_dir, executable, cwd, 
                'source': {'kind': 'git-sha', 'value': source},
                'declared_by': 'delivery-controller', 'provider': provider, 'role': role,
                'risk': entry['risk'], 'mode': 'enforce', 'profile_id': profile_id,
+               'surface': CONTROLLER_SURFACE, 'capabilities': list(entry['capabilities']),
                'scope': {'config_dir': config_dir, 'executable': executable, 'cwd': cwd}}
     try:
-        validate_request(request)
+        inputs._fields(request, REQUEST_KEYS, 'request')
+        _validate_core(request, 'request', controller=True)
         request_sha = inputs.canonical_digest(request)
         target = evidence_path(provider, profile_id, home=home)
     except InputError:
@@ -726,8 +958,10 @@ def _evaluation_view(considered):
     return view
 
 
-def _observe(selected: dict, selection_sha, stream_path, observation_path) -> tuple:
-    """(observed fields, reasons they are incomplete). Unknown stays null."""
+def _observe(selected: dict, surface: str, selection_sha, stream_path,
+             observation_path) -> tuple:
+    """(observed fields, reasons they are incomplete). Unknown stays null, and source stays
+    null when nothing usable was supplied."""
     observed = {'source': None, 'requested_model': None, 'requested_effort': None,
                 'adjusted_effort': None, 'model': None, 'executed_models': [],
                 'effort': None, 'rerouted': None, 'terminal': 'unknown'}
@@ -736,6 +970,8 @@ def _observe(selected: dict, selection_sha, stream_path, observation_path) -> tu
     if stream_path is not None:
         native, problems = legacy._observe(selected['provider'], '', selection_sha,
                                            stream_path, None)
+        if native['source'] is None:
+            return observed, problems
         observed.update(source='native-stream', model=native['model'],
                         executed_models=native['executed_models'],
                         terminal=native['terminal'])
@@ -750,6 +986,8 @@ def _observe(selected: dict, selection_sha, stream_path, observation_path) -> tu
         reasons.append('observation-not-bound')
     if data['provider'] != selected['provider']:
         reasons.append('observation-provider-mismatch')
+    if data['surface'] != surface:
+        reasons.append('observation-surface-mismatch')
     model = data['observed_model']
     observed.update(source='host-observation', requested_model=data['requested_model'],
                     requested_effort=data['requested_effort'],
@@ -782,7 +1020,7 @@ def _compare(selected: dict, observed: dict) -> tuple[list[str], list[str]]:
     if effort is not None and observed['effort'] not in (None, effort):
         failures.append('observed-effort-mismatch')
     if selected['proof'] == 'served':
-        if observed['model'] is None and not executed:
+        if observed['model'] is None:
             gaps.append('observed-model-unknown')
         if effort is not None and observed['effort'] is None:
             gaps.append('observed-effort-unknown')
@@ -791,14 +1029,9 @@ def _compare(selected: dict, observed: dict) -> tuple[list[str], list[str]]:
     return failures, gaps
 
 
-def verify(selection_path, request_path, evidence_path=None, *, stream_path=None,
-           observation_path=None, home=None, now=None) -> dict:
-    """Check one run against its retained enforce selection.
-
-    The owner policy, request and evidence are re-read and the record is recomputed at its
-    decision time, so a changed policy, revocation, evidence or scope cannot be carried by an
-    old record. PASS needs a successful terminal and no contradiction, plus the observed
-    served model and chosen effort when proof is "served". claim says what PASS asserts."""
+def _check_run(retained, recompute, drift, stream_path, observation_path, now) -> dict:
+    """Judge one run against a retained enforce record. ``recompute(decided_at)`` returns the
+    record the current inputs give at that time and ``drift()`` names changed input files."""
     now = now or legacy._now()
     record = {'schema': RUN_CHECK_SCHEMA, 'checked_at': legacy._stamp(now),
               'outcome': 'INCOMPLETE', 'reasons': [], 'claim': None, 'served_verified': False,
@@ -806,8 +1039,6 @@ def verify(selection_path, request_path, evidence_path=None, *, stream_path=None
               'fallback_used': None, 'selection_sha256': None,
               'limitations': list(LIMITATIONS)}
     try:
-        raw = legacy._read_artifact(selection_path, 'selection', legacy.MAX_SELECTION_BYTES)
-        retained = inputs._parse_json(raw, 'selection')
         decided_at = _retained(retained)
     except InputError:
         return dict(record, reasons=['selection-invalid'])
@@ -817,10 +1048,10 @@ def verify(selection_path, request_path, evidence_path=None, *, stream_path=None
         return dict(record, reasons=['selection-preview-only'])
     if decided_at > now + inputs.CLOCK_SKEW:
         return dict(record, reasons=['selection-time-future'])
-    drift = _drift(retained, request_path, evidence_path, home)
-    if drift:
-        return dict(record, reasons=drift)
-    current = select(request_path, evidence_path, home=home, now=decided_at)
+    changed = drift()
+    if changed:
+        return dict(record, reasons=changed)
+    current = recompute(decided_at)
     if any(not legacy._same(retained.get(key), current.get(key)) for key in SELECTION_DERIVED):
         before, after = (_evaluation_view(item['considered']) for item in (retained, current))
         if before is not None and any(before[name] != after[name]
@@ -831,15 +1062,73 @@ def verify(selection_path, request_path, evidence_path=None, *, stream_path=None
         return dict(record, outcome='FAIL', reasons=['selection-record-mismatch'])
     selected = current['selected']
     selection_sha = current['digests']['selection_sha256']
-    observed, problems = _observe(selected, selection_sha, stream_path, observation_path)
+    observed, problems = _observe(selected, current['request']['surface'], selection_sha,
+                                  stream_path, observation_path)
+    record.update(proof=selected['proof'], fallback_used=selected['fallback'],
+                  requested={'model': selected['model'], 'effort': selected['effort']},
+                  selection_sha256=selection_sha)
+    if observed['source'] is None:
+        return dict(record, reasons=problems)
     failures, gaps = _compare(selected, observed)
     gaps = problems + gaps
     outcome = 'FAIL' if failures else 'INCOMPLETE' if gaps else 'PASS'
     served = outcome == 'PASS' and selected['proof'] == 'served'
     claim = None if outcome != 'PASS' else 'served' if served else 'requested'
     return dict(record, outcome=outcome, reasons=failures + gaps, claim=claim,
-                served_verified=served, proof=selected['proof'],
-                requested={'model': selected['model'], 'effort': selected['effort']},
-                client_adjusted={'effort': observed['adjusted_effort'] or 'unknown'},
-                observed=observed, fallback_used=selected['fallback'],
-                selection_sha256=selection_sha)
+                served_verified=served, observed=observed,
+                client_adjusted={'effort': observed['adjusted_effort'] or 'unknown'})
+
+
+def verify(selection_path, request_path, evidence_path=None, *, stream_path=None,
+           observation_path=None, home=None, now=None) -> dict:
+    """Check one run against its retained enforce selection.
+
+    The owner policy, request and evidence are re-read and the record is recomputed at its
+    decision time, so a changed policy, revocation, evidence, surface or scope cannot be
+    carried by an old record, even when every input file is byte-identical. PASS needs a
+    successful terminal and no contradiction, plus the observed served model and chosen
+    effort when proof is "served". Unknown is never a match. claim says what PASS asserts."""
+    try:
+        raw = legacy._read_artifact(selection_path, 'selection', legacy.MAX_SELECTION_BYTES)
+        retained = inputs._parse_json(raw, 'selection')
+    except InputError:
+        retained = None
+    return _check_run(
+        retained, lambda moment: select(request_path, evidence_path, home=home, now=moment),
+        lambda: _drift(retained, request_path, evidence_path, home),
+        stream_path, observation_path, now)
+
+
+def controller_recheck(binding, *, home=None, now=None, **dispatch) -> dict:
+    """Recompute a controller plan now and compare it with a binding applied at launch.
+
+    ``dispatch`` holds the controller_plan arguments of that launch. selection_sha256 covers
+    decided_at and therefore differs on every later plan, so only STABLE_BINDING is compared.
+    PASS means the same model, effort, proof, policy, request and evidence still plan. FAIL
+    names each drifted field. INCOMPLETE means no plan holds now. Nothing is launched."""
+    now = now or legacy._now()
+    record = {'schema': RECHECK_SCHEMA, 'checked_at': legacy._stamp(now),
+              'outcome': 'INCOMPLETE', 'reasons': [], 'binding': None}
+    if (type(binding) is not dict or set(binding) != set(BINDING_KEYS)
+            or type(binding['effort']) not in (str, type(None))
+            or any(type(binding[key]) is not str for key in BINDING_KEYS if key != 'effort')):
+        return dict(record, reasons=['binding-invalid'])
+    current = controller_plan(home=home, now=now, **dispatch)
+    if current['decision'] != 'PLAN_READY':
+        return dict(record, reasons=['plan-not-reproducible', *current['reasons']])
+    drift = [f'{key.removesuffix("_sha256")}-drift' for key in STABLE_BINDING
+             if binding[key] != current['binding'][key]]
+    return dict(record, outcome='FAIL' if drift else 'PASS', reasons=drift,
+                binding=current['binding'])
+
+
+def controller_verify(plan, *, stream_path=None, observation_path=None, home=None, now=None,
+                      **dispatch) -> dict:
+    """Check one controller run against the plan record retained for its attempt.
+
+    ``plan`` is the parsed controller_plan record and ``dispatch`` its arguments. The plan is
+    recomputed at its decision time from the current policy, evidence and scope, so drift or
+    an edited record cannot pass. The outcome follows verify(): a native stream can show a
+    served Claude model only, never an effort and never a Codex model."""
+    return _check_run(plan, lambda moment: controller_plan(home=home, now=moment, **dispatch),
+                      lambda: [], stream_path, observation_path, now)
