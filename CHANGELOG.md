@@ -40,6 +40,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   recorded. See
   [Owner-approved models](docs/PERSISTENT-DELIVERY.md#8-owner-approved-models-optional).
 
+- Local settings hold for approved Claude requests in version 2 of the model policy (`66e73b2`).
+  Selection now parses the visible Claude settings and listed variables. It refuses a fixed effort
+  that they override, cap or leave unsettled, and a Claude agent call whose forced subagent model
+  differs or cannot be settled. The controller repeats the effort check before release. No client is
+  started, and managed settings and launch flags stay outside the check. Candidates with a `null`
+  effort skip the effort check, and default inheritance and version 1 are unchanged. Claude evidence
+  recorded earlier must be renewed because the listed variables grew. `model_claude.py` joins the
+  controller runtime digest, so an existing controller holds until an explicit `reconcile`. The
+  [model policy guide](.claude/skills/delivery/references/model-policy.md#when-local-settings-defeat-an-approval)
+  gives an owner action for each of the six reasons. Tests are in `tests/codex/test_model_routing.py`.
+
+- Concrete profile folder for new version 2 attended model requests. `scope.config_dir` must be an
+  absolute path and no longer accepts `null`, which could describe one profile while the run used
+  another. Start the run with that same folder as its profile selector. Version 1 requests and
+  records are unchanged.
+
 - `--model-flags` in `scripts/check-provider-interfaces.py` (`7db15a1`). It decides the outcome
   by a separate check that help lists `--model` and `--effort` at its own checked versions. It
   reads help text only and says nothing about how a session behaves.

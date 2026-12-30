@@ -232,6 +232,31 @@ A refusal is a correct result. Do not change managed settings, relabel the evide
 automatically to get past it. Approve a candidate that matches how the profile really runs, or
 let the owner of the setting decide whether to change it. Then check again and renew the evidence.
 
+### When local settings defeat an approval
+
+Evidence is your statement, so version 2 selection also compares each Claude candidate with the
+configuration it can see. It parses the profile, project and local settings files and the listed
+model variables, including those in a settings `env` block. It starts no client, and the selection
+record keeps reason codes rather than the values it read. The effort reasons apply to a fixed effort
+on `claude-cli`, `claude-agent` and `delivery-controller`. The model reasons apply to `claude-agent`
+only, also when the effort is `null`.
+
+| Reason under `considered` | Meaning | What the owner can do |
+|---|---|---|
+| `effort-overridden` | `CLAUDE_CODE_EFFORT_LEVEL` sets another level | Have the owner of that variable remove it, or approve a candidate with `effort` set to `null` that was evaluated under the inherited level |
+| `effort-capped` | `maxEffortLevel` is lower than the approved level | Evaluate and approve a level within the cap, or let the owner of the cap decide |
+| `effort-unresolved` | The level is `auto`, `unset`, invalid or hidden by a blank entry, a settings file or its `env` block is unusable, the cap is unclear, or two layers disagree about any listed variable | Run `check` for the same profile and project, then repair the file or make the layers agree |
+| `model-overridden` | `CLAUDE_CODE_SUBAGENT_MODEL_FORCE` makes agent calls use another model | Have its owner remove the force setting, or use `claude-cli` for the exact model |
+| `model-unresolved` | A subagent model is forced, or the force flag is hidden, and the resulting model cannot be settled | Remove the force setting or make it explicit in one place, or use `claude-cli` |
+| `client-resolution-unavailable` | `model_claude.py` could not be loaded or its lookup failed | Check the skill installation and the paths in the request |
+
+A changed setting or variable also changes the scope digest, so run `scope` and renew the evidence
+afterwards.
+
+A visible level equal to the approved one passes this comparison. It does not change what you
+record for `effort_control`, so *Decide `effort_control`* still applies.
+Passing shows neither what the client supports nor what was served. Managed settings and launch flags are not visible here.
+
 ## Plan the run
 
 The coordinator writes one private request (mode `0600`) per slice of work. Workers do not lower
@@ -259,6 +284,15 @@ Use the same three paths and profile name that you gave to `scope`. `source.kind
 `sha256` for input outside Git. The surfaces are `claude-cli`, `claude-agent`, `codex-review`,
 `codex-cli`, `codex-spawn` and `codex-fork`. A request file cannot name `delivery-controller`.
 
+**Name the profile folder and start the run with it.** A new version 2 request needs a concrete
+absolute `config_dir`. `null` is not accepted, because the plan could then describe one profile
+while the run uses another. The profile name is only a label and selects nothing. Start a Claude run
+with `CLAUDE_CONFIG_DIR` set to exactly that folder, and a Codex run with `CODEX_HOME` set to it.
+Do this for the default folder too, and confirm the sign-in with the variable set. An agent call or
+spawn runs in the profile of its parent session, so name the folder that session was started with.
+The tool cannot see how you start the run. Version 1 requests have no `scope` and stay supported,
+as do their retained records.
+
 `mode` is `preview` to plan beside existing behavior, or `enforce` for a plan that will be
 applied. Only an `enforce` record has a `binding` and can be verified. This is separate from the
 `preview` command, which explains a request of either mode and keeps no record.
@@ -272,7 +306,7 @@ python3 "$CHECK" select  --request request.json --capabilities capabilities.json
 
 | Decision | What to do |
 |---|---|
-| PLAN_READY | Start the run with exactly `binding.model` and `binding.effort` through the client's own options. Nothing was started for you. |
+| PLAN_READY | Start the run with exactly `binding.model` and `binding.effort` through the client's own options, and with the profile folder from the request. Nothing was started for you. |
 | INHERIT | The policy is missing or inactive. Use native settings and claim no selection. An invalid policy is INCOMPLETE instead. |
 | INCOMPLETE | Not approved. Read the reasons and do not start it as a selected run. |
 
@@ -327,7 +361,7 @@ independent review of the work are separate.
 | `evaluation-date-contradicted` | `evaluated_at` is not the time stated in the result file | Use the real time from that file |
 | `account-reference-mismatch` | Approved for another account label | Review cost for this account |
 | `no-route` | Nothing is approved for this role and risk class | Approve a candidate for it |
-| `no-eligible-candidate` | Every candidate was refused | Read the reasons under `considered` |
+| `no-eligible-candidate` | Every candidate was refused | Read the reasons under `considered`. See *When local settings defeat an approval* for the Claude settings reasons. |
 | `review-model-override-conflict` | The Codex profile or project sets another `review_model` | Its owner aligns or removes that setting, then renew the evidence |
 | `review-model-setting-unresolved` | The effective native review model could not be settled | Run `check --surface codex-review` for the same profile and project, correct the cause, then renew the evidence |
 | `review-system-config-not-read` | System Codex configuration exists on this host | See *Native Codex review on a managed host* |
@@ -746,9 +780,9 @@ This section covers both versions. Both installers export this skill's scripts, 
 example policies. Installing or updating never creates, reads for approval or modifies the owner
 policy, request, evidence or artifacts, and never activates the policy. Updating this skill's
 guidance (`SKILL.md`, `references/task-contract.md`, `references/acceptance-by-task.md`),
-`model_policy.py`, `model_routing.py` or the controller scripts changes the persistent
-controller's runtime digest. An existing controller then holds new execution until its owner
-reconciles explicitly under STOP. Nothing reconciles automatically.
+`model_claude.py`, `model_policy.py`, `model_routing.py` or the controller scripts changes the
+persistent controller's runtime digest. An existing controller then holds new execution until its
+owner reconciles explicitly under STOP. Nothing reconciles automatically.
 
 ## Persistent controller
 

@@ -89,7 +89,11 @@ AGENTS.md and relevant source before relying on these notes.
   model settings, and differing settings need exact worktree evidence. A released strict session
   that is lost or unproven is not repeated in the same context. Unchanged `reconcile` is a no-op
   and `readmit` refuses `plan_current`, so the exit is a new plan with new ids while the old plan
-  stays active. See section 8 of the operator guide.
+  stays active. See section 8 of the operator guide. For a fixed Claude effort, and for a forced
+  subagent model on `claude-agent`, version 2 selection also parses visible settings through
+  `model_claude.py` and refuses a candidate they override, cap or leave unsettled. Managed settings
+  and launch flags stay outside that check. New version 2 attended requests need a concrete absolute
+  `scope.config_dir`, and the run must start with that same profile selector.
 - Opt-in model policy, version 1 (attended runs only): `delivery/scripts/model_policy.py` (stdlib, read-only JSON, exported by
   both installers inside the existing skill; skill counts unchanged, managed-file lists grow by
   the new resources) with `references/model-policy.md`
@@ -111,8 +115,8 @@ AGENTS.md and relevant source before relying on these notes.
   capability evidence are private-file inputs; selection, stream, observation and evaluation
   artifacts are caller-trusted retained files. `verify` compares metadata with the plan and
   proves neither emitted flags nor log provenance. The controller never applies a version 1 policy. Editing
-  delivery SKILL, task-contract, acceptance-by-task, `model_policy.py` or `model_routing.py`
-  changes its runtime digest (explicit reconcile).
+  delivery SKILL, task-contract, acceptance-by-task, `model_claude.py`, `model_policy.py` or
+  `model_routing.py` changes its runtime digest (explicit reconcile).
 - Security review has one canonical clause: `## Security review` in
   `delivery/references/acceptance-by-task.md` (risk categories, one independent qualified
   reviewer that may also be the general verifier, scanner never substitutes, missing review

@@ -28,10 +28,13 @@ It is **not**:
 - An account manager. It never discovers accounts, logs in, checks or renews
   authentication, reads credentials, or changes native model settings, billing, account
   policy, permissions, approval, sandbox or trust. Models are inherited unless you opt a
-  provider and role in (section 8). Only an opted-in launch reads provider settings files, and
-  only to compute their digest. What the controller does do is
-  choose which of your owner-allowlisted profiles launches each attempt, under the routing
-  your saved policy approved (section 1, Accounts and profiles).
+  provider and role in (section 8). Only an opted-in launch reads provider settings files. It
+  hashes them to match your evidence. For a Claude candidate with a fixed effort it also parses
+  them, including model variables in their `env` entries, and uses the values to decide whether
+  to refuse the launch (*Fixed or inherited effort* in section 8). The selection record keeps
+  digests and reason codes, not those values. What the controller does do is choose
+  which of your owner-allowlisted profiles launches each attempt, under the routing your saved
+  policy approved (section 1, Accounts and profiles).
 - A sandbox or signature system. Policy, plan and authority files are same-user owner
   declarations protected by private-file checks. They are not cryptographic signatures and
   not a boundary against code running as the same OS user or as root.
@@ -83,11 +86,11 @@ If a run already reports `permission_hold`, go to *When a permission is denied* 
 | Claude, user-global | `~/.claude/skills/delivery/scripts/controller.py` |
 | Codex, user-global | `~/.agents/skills/sdlc-delivery/scripts/controller.py` |
 
-The runtime identity covers the controller files, `model_policy.py`, `model_routing.py`, the
-delivery `SKILL.md` with its `acceptance-by-task.md` and `task-contract.md` references,
-the sibling `verified-handoff` (`sdlc-verified-handoff` for Codex) `evidence.py`, and the
-edition. A state directory is bound to the runtime that created it. Keep using that same
-copy. Running another copy shows a context HOLD. The runtime directory must be reached
+The runtime identity covers the controller files, `model_claude.py`, `model_policy.py`,
+`model_routing.py`, the delivery `SKILL.md` with its `acceptance-by-task.md` and
+`task-contract.md` references, the sibling `verified-handoff` (`sdlc-verified-handoff` for Codex)
+`evidence.py`, and the edition. A state directory is bound to the runtime that created it. Keep
+using that same copy. Running another copy shows a context HOLD. The runtime directory must be reached
 without symlinks: if the path resolves through a symlink, the runtime is refused.
 
 The examples below use `CTL` for whichever copy you chose:
@@ -789,9 +792,24 @@ Record `effort_control` as `per-invocation` only when your explicit level decide
 refuses a fixed effort even if you approved it, because another level was neither evaluated nor
 covered by your cost review.
 
-An `effort` of `null` adds no flag. The session inherits its level from the environment, settings
-or model default, and the binding does not name that level. Review cost for the level the profile
-really inherits.
+For a fixed Claude effort the controller also compares the approved level with the visible settings
+and listed variables, even when your evidence matches. It does this at selection and again before
+release, and it starts no client for it. The refusal names one of these reasons.
+
+- `effort-overridden` means `CLAUDE_CODE_EFFORT_LEVEL` sets another level. A fresh install that
+  seeds `xhigh` meets this refusal for every other approved level.
+- `effort-capped` means `maxEffortLevel` is lower than the approved level.
+- `effort-unresolved` means the visible configuration does not settle the level.
+- `client-resolution-unavailable` means the comparison itself could not run.
+
+*When local settings defeat an approval* in `references/model-policy.md` gives the owner action for
+each. It also covers `model-overridden` and `model-unresolved`, which concern attended Claude agent
+calls and never a controller launch. Passing this comparison does not show which level was served.
+Managed settings are outside it.
+
+An `effort` of `null` adds no flag and skips this comparison. The session inherits its level from
+the environment, settings or model default, and the binding does not name that level. Review cost
+for the level the profile really inherits.
 
 Codex can adjust levels too. The controller does not accept `ultra` for Codex, because a local
 check showed the client sending it as `xhigh`. An accepted level is still not proof of what is sent.
@@ -873,9 +891,12 @@ the model was requested. All conditions of section 7 still apply.
 
 ### Update, older attempts and downgrade
 
-- The runtime identity now includes `model_policy.py` and `model_routing.py`. After this update an
-  existing state shows HOLD until you follow section 5. The update changes no state, plan or
-  policy, and `reconcile` enables no model choice.
+- The runtime identity now includes `model_claude.py`, `model_policy.py` and `model_routing.py`.
+  After this update an existing state shows HOLD until you follow section 5. The update changes no
+  state, plan or policy, and `reconcile` enables no model choice.
+- The listed Claude model variables now include `CLAUDE_CODE_SUBAGENT_MODEL_FORCE`. Claude evidence
+  recorded before that change no longer matches (`evidence-scope-mismatch`), even when the variable
+  is not set. Repeat steps 3 and 4 of *Prepare and run*.
 - An inherited launch still writes the `provider-association/v2` record. A strict launch writes
   `provider-association/v3`, which adds the binding. This version reads and recovers both. An older
   attempt has no binding, so a policy you activate later does not judge it.
