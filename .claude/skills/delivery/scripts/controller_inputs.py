@@ -62,6 +62,7 @@ RUNTIME_RESOURCES = (
     ('delivery/SKILL.md', 'delivery', 'SKILL.md'),
     ('delivery/references/acceptance-by-task.md', 'delivery', 'references/acceptance-by-task.md'),
     ('delivery/references/task-contract.md', 'delivery', 'references/task-contract.md'),
+    ('delivery/scripts/model_claude.py', 'delivery', 'scripts/model_claude.py'),
     ('delivery/scripts/model_policy.py', 'delivery', 'scripts/model_policy.py'),
     ('delivery/scripts/model_routing.py', 'delivery', 'scripts/model_routing.py'),
     ('verified-handoff/scripts/evidence.py', 'handoff', 'scripts/evidence.py'),

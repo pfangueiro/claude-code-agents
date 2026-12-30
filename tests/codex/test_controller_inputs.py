@@ -428,13 +428,15 @@ RUNTIME_FILES = {
     'delivery': {'SKILL.md': b'procedure\n', 'references/acceptance-by-task.md': b'acceptance\n',
                  'references/task-contract.md': b'contract\n',
                  'references/repository-measurements.md': b'optional\n',
+                 'scripts/model_claude.py': b'claude = 1\n',
                  'scripts/model_policy.py': b'policy = 1\n', 'scripts/model_routing.py': b'routing = 1\n',
                  'scripts/controller_a.py': b'a = 1\n', 'scripts/unrelated.py': b'x\n'},
     'handoff': {'SKILL.md': b'handoff\n', 'scripts/evidence.py': b'receipt = 1\n'},
 }
 REQUIRED = ('delivery/SKILL.md', 'delivery/references/acceptance-by-task.md',
-            'delivery/references/task-contract.md', 'delivery/scripts/model_policy.py',
-            'delivery/scripts/model_routing.py', 'verified-handoff/scripts/evidence.py')
+            'delivery/references/task-contract.md', 'delivery/scripts/model_claude.py',
+            'delivery/scripts/model_policy.py', 'delivery/scripts/model_routing.py',
+            'verified-handoff/scripts/evidence.py')
 
 
 class RuntimeDigestTests(Fixture):

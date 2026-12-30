@@ -87,6 +87,21 @@ API
     (model-id-not-concrete for an alias, model-effort-unsupported for a level the client does
     not send as named), whatever the catalog lists, and
     provider-constraints-unavailable when that file cannot be read.
+
+Claude effort hold
+    A flag is not the last word on a Claude effort. CLAUDE_CODE_EFFORT_LEVEL in the process
+    environment or in a settings env block replaces it, and maxEffortLevel caps it. So every
+    Claude candidate on claude-cli, claude-agent and delivery-controller is also resolved
+    against the visible configuration of the request scope, by model_claude.py loaded from
+    its exact path, with no client run and no probe. A candidate with an effort is refused
+    when that resolution differs (effort-overridden), is capped lower (effort-capped) or
+    cannot be settled, as with auto, unset, a hidden value, layers that disagree or an
+    unreadable settings file (effort-unresolved). A value equal to the approved effort
+    passes. On claude-agent a forced subagent model other than the candidate is refused
+    (model-overridden, or model-unresolved when it cannot be read). A file that cannot be
+    loaded refuses the candidate (client-resolution-unavailable). controller_recheck repeats
+    the hold before release. It reads configuration only, so it proves neither support nor
+    the effort or model that served a run.
     selection_sha256 covers decided_at, so a later plan has another one. Before release call
     controller_recheck(binding, ...), which recomputes the plan now and compares
     STABLE_BINDING (model, effort, proof and the policy, request and capabilities digests).
@@ -191,7 +206,8 @@ ARTIFACT_DATES = ('ended_at', 'evaluated_at')
 MODEL_ENV = {'claude': ('ANTHROPIC_MODEL', 'ANTHROPIC_DEFAULT_FABLE_MODEL',
                         'ANTHROPIC_DEFAULT_HAIKU_MODEL', 'ANTHROPIC_DEFAULT_OPUS_MODEL',
                         'ANTHROPIC_DEFAULT_SONNET_MODEL', 'CLAUDE_CODE_SUBAGENT_MODEL',
-                        'CLAUDE_CODE_SUBAGENT_EFFORT', 'CLAUDE_CODE_EFFORT_LEVEL',
+                        'CLAUDE_CODE_SUBAGENT_MODEL_FORCE', 'CLAUDE_CODE_SUBAGENT_EFFORT',
+                        'CLAUDE_CODE_EFFORT_LEVEL',
                         'CLAUDE_CODE_DISABLE_MODEL_ACCESS_FALLBACK', 'CLAUDE_CODE_USE_BEDROCK',
                         'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY'),
              'codex': ()}
@@ -205,6 +221,11 @@ SELECTION_DERIVED = ('decision', 'reasons', 'mode', 'policy', 'request', 'capabi
 PROFILE_SETTINGS = {'claude': ('settings.json',), 'codex': ('config.toml',)}
 WORKSPACE_SETTINGS = {'claude': ('.claude/settings.json', '.claude/settings.local.json'),
                       'codex': ('.codex/config.toml',)}
+# Surfaces whose Claude candidates are resolved against the visible client configuration.
+CLAUDE_HOLD_SURFACES = ('claude-cli', 'claude-agent', CONTROLLER_SURFACE)
+# model_claude.py warnings that leave the effective effort unsettled.
+EFFORT_UNSETTLED = ('effort-invalid', 'effort-cap-uncertain', 'environment-conflict',
+                    'environment-blank-override', 'settings-env-invalid')
 MAX_SETTINGS_BYTES = 1 << 20
 MAX_EXECUTABLE_BYTES = 1 << 30
 LIMITATIONS = (
@@ -225,6 +246,9 @@ LIMITATIONS = (
     'is not confirmed, and coverage of the routed work is the owner\'s judgment',
     'the controller refuses proof "served" for Codex and for any explicit effort before '
     'launch; proof "request" for them is a request-only mode that claims no served identity',
+    'the Claude effort hold compares the approved effort with visible settings and listed '
+    'variables only; managed settings and launch flags are outside it, and it shows neither '
+    'support nor the effort or model that served a run',
     'proof "request" shows the selected request was planned and nothing observed '
     'contradicted it; it never shows the served model or an unobserved effort',
     'native reroute events are matched by name and their shapes are not verified against a '
@@ -776,12 +800,60 @@ def _launch_reasons(candidate: dict, request: dict) -> list[str]:
     return reasons
 
 
+def _client_view(candidate: dict, request: dict, home) -> tuple[dict, set]:
+    """(what model_claude.py resolves for this candidate in the request scope, its warnings).
+    Configuration files and listed variables are read. No client is run or probed."""
+    client = _load_sibling('sdlc_model_routing_claude', 'model_claude.py')
+    owner, paths = _owner_home(home), request['scope']
+    options = {'provider': 'claude', 'surface': request['surface'], 'home': owner,
+               'cwd': paths['cwd'], 'config_dir': paths['config_dir'] or os.path.join(
+                   owner, inputs.DEFAULT_CONFIG['claude'][1])}
+    if request['surface'] == 'claude-agent':
+        options['agent_effort'] = candidate['effort']
+    else:
+        options.update(model=candidate['model'], effort=candidate['effort'])
+    seen = client.inspect(options)
+    return seen, set(seen['warnings'])
+
+
+def _client_reasons(candidate: dict, request: dict, home) -> list[str]:
+    """Why the visible Claude configuration would not run this candidate as approved. An
+    environment value or a settings env entry replaces a requested effort and a visible cap
+    lowers it, so a differing, capped or unsettled effort is refused, as is a forced subagent
+    model other than the candidate. Equal values pass. Nothing here shows what was served."""
+    is_agent = request['surface'] == 'claude-agent'
+    effort = candidate['effort']
+    if (candidate['provider'] != 'claude' or request['surface'] not in CLAUDE_HOLD_SURFACES
+            or (effort is None and not is_agent)):
+        return []
+    try:
+        seen, warnings = _client_view(candidate, request, home)
+        is_unreadable = any(code.endswith('-unreadable') for code in warnings)
+        reasons = []
+        if effort is not None:
+            if seen['effort'] is None or is_unreadable or warnings & set(EFFORT_UNSETTLED):
+                reasons.append('effort-unresolved')
+            elif seen['effort'] != effort:
+                reasons.append('effort-overridden')
+            elif 'effort-capped' in warnings:
+                reasons.append('effort-capped')
+        if is_agent and seen['control'] == 'unknown':
+            reasons.append('model-unresolved')
+        elif is_agent and 'subagent-model-forced' in warnings \
+                and seen['model'] != candidate['model']:
+            reasons.append('model-unresolved' if seen['model'] is None else 'model-overridden')
+    except Exception:  # any load or lookup failure denies, and no detail is echoed
+        return ['client-resolution-unavailable']
+    return reasons
+
+
 def candidate_reasons(candidate: dict, request: dict, evidence: dict, policy: dict,
-                      now) -> list:
+                      now, home=None) -> list:
     """Every reason one candidate is not eligible now (empty when eligible)."""
     if candidate['status'] != 'approved':
         return [f'candidate-{candidate["status"]}']
     reasons = _proof_reasons(candidate, request) + _launch_reasons(candidate, request)
+    reasons += _client_reasons(candidate, request, home)
     reasons += _evaluation_reasons(candidate, request, policy, now)
     if set(request['capabilities']) - set(candidate['capabilities']):
         reasons.append('capability-missing')
@@ -843,7 +915,7 @@ def _evidence_reason(policy: dict, request: dict, evidence, current: dict, now) 
     return None
 
 
-def decide(policy: dict, request: dict, evidence, current: dict, now) -> dict:
+def decide(policy: dict, request: dict, evidence, current: dict, now, home=None) -> dict:
     """Decision for an active validated policy. Only the request's provider, role, exact risk
     class, surface and profile are used, in owner order. No other class, surface, profile or
     account is tried."""
@@ -859,7 +931,7 @@ def decide(policy: dict, request: dict, evidence, current: dict, now) -> dict:
     considered = []
     for index, candidate_id in enumerate(route):
         candidate = policy['candidates'][candidate_id]
-        reasons = candidate_reasons(candidate, request, evidence, policy, now)
+        reasons = candidate_reasons(candidate, request, evidence, policy, now, home)
         considered.append({'candidate': candidate_id, 'eligible': not reasons,
                            'reasons': reasons})
         if not reasons:
@@ -907,7 +979,7 @@ def _plan(record: dict, state: dict, request: dict, request_sha: str, evidence,
                                   'observed_at': evidence['observed_at'],
                                   'client_version': evidence['client_version'],
                                   'sha256': evidence_sha}
-    record.update(decide(state['policy'], request, evidence, current, now))
+    record.update(decide(state['policy'], request, evidence, current, now, state['home']))
     if record['decision'] != 'PLAN_READY':
         return record
     selected = record['selected']

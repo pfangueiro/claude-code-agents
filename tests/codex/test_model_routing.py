@@ -42,6 +42,10 @@ SCOPE_COMPONENTS = {'machine_sha256', 'profile_sha256', 'executable_path_sha256'
 ACCOUNT = 'acct-main'
 TAG = 'tools'
 CONTROLLER = 'delivery-controller'
+EFFORT_LEVEL = 'CLAUDE_CODE_EFFORT_LEVEL'
+FORCE_FLAG = 'CLAUDE_CODE_SUBAGENT_MODEL_FORCE'
+SUBAGENT_MODEL = 'CLAUDE_CODE_SUBAGENT_MODEL'
+CLAUDE_SURFACES = ('claude-cli', 'claude-agent', CONTROLLER)
 
 
 def stamp(offset_seconds: float = 0) -> str:
@@ -188,6 +192,12 @@ class RoutingFixture(unittest.TestCase):
         self.executable.write_bytes(b'#!/bin/sh\nexit 0\n')
         os.chmod(self.executable, 0o700)
         self.policy_file = self.home / '.config' / 'sdlc' / 'model-policy.json'
+        # The ambient session may carry model variables. Every test starts without them.
+        ambient = mock.patch.dict(os.environ)
+        ambient.start()
+        self.addCleanup(ambient.stop)
+        for name in (*self.routing.MODEL_ENV['claude'], FORCE_FLAG):
+            os.environ.pop(name, None)
 
     private_dir = staticmethod(private_dir)
 
@@ -925,6 +935,180 @@ class ControllerPlanning(RoutingFixture):
             plan = self.plan(**change)
             self.assertEqual(plan['decision'], 'INCOMPLETE', change)
             self.assertNotIn('binding', plan)
+
+
+class ClaudeEffortHold(RoutingFixture):
+    """An approved Claude effort is planned only when the visible configuration lets it take
+    effect. Fixtures are synthetic settings files and variables. No client runs, and a hold
+    or a plan says nothing about what a client supports or served.
+
+    Evidence is recorded after each configuration change, as an owner would after checking the
+    profile, so the scope digest matches and only the hold can refuse the candidate."""
+    proof = 'request'
+
+    def settings(self, data: dict, path: Path | None = None) -> None:
+        target = path or self.config / 'settings.json'
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(json.dumps(data))
+
+    def record(self, surface: str, policy=None) -> dict:
+        self.write_policy(policy)
+        if surface == CONTROLLER:
+            self.write_evidence()
+            return self.plan()
+        return self.routing.select(self.write_request(self.request(surface=surface)),
+                                   self.attended_evidence(surface=surface), home=self.home)
+
+    def assertHeld(self, reason: str, surfaces=CLAUDE_SURFACES):
+        for surface in surfaces:
+            with self.subTest(surface=surface):
+                record = self.record(surface)
+                self.assertEqual((record['decision'], record['reasons']),
+                                 ('INCOMPLETE', ['no-eligible-candidate']), record)
+                self.assertEqual([item['reasons'] for item in record['considered']],
+                                 [[reason], [reason]])
+                self.assertNotIn('binding', record)
+
+    def assertPlans(self, surfaces=CLAUDE_SURFACES, effort='high', policy=None):
+        for surface in surfaces:
+            with self.subTest(surface=surface):
+                record = self.record(surface, policy)
+                self.assertEqual(record['decision'], 'PLAN_READY', record)
+                self.assertEqual((record['selected']['candidate'], record['binding']['effort']),
+                                 ('first', effort))
+
+    def test_clean_profile_still_plans_on_every_claude_surface(self):
+        self.assertPlans()
+
+    def test_process_environment_override_is_refused(self):
+        with mock.patch.dict(os.environ, {EFFORT_LEVEL: 'xhigh'}):
+            self.assertHeld('effort-overridden')
+
+    def test_seeded_profile_environment_override_is_refused(self):
+        self.settings({'env': {EFFORT_LEVEL: 'xhigh'}})  # what a fresh framework install seeds
+        self.assertHeld('effort-overridden')
+
+    def test_workspace_environment_override_is_refused(self):
+        self.settings({'env': {EFFORT_LEVEL: 'low'}}, self.cwd / '.claude/settings.local.json')
+        self.assertHeld('effort-overridden')
+
+    def test_automatic_or_unset_effort_is_unresolved(self):
+        for value in ('auto', 'unset'):
+            with self.subTest(value=value), mock.patch.dict(os.environ, {EFFORT_LEVEL: value}):
+                self.assertHeld('effort-unresolved')
+
+    def test_blank_entry_that_hides_a_value_and_layers_that_disagree_are_unresolved(self):
+        with mock.patch.dict(os.environ, {EFFORT_LEVEL: 'high'}):
+            self.settings({'env': {EFFORT_LEVEL: ''}})
+            self.assertHeld('effort-unresolved')
+            self.settings({'env': {EFFORT_LEVEL: 'xhigh'}})
+            self.assertHeld('effort-unresolved')
+
+    def test_unreadable_or_malformed_settings_are_unresolved(self):
+        (self.config / 'settings.json').write_text('{not json')
+        self.assertHeld('effort-unresolved')
+        self.settings({'env': {EFFORT_LEVEL: 7}})
+        self.assertHeld('effort-unresolved')
+
+    def test_lower_cap_is_refused_and_an_unsettled_cap_is_unresolved(self):
+        self.settings({'maxEffortLevel': 'low'})
+        self.assertHeld('effort-capped')
+        self.settings({'maxEffortLevel': 'not-a-level'})
+        self.assertHeld('effort-unresolved')
+
+    def test_matching_override_and_a_cap_at_or_above_the_effort_plan(self):
+        for data in ({'env': {EFFORT_LEVEL: 'high'}}, {'maxEffortLevel': 'high'},
+                     {'maxEffortLevel': 'xhigh'}):
+            with self.subTest(settings=data):
+                self.settings(data)
+                self.assertPlans()
+        self.settings({})
+        with mock.patch.dict(os.environ, {EFFORT_LEVEL: 'high'}):
+            self.assertPlans()
+
+    def test_candidate_without_an_effort_is_not_held(self):
+        policy = self.policy()
+        policy['candidates']['first'] = self.candidate('first', MODEL_A, effort=None)
+        self.settings({'env': {EFFORT_LEVEL: 'xhigh'}, 'maxEffortLevel': 'low'})
+        self.assertPlans(effort=None, policy=policy)
+
+    def test_hold_applies_whatever_the_proof(self):
+        policy = self.policy()
+        for name, model in (('first', MODEL_A), ('second', MODEL_B)):
+            policy['candidates'][name] = self.candidate(name, model, proof='served')
+        self.settings({'env': {EFFORT_LEVEL: 'xhigh'}})
+        record = self.record('claude-cli', policy)
+        self.assertEqual([item['reasons'] for item in record['considered']],
+                         [['effort-overridden']] * 2)
+
+    def test_recheck_before_release_repeats_the_hold(self):
+        self.ready()
+        binding = self.plan()['binding']
+        check = lambda: self.routing.controller_recheck(  # noqa: E731
+            binding, home=self.home, **self.dispatch())
+        self.assertEqual(check()['outcome'], 'PASS')
+        self.settings({'env': {EFFORT_LEVEL: 'xhigh'}})
+        self.write_evidence()  # fresh evidence cannot carry an effort the profile overrides
+        result = check()
+        self.assertEqual((result['outcome'], result['reasons'], result['binding']),
+                         ('INCOMPLETE', ['plan-not-reproducible', 'no-eligible-candidate'], None))
+
+    def test_forced_subagent_model_other_than_the_candidate_is_refused(self):
+        with mock.patch.dict(os.environ, {FORCE_FLAG: '1', SUBAGENT_MODEL: MODEL_B}):
+            record = self.record('claude-agent')
+            self.assertEqual([item['reasons'] for item in record['considered']],
+                             [['model-overridden'], []])
+            self.assertEqual((record['decision'], record['selected']['model']),
+                             ('PLAN_READY', MODEL_B))
+            self.assertPlans(surfaces=('claude-cli', CONTROLLER))  # an explicit model wins there
+        with mock.patch.dict(os.environ, {FORCE_FLAG: '1'}):
+            self.assertHeld('model-unresolved', surfaces=('claude-agent',))
+        with mock.patch.dict(os.environ, {FORCE_FLAG: '1', SUBAGENT_MODEL: MODEL_A}):
+            self.settings({'env': {FORCE_FLAG: ''}})  # a blank that hides the flag settles nothing
+            hidden = self.record('claude-agent')
+            self.assertEqual([item['reasons'] for item in hidden['considered']],
+                             [['effort-unresolved', 'model-unresolved']] * 2)
+            self.settings({})
+            self.assertPlans(surfaces=('claude-agent',))
+
+    def test_force_flag_and_every_adapter_variable_are_in_the_environment_digest(self):
+        first = self.scope()['components']['environment_sha256']
+        with mock.patch.dict(os.environ, {FORCE_FLAG: '1'}):
+            self.assertNotEqual(first, self.scope()['components']['environment_sha256'])
+        self.ready()
+        with mock.patch.dict(os.environ, {FORCE_FLAG: '1'}):
+            self.assertEqual(self.plan()['reasons'], ['evidence-scope-mismatch'])
+        spec = importlib.util.spec_from_file_location('model_routing_test_claude',
+                                                      SCRIPT.parent / 'model_claude.py')
+        client = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(client)
+        self.assertLessEqual({*client.VALUE_ENV, *client.CLOUD_FLAGS},
+                             set(self.routing.MODEL_ENV['claude']))
+
+    def test_resolution_that_cannot_be_loaded_refuses_the_candidate(self):
+        with mock.patch.object(self.routing, '_load_sibling', side_effect=ImportError('gone')):
+            self.assertHeld('client-resolution-unavailable')
+
+    def test_hold_runs_no_client_and_no_probe(self):
+        marker = self.root / 'ran'
+        self.executable.write_text(f'#!/bin/sh\ntouch {marker}\n')
+        with mock.patch('subprocess.Popen', side_effect=AssertionError('client started')), \
+                mock.patch('subprocess.run', side_effect=AssertionError('client started')):
+            self.assertPlans()
+            self.settings({'env': {EFFORT_LEVEL: 'xhigh'}})
+            self.assertHeld('effort-overridden')
+        self.assertFalse(marker.exists())
+
+    def test_codex_route_and_default_inheritance_ignore_claude_settings(self):
+        with mock.patch.dict(os.environ, {EFFORT_LEVEL: 'xhigh'}):
+            fixture = controller_fixture(self.routing, self.root / 'codex', provider='codex',
+                                         effort='high')
+            plan = self.routing.controller_plan(home=fixture['home'], **fixture['dispatch'])
+            self.assertEqual((plan['decision'], plan['binding']['effort']),
+                             ('PLAN_READY', 'high'), plan)
+            self.write_policy(self.policy(controller={'enforce': []}))
+            self.assertEqual((self.plan()['decision'], self.plan()['reasons']),
+                             ('INHERIT', ['controller-not-opted-in']))
 
 
 class StableRepositoryEvidence(RoutingFixture):
