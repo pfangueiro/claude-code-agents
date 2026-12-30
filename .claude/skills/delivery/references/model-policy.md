@@ -1,11 +1,316 @@
-# Model policy (opt-in)
+# Model checks and model policy
 
 Model and effort are separate choices. By default every edition inherits both from the
 native configuration (CLI settings, agent definitions and the session), and no selection is
 claimed. The static model names in the agent definition files are compatible starting points,
-not a calibrated optimum and not a capability ranking. This reference describes the optional
-owner policy that lets attended delivery request one specific model and effort per
-invocation, and how to evaluate, approve and roll back model versions.
+not a calibrated optimum and not a capability ranking.
+
+Two separate tools build on that default.
+
+- **Check** needs no setup. It shows which model a run would request and what is unknown.
+- **Policy** is an owner opt-in. It approves one exact model and effort for one kind of work,
+  and later compares the finished run with that approval.
+
+`scripts/model_check.py` is the entry point for both (Python 3.11+, standard library only). It
+starts no model turn, reads no credentials and changes no setting. It cannot see or stop a run
+that someone starts by hand. In a framework source checkout `./framework models` runs the same
+commands.
+
+| Command | Question it answers | Needs a policy |
+|---|---|---|
+| `check` | Which model would this run request, and does anything conflict? | no |
+| `scope` | Which digests describe this machine, client, profile and project? | no |
+| `status` | Is an owner policy present, and is it active? | no |
+| `preview` | What would the policy approve, and why were candidates passed over? | yes |
+| `select` | What is the plan to keep for this run? | yes |
+| `verify` | Did the finished run match its plan? | yes |
+| `preferences` | Which models and efforts did the owner order, as inactive data? | version 2 |
+
+Every command except `select`, `verify` and `preferences` prints text, or JSON with `--json`.
+Those three always print JSON. The exit code is `0` for READY, PLAN_READY, INHERIT, PASS or a
+known scope, `1` for FAIL, `2` for a usage error and `3` for INCOMPLETE.
+
+New policies use version 2. Version 1 files keep working and are described in
+*Version 1 reference (legacy)* below. The entry point reads the version and calls the right
+helper.
+
+## Check a run
+
+```bash
+CHECK="<this skill directory>/scripts/model_check.py"
+python3 "$CHECK" check --surface codex-review
+python3 "$CHECK" check --surface claude-cli --cwd /path/to/project --config-dir /path/to/profile
+python3 "$CHECK" check --provider codex --probe --cli /absolute/path/to/codex
+```
+
+The surface is how the run really starts. The skill's *Model preflight* step lists the surfaces
+and says when a result holds a dispatch. For native Codex review a configured `review_model`
+takes priority over the main model, so check `codex-review` and not `codex-cli`.
+
+- Without `--probe` only configuration files and environment settings are read. A result without
+  a model catalog is normally INCOMPLETE with `catalog-unavailable`, which is not a failure.
+- `--probe` with `--cli` starts that one client for metadata. Codex returns its configuration and
+  catalog. Claude returns only its version.
+- `--catalog FILE` supplies a catalog you already hold, as a private file. Catalog order,
+  defaults and offered upgrades are provider data, never a ranking.
+
+READY means the visible configuration and catalog agree. It approves nothing and does not show
+account access or which model answers.
+
+### Try it without touching your setup
+
+This uses a disposable home. It starts no client and needs no sign-in.
+
+```bash
+DEMO="$(cd "$(mktemp -d)" && pwd -P)"
+mkdir -p "$DEMO/.claude" "$DEMO/project"
+printf '#!/bin/sh\nexit 0\n' > "$DEMO/client" && chmod 700 "$DEMO/client"
+HOME="$DEMO" python3 "$CHECK" status                       # missing, exit 0
+HOME="$DEMO" python3 "$CHECK" check --surface claude-cli \
+    --config-dir "$DEMO/.claude" --cwd "$DEMO/project"     # INCOMPLETE, exit 3
+HOME="$DEMO" python3 "$CHECK" scope --provider claude --profile-id demo \
+    --config-dir "$DEMO/.claude" --cli "$DEMO/client" --cwd "$DEMO/project"   # digests, exit 0
+```
+
+Delete the folder afterwards. The demo stops here on purpose, because a policy needs a real
+evaluation and a real approval.
+
+## Set up a version 2 policy
+
+The policy is one private file, `~/.config/sdlc/model-policy.json`. It must be a regular file
+you own with mode `0600`, reached without a symlink, in a folder that others cannot write. There
+is no flag or project file that replaces it. Installers and updates never create, edit or
+activate it.
+
+1. Copy `model-routing.example.json` from this folder to that path. It is inactive, so
+   everything still inherits.
+2. Add each exact model as a candidate with `"status": "candidate"`. It cannot be selected yet.
+3. Evaluate it on tasks you judge representative of one role and risk class (verified-handoff
+   `references/agent-evaluation.md`). This runs a provider and may cost money, so it needs your
+   decision. Keep `result.json` and fill `evaluation` from it.
+4. Review quality and cost yourself. Then set `"status": "approved"` and add `approval`.
+5. Put the candidate ID in the route for its provider, role and risk class.
+6. Run `scope --json` for the profile on this machine. Copy `components.machine_sha256` into
+   `activation`, add your name and the time, and set `"active": true`.
+
+Every step is an owner edit. Nothing promotes a candidate, follows an alias to a newer model or
+activates the policy.
+
+All JSON in this section is illustrative. Text in angle brackets must be replaced with your own
+values, and digests must come from the commands or files they describe.
+
+```json
+{
+  "version": 2,
+  "active": true,
+  "activation": {"machine_sha256": "<components.machine_sha256 from scope>", "by": "owner",
+                 "at": "<UTC time>"},
+  "evidence_max_age_seconds": 3600,
+  "evaluation_max_age_seconds": 2592000,
+  "candidates": {
+    "claude-main": {
+      "provider": "claude",
+      "model": "<exact model identifier>",
+      "effort": null,
+      "proof": "served",
+      "capabilities": ["code"],
+      "status": "approved",
+      "evaluation": {"path": "/absolute/path/to/result.json", "sha256": "<SHA-256 of that file>",
+                     "suite": "<your suite label>", "role": "implement", "risk": "complex",
+                     "effort": null, "evaluated_at": "<UTC time>"},
+      "approval": {"by": "owner", "at": "<UTC time>", "cost_reviewed": true,
+                   "account_ref": "acct-main"}
+    }
+  },
+  "routes": {"claude": {"implement": {"complex": ["claude-main"]}}},
+  "controller": {"enforce": []}
+}
+```
+
+Schemas are closed, so an extra or missing key makes the file invalid. Times are UTC and end in
+`Z`.
+
+| Field | Meaning |
+|---|---|
+| `role` | `coordinate`, `implement`, `review` or `verify` |
+| `risk` | `routine`, `complex` or `critical`. Only the exact class is used, never a lower one. |
+| `capabilities` | Your own lowercase tags. A candidate that lacks a requested tag is refused. |
+| `effort` | One level, or `null` to keep the native effort. The evaluation must name the same value. |
+| `proof` | What a PASS must show. See *Verify the run*. |
+| `evaluation` | One `agent-eval-result/v2` file with outcome PASS in which every trial observed this model. Role, risk class and effort must match the work. |
+| `approval` | Must be later than the evaluation, with `cost_reviewed` true, for one `account_ref`. |
+| `routes` | Candidate IDs in your order. The first fully eligible one is used. |
+| `controller.enforce` | Separate controller opt-in. See *Persistent controller*. |
+
+The suite, role and risk class are your statements about the evaluation. A file that contradicts
+the suite, role, effort or model is refused, and a silent one is not confirmed.
+
+## Record what this machine offers
+
+Capability evidence is a private file (mode `0600`) for one provider, profile and surface on one
+machine. You or a trusted host probe write it. A model's own statement is never evidence.
+
+```json
+{
+  "version": 2,
+  "provider": "claude",
+  "profile_id": "work",
+  "surface": "claude-cli",
+  "observed_at": "<UTC time of the check>",
+  "observed_by": "owner",
+  "client_version": "<version the client printed>",
+  "scope_sha256": "<scope_sha256 from scope>",
+  "executable_sha256": "<components.executable_sha256 from scope>",
+  "account_ref": "acct-main",
+  "account": "owner-confirmed",
+  "billing": "owner-confirmed",
+  "model_control": "per-invocation",
+  "effort_control": "per-invocation",
+  "models": {
+    "<exact model identifier>": {"available": true, "resolves_to": "<exact model identifier>",
+                                 "efforts": null}
+  }
+}
+```
+
+- `scope` hashes the named client without running it. The digest also covers the host name,
+  user, profile folder, provider settings, project folder and known model variables.
+- `account_ref` is a label you invent, such as `acct-main`. Never use an email, account number or
+  key. It must equal the label in the approval, because cost was reviewed for that account only.
+- `account` and `billing` are your confirmation that you checked the sign-in and who pays. No
+  credential is read, so **a changed sign-in is not detected**. After signing in elsewhere, write
+  new evidence with that account's label. `unknown` always stops the plan.
+- `model_control` is `per-invocation` only when an explicit request wins on this surface. Use
+  `role-default` or `inherit-only` otherwise. Both stop the plan.
+- Record `null` for anything you did not observe. A model hidden or missing in a catalog is
+  unknown, not available. An alias that resolves to another identifier does not match.
+- A Claude agent call takes a family alias rather than an exact identifier. When an exact model
+  matters, use a surface that accepts one, such as `claude-cli`.
+
+## Plan the run
+
+The coordinator writes one private request (mode `0600`) per slice of work. Workers do not lower
+its risk class or capabilities.
+
+```json
+{
+  "version": 2,
+  "task_id": "slice-3",
+  "source": {"kind": "git-sha", "value": "<full commit SHA>"},
+  "declared_by": "coordinator",
+  "provider": "claude",
+  "role": "implement",
+  "risk": "complex",
+  "mode": "enforce",
+  "profile_id": "work",
+  "surface": "claude-cli",
+  "capabilities": ["code"],
+  "scope": {"config_dir": "/path/to/profile", "executable": "/absolute/path/to/client",
+            "cwd": "/path/to/project"}
+}
+```
+
+Use the same three paths and profile name that you gave to `scope`. `source.kind` can also be
+`sha256` for input outside Git. The surfaces are `claude-cli`, `claude-agent`, `codex-review`,
+`codex-cli`, `codex-spawn` and `codex-fork`. A request file cannot name `delivery-controller`.
+
+`mode` is `preview` to plan beside existing behavior, or `enforce` for a plan that will be
+applied. Only an `enforce` record has a `binding` and can be verified. This is separate from the
+`preview` command, which explains a request of either mode and keeps no record.
+
+```bash
+python3 "$CHECK" check --surface claude-cli --model "<exact model identifier>" \
+    --cwd /path/to/project --config-dir /path/to/profile
+python3 "$CHECK" preview --request request.json --capabilities capabilities.json
+python3 "$CHECK" select  --request request.json --capabilities capabilities.json > selection.json
+```
+
+| Decision | What to do |
+|---|---|
+| PLAN_READY | Start the run with exactly `binding.model` and `binding.effort` through the client's own options. Nothing was started for you. |
+| INHERIT | No active version 2 or version 1 policy applies. Use native settings and claim no selection. |
+| INCOMPLETE | Not approved. Read the reasons and do not start it as a selected run. |
+
+A later route entry may be chosen when an earlier one is not eligible. The record then says
+`fallback: true` and lists why each earlier candidate was refused. The tool never tries another
+provider, role, risk class, surface, profile or account.
+
+## Verify the run
+
+```bash
+python3 "$CHECK" verify --selection selection.json --request request.json \
+    --capabilities capabilities.json --stream provider-events.jsonl
+```
+
+Use `--stream` for the native JSONL log, or `--observation` for a file the host wrote from native
+metadata. In version 2 the observation repeats `digests.selection_sha256` from the record. It is
+not the hash of `selection.json`.
+
+```json
+{"version": 2, "selection_sha256": "<digests.selection_sha256>", "provider": "claude",
+ "surface": "claude-cli", "observed_by": "<host tool name>",
+ "requested_model": "<exact model identifier>", "requested_effort": null,
+ "adjusted_effort": null, "observed_model": "<identifier the host saw, or null>",
+ "observed_effort": null, "rerouted": false, "terminal": "success"}
+```
+
+| `proof` | PASS needs | PASS claims |
+|---|---|---|
+| `served` | The served model, plus the served effort when the candidate names one | `served` |
+| `request` | A successful run that nothing observed contradicts | `requested` only |
+
+A Claude stream names the served model but no effort. A Codex stream names neither. For those
+cases `served` needs a host observation that really shows the missing value. Without one, choose
+`request` and accept the smaller claim.
+
+FAIL means an observation contradicts the plan, such as another model, a changed effort or a
+reported reroute, or that the record was altered. INCOMPLETE means something is unknown or an
+input changed. Verify before you update the client, settings, policy or evidence, because
+`verify` recomputes the plan from the current files. A PASS is evidence about one run. Checks and
+independent review of the work are separate.
+
+## When something changes
+
+| Reason shown | Meaning | Next step |
+|---|---|---|
+| `policy-invalid` | The file is malformed, shared or incomplete | Repair it. It is never treated as absent. |
+| `policy-host-mismatch` | Activated for another machine, user or host name | Review it here, then activate it here |
+| `client-executable-changed` | The client was updated or replaced | Check the new client, then renew the evidence |
+| `evidence-scope-mismatch` | Settings, profile, project or model variables changed | Run `scope` again and renew the evidence |
+| `evidence-stale` | Older than the policy allows | Observe again and write the new time |
+| `evaluation-stale` | The evaluation is older than the policy allows | Evaluate again and approve again |
+| `account-reference-mismatch` | Approved for another account label | Review cost for this account |
+| `no-route` | Nothing is approved for this role and risk class | Approve a candidate for it |
+| `no-eligible-candidate` | Every candidate was refused | Read the reasons under `considered` |
+
+Renewing evidence means checking again. Changing only a time or digest defeats its purpose.
+
+**A model is retired or rejected.** First reconcile any effects of the failed run. Mark the model
+`"available": false` in the evidence for that profile, so that only another approved candidate in
+the same route can be chosen. Set a candidate to `revoked` when you no longer want it anywhere.
+Evaluate and approve a replacement like any other candidate. A retirement notice or a rejection
+on one host or account does not show that another one rejects the model. Check each profile
+there.
+
+**Another laptop.** A copied policy selects nothing there until its owner activates it. Run
+`check` on that laptop first, since its settings can override the model you expect.
+`preferences` prints only the ordered models and efforts, with no approval, evidence or path.
+Use that as a starting list, then add local evidence, an approval for the account used there and
+the activation.
+
+```bash
+python3 "$CHECK" preferences > model-preferences.json
+```
+
+**Roll back.** Reorder or remove route entries, or set `"active": false` to return to native
+settings. The file is read again for every decision. Old records stay as history.
+
+## Version 1 reference (legacy)
+
+This part describes `"version": 1` files only. They keep their behavior and are not converted.
+Their limits do not apply to version 2. Version 1 covers attended runs, has no role in its routes,
+no machine, profile or account binding, no `codex-review` surface and no controller use. One file
+holds one version, so moving to version 2 means writing a new policy with new evidence.
 
 `scripts/model_policy.py` in this skill is a read-only JSON tool (Python 3.11+, standard
 library only). It never invokes a provider, discovers accounts, reads credentials or provider
@@ -13,7 +318,7 @@ configuration, changes models, effort, approval, sandbox or defaults, or writes 
 go to stdout; keep them as artifacts. Exit codes: `0` PLAN_READY, INHERIT or PASS; `1` FAIL;
 `2` usage error; `3` INCOMPLETE.
 
-## When it applies
+### When it applies
 
 | Owner policy at `~/.config/sdlc/model-policy.json` | `select` | Meaning |
 |---|---|---|
@@ -33,7 +338,7 @@ and updating never rediscovers accounts or asks the controller policy questions 
 host stays on inheritance until its owner writes a policy. Evaluation artifacts and capability
 evidence are per host, so a copied policy usually needs new ones.
 
-## Owner policy (version 1)
+### Owner policy (version 1)
 
 Start from the inactive `model-policy.example.json` beside this file; replace the example
 identifiers, paths and digests with your own, then set `"active": true`.
@@ -87,7 +392,7 @@ retained selection has closed keys. The evaluation artifact and the native provi
 are not closed (they carry agent-eval and provider fields): they are size-bounded and parsed
 strictly, with no duplicate key or non-finite number, and only the fields named here are read.
 
-## Coordinator request
+### Coordinator request
 
 The coordinator declares each coherent slice once, in a private file (mode `0600`). Workers
 do not write or lower it; a different request has a different digest, which `verify` detects.
@@ -117,9 +422,9 @@ profile. `role` is one of `coordinate`, `implement`, `review`, `verify`.
 | `codex-cli` | a Codex CLI invocation |
 | `codex-spawn` | a Codex collaboration spawn |
 | `codex-fork` | a Codex fork that may inherit the parent's model |
-| `delivery-controller` | the persistent controller: always `controller-unsupported` |
+| `delivery-controller` | the persistent controller: always `controller-unsupported` in version 1 |
 
-## Host capability evidence
+### Host capability evidence
 
 A host-side probe or the coordinator records what this exact surface accepts, freshly, in a
 private file. It is a host observation, not a model's self-report.
@@ -149,7 +454,7 @@ private file. It is a host observation, not a model's self-report.
   surface resolves the request to, or null (unknown); `efforts` the supported efforts, or null.
   An alias that resolves elsewhere is a mismatch. Unknown is never treated as supported.
 
-## Decision rules
+### Decision rules
 
 1. Missing or inactive policy: INHERIT. Malformed or unsafe policy, request or evidence:
    INCOMPLETE.
@@ -174,9 +479,10 @@ Binding reasons: `binding-candidate`, `binding-revoked`, `evaluation-unavailable
 `model-resolution-unknown`, `model-alias-mismatch`, `effort-control-unsupported`,
 `effort-support-unknown`, `effort-unsupported`.
 
-## Commands
+### Commands
 
-Run from any directory; paths may be relative to it.
+Run from any directory; paths may be relative to it. `scripts/model_check.py` passes `preview`,
+`select` and `verify` to this helper while a version 1 policy is in place.
 
 ```bash
 python3 <this skill directory>/scripts/model_policy.py status
@@ -314,7 +620,7 @@ Outcomes: FAIL for `observed-model-mismatch`, `observed-model-mixed` or
 fallback selection (a later route entry), which is separate from a provider-side fallback
 seen in the stream.
 
-## What the checks cover
+### What the checks cover
 
 - **Private inputs:** the owner policy, the coordinator request and the host capability
   evidence must each be a regular file owned by the current user, with mode within `0600`,
@@ -335,7 +641,7 @@ seen in the stream.
 - **Separate gates.** A `verify` PASS is evidence about one run. Task acceptance, the
   exact-input check receipts and the independent review are unchanged and decided separately.
 
-## Requested, selected and observed
+### Requested, selected and observed
 
 Record the requested model and effort, the selected binding and the observed model and effort
 separately. A null observation stays null; it never counts as a match. An agent's statement
@@ -348,7 +654,7 @@ change alone is not a reason to rerun a check whose input, argv, configuration, 
 environment are unchanged. Model and effort never change roles, permissions, write scopes,
 verification gates or reviewer independence.
 
-## Evaluating, approving and rolling back a model version
+### Evaluating, approving and rolling back a model version
 
 1. Add the new version as a `candidate` binding with its exact identifier. It is never routed.
 2. Run an opt-in agent evaluation whose adapter requests that identifier (verified-handoff
@@ -368,10 +674,8 @@ evidence is old.
 
 ## Install, update and preservation
 
-Both installers already export this skill's resource tree recursively. The skill, command and
-specialist counts are unchanged; each installer's managed-file list grows by this skill's new
-resources (the script, this reference and the example policy). Installing or updating never
-creates, reads for approval or modifies the owner
+This section covers both versions. Both installers export this skill's scripts, references and
+example policies. Installing or updating never creates, reads for approval or modifies the owner
 policy, request, evidence or artifacts, and never activates the policy. Updating this skill's
 guidance (`SKILL.md`, `references/task-contract.md`, `references/acceptance-by-task.md`) changes
 the persistent controller's runtime digest: an existing controller holds new execution until
@@ -379,10 +683,22 @@ its owner reconciles explicitly under STOP. Nothing reconciles automatically.
 
 ## Persistent controller
 
-The optional persistent controller does not apply this policy. Its providers deliberately emit
-no model or effort flag, and its closed schemas carry none, so its runs inherit the native
-configuration unchanged. `select` for the `delivery-controller` surface is always INCOMPLETE
-(`controller-unsupported`). Do not describe controller runs as model-selected.
+The optional persistent controller inherits the native configuration by default. An active policy
+for attended runs does not change that.
+
+- **Version 1** never applies to it. `select` for the `delivery-controller` surface is always
+  INCOMPLETE (`controller-unsupported`).
+- **Version 2** has a separate opt-in. Each `controller.enforce` entry names one provider and
+  role (`implement` or `review`), a risk class (`null` means `critical`) and required
+  capabilities. A route for that class must exist. The evidence must name the
+  `delivery-controller` surface and be stored as
+  `~/.config/sdlc/model-evidence/PROVIDER.PROFILE_ID.json`.
+- For a controller plan, proof `served` is refused for every Codex model and for any explicit
+  effort, because the native stream cannot show them. Use proof `request` there.
+
+An `enforce` entry is a request to the controller, not proof that it was applied. Describe a
+controller run as model-selected only when its own retained record shows the binding. The operator
+guide is `docs/PERSISTENT-DELIVERY.md` in the framework repository.
 
 ## Background reading
 

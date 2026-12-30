@@ -207,7 +207,7 @@ expertise nor replaces the review.
 - **Default: inherit.** Omit the `Agent` `model` parameter; the agent's frontmatter default or
   the session model applies, and the report records the model actually observed.
 - **Opt-in:** only while the owner's private model policy is active, run the delivery skill's
-  `scripts/model_policy.py select` with the coordinator's risk class (routine, complex,
+  `scripts/model_check.py select` with the coordinator's role, risk class (routine, complex,
   critical) and required capabilities for the `claude-agent` surface. Pass the PLAN_READY model
   only when host capability evidence shows the call honours it over the frontmatter default. A
   role default that wins, a fork (which ignores `model`) or an unsupported effort is INCOMPLETE,

@@ -232,21 +232,22 @@ and claim no selection. An owner opts in once with a private policy; see
 - `status` shows the policy state and version. `preview` explains what the policy would approve
   and keeps no record. `select` prints the record to keep and runs nothing. `verify` compares a
   finished run with that record. `preferences` prints portable inactive data with no authority.
+  `scope` prints the machine, client and profile digests that version 2 needs.
 - Version 1 policies keep using `scripts/model_policy.py` with unchanged behavior, and the entry
   point hands them over.
 - Version 2 approves candidates per provider, role and risk class, and binds the evidence to
-  one profile and machine. Only a request in `enforce` mode can be verified. A `preview` request
-  plans beside existing behavior. Proof `served` needs the observed served model, while proof
-  `request` claims only what was requested.
+  one surface, client, profile, account label and machine. Only a request in `enforce` mode can
+  be verified. A `preview` request plans beside existing behavior. Proof `served` needs the
+  observed served model, while proof `request` claims only what was requested.
 
 Rules for both versions.
 
 - The coordinator declares each slice's risk class (routine, complex, critical) and
-  required capabilities, and workers cannot lower them. For version 2, which has no capability
-  field, confirm that the approved candidate has them before dispatch.
-- Only PLAN_READY permits a model or effort request, and only on the surface it names. Anything
-  else is INCOMPLETE. It is never a silent weaker model, and never a role default reported as
-  selected.
+  required capabilities in the request, and workers cannot lower them. A candidate that lacks a
+  required capability is refused.
+- Only PLAN_READY permits a model or effort request, and only on the surface it names. INHERIT
+  claims no selection, and anything else is INCOMPLETE. It is never a silent weaker model, and
+  never a role default reported as selected.
 - Selection never moves to the newest, largest or highest-effort model by itself. A new release
   is a candidate until the owner approves it.
 - Model and effort never change roles, permissions, write scopes, verification gates or
@@ -362,11 +363,13 @@ the receipts, not assumed.
 - `references/outcome.md` — completion record format for substantial deliveries.
 - `scripts/outcome.py` — local `check FILE` helper for a completion record.
 - `references/repository-measurements.md` — optional measurement and task-grounding limits.
-- `references/model-policy.md` and `references/model-policy.example.json` — opt-in model
-  selection and model-version lifecycle (inactive example).
-- `scripts/model_check.py` — read-only model preflight, and policy `status`, `preview`,
+- `references/model-policy.md` — model checks, opt-in model selection and model-version
+  lifecycle. Inactive examples are `references/model-routing.example.json` (version 2) and
+  `references/model-policy.example.json` (version 1).
+- `scripts/model_check.py` — read-only model preflight, and policy `scope`, `status`, `preview`,
   `select`, `verify` and `preferences`.
-- `scripts/model_policy.py` — the version 1 policy helper behind it.
+- `scripts/model_routing.py` and `scripts/model_policy.py` — the version 2 and version 1 policy
+  helpers behind it.
 - `scripts/controller.py` — optional local persistent-delivery operator CLI (off until
   set up).
 - `scripts/worker_pool.py` — owner-requested local profile discovery and pool planning

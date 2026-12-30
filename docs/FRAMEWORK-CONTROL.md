@@ -1,9 +1,9 @@
-# Framework control: status, settings and update
+# Framework control: status, settings, models and update
 
 `./framework` is one entry point in the framework **source checkout**. It brings together
-three things: a read-only readiness view, display preferences for that view, and the safe
-updater for an existing installation. It is a file in this checkout, not a command on your
-PATH. Nothing installs an alias, a startup hook, a schedule or a service, and nothing here
+four things: a read-only readiness view, display preferences for that view, read-only model
+checks, and the safe updater for an existing installation. It is a file in this checkout, not
+a command on your PATH. Nothing installs an alias, a startup hook, a schedule or a service, and nothing here
 changes models, approval or sandbox policy, hook trust, accounts or native configuration.
 
 ## Quick commands
@@ -16,6 +16,8 @@ changes models, approval or sandbox policy, hook trust, accounts or native confi
 ./framework settings --set-detail full
 ./framework settings --acknowledge claude.analytics
 ./framework settings --review       # guided; interactive terminal only
+./framework models check --provider codex   # which model a run would request (or claude)
+./framework models status           # whether an owner model policy exists and is active
 ./framework update --help           # the safe updater's own commands and options
 ./framework update sync             # preview an update to this checkout's commit
 ./framework update sync --yes       # apply that update after you reviewed the preview
@@ -111,6 +113,18 @@ and hold no account, credential, model identifier or operational switch.
   `--review`) of an older catalog; saving a display preference or acknowledging one extra
   never triggers it.
 - Quiet or concise output never hides a failure: "Needs attention" items are always shown.
+
+## Model checks
+
+`./framework models` runs the delivery skill's read-only `model_check.py`. Start with
+`./framework models check --surface codex-review` for a native Codex review, or
+`--surface claude-cli` for a Claude run. It sends no model turn. READY means the visible
+configuration and catalog agree, not that a model is available or was used. INCOMPLETE is normal
+without a model catalog. The other commands serve the optional owner policy.
+
+From an installed copy, run `scripts/model_check.py` in the installed delivery skill folder. The
+[model reference](../.claude/skills/delivery/references/model-policy.md) covers every command,
+the policy setup, a second laptop and retired models.
 
 ## Update an existing installation
 
