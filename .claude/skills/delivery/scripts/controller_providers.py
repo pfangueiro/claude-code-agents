@@ -7,19 +7,28 @@ outcome. Every process runs through the shared owned lifecycle in controller_pro
 (prepare / spawn / release / poll / finalize); this module has no bootstrap, supervisor,
 signalling, journal or process-identity code of its own. Nothing here reads policy,
 ledgers, credentials or provider configuration files. The native CLI's configured model,
-effort, permissions, authentication, billing, hooks and HOME are inherited unchanged.
+effort, permissions, authentication, billing, hooks and HOME are inherited unchanged, except
+for the model and effort of an explicit model binding.
 
 Launch description
     build_launch(Invocation) -> LaunchSpec(argv, cwd, selector, stdin)
         Claude: <exe> -p --output-format stream-json --verbose   (prompt on stdin)
         Codex:  <exe> exec --json -C <cwd> -                    (prompt on stdin)
-        No model, effort, permission, approval, sandbox, bypass, resume, trust or
-        fallback flag is ever emitted. Every launch is a new native session.
+        No permission, approval, sandbox, bypass, resume, trust or fallback flag is ever
+        emitted, and no model or effort flag unless the invocation carries a model binding.
+        Every launch is a new native session.
+    Invocation.model_binding (optional, default None) is one already approved selection with
+    the closed keys MODEL_BINDING_KEYS. It adds `--model ID` and, when effort is not null,
+    `--effort LEVEL` (Codex: before the final `-`). Only its shape is checked here. The
+    engine re-checks the owner policy behind its digests before every release.
 
 Attempt layout (one directory per fresh attempt id, never reused)
     <root>/<id>/provider.json      immutable invocation association, written first
     <root>/<id>/tmp/               per-attempt TMPDIR, outside the work tree and repository
     <root>/<id>/process/<id>/      the controller_process attempt (intent, logs, lifecycle)
+    <root>/<id>/model/<sha256>/    model-bound attempts only: an empty directory named by the
+                                   digest of the binding and declared in the process intent,
+                                   so no binding field can change without breaking the intent
 
 Engine-facing wrappers (all refusals are ProcessError; ProviderError subclasses it)
     attempt = create_attempt(root, invocation, timeout_seconds=1800)  -> Path
@@ -36,12 +45,15 @@ Engine-facing wrappers (all refusals are ProcessError; ProviderError subclasses 
     recover(attempt) / attach(attempt) / request_stop(attempt) / finalize(attempt)
     assess(attempt) -> ProviderOutcome       # read-only and repeatable
     process_attempt(attempt) -> Path         # for controller_process.read_status
+    read_model_binding(attempt) -> dict | None   # verified against the durable intent
+    model_observation(attempt) -> dict       # model identity from the verified stdout only
 
 Probe
     probe_cli(provider, executable, attempts_root, probe_id, ...) -> CliProbe
         Runs only `--version` and the help command, each as its own owned attempt
         under <attempts_root>/<probe_id>/. It is not a provider turn and never reports
-        authentication or capacity.
+        authentication or capacity. With model_flags=True it also reports whether the same
+        help output lists the flags of a model binding.
 
 Stream and review evidence
     parse_stream(provider, data) -> ParsedStream      closed classification of JSONL
@@ -60,40 +72,44 @@ import re
 import stat
 import sys
 import time
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from types import MappingProxyType
 
 PROCESS_MODULE_PATH = Path(__file__).resolve().with_name('controller_process.py')
 PROCESS_MODULE_NAME = 'sdlc_delivery_controller_process'
+POLICY_MODULE_PATH = PROCESS_MODULE_PATH.with_name('model_policy.py')
+POLICY_MODULE_NAME = 'sdlc_delivery_model_policy'
 
 
-def _load_process_module():
-    """Load the sibling shared lifecycle module by exact path, once per interpreter.
+def _load_sibling(private_name: str, path: Path):
+    """Load a sibling module by exact path, once per interpreter.
 
-    Loading by path (not sys.path) means no other controller_process.py on the import path
-    can stand in for it. An already-loaded instance of the same file is reused, so callers
-    share one ProcessError / CommandSpec class.
+    Loading by path (not sys.path) means no other file of that name on the import path can
+    stand in for it. An already-loaded instance of the same file is reused, so callers share
+    one ProcessError / CommandSpec class.
     """
-    for name in (PROCESS_MODULE_NAME, 'controller_process'):
+    for name in (private_name, path.stem):
         loaded = sys.modules.get(name)
         location = getattr(loaded, '__file__', None)
-        if location and Path(location).resolve() == PROCESS_MODULE_PATH:
+        if location and Path(location).resolve() == path:
             return loaded
-    spec = importlib.util.spec_from_file_location(PROCESS_MODULE_NAME, PROCESS_MODULE_PATH)
+    spec = importlib.util.spec_from_file_location(private_name, path)
     if spec is None or spec.loader is None:
-        raise ImportError('controller_process.py is not loadable')
+        raise ImportError(f'{path.name} is not loadable')
     module = importlib.util.module_from_spec(spec)
-    sys.modules[PROCESS_MODULE_NAME] = module
+    sys.modules[private_name] = module
     try:
         spec.loader.exec_module(module)
     except BaseException:
-        sys.modules.pop(PROCESS_MODULE_NAME, None)
+        sys.modules.pop(private_name, None)
         raise
     return module
 
 
-controller_process = _load_process_module()
+controller_process = _load_sibling(PROCESS_MODULE_NAME, PROCESS_MODULE_PATH)
 ProcessError = controller_process.ProcessError
 
 PROVIDERS = ('claude', 'codex')
@@ -105,6 +121,10 @@ CHECKED_VERSIONS = {'claude': (2, 1, 323), 'codex': (0, 169, 0)}
 HELP_ARGS = {'claude': ('--help',), 'codex': ('exec', '--help')}
 REQUIRED_HELP_FLAGS = {'claude': ('--print', '--output-format', '--verbose'),
                        'codex': ('--json', '--cd')}
+# Versions whose help was checked for the flags of a model binding. This is a separate opt-in
+# check of help text only and never moves CHECKED_VERSIONS.
+MODEL_FLAG_CHECKED_VERSIONS = {'claude': (2, 1, 355), 'codex': (0, 180, 0)}
+MODEL_HELP_FLAGS = ('--model', '--effort')
 
 CATEGORIES = ('success', 'permission_denied', 'rate_limited', 'auth_required', 'unavailable',
               'interrupted', 'incomplete', 'failed')
@@ -125,14 +145,30 @@ SCHEMA_ASSOCIATION = 'sdlc-controller/provider-association/v2'
 ASSOCIATION_FILE = 'provider.json'
 ASSOCIATION_KEYS = frozenset({'schema', 'attemptId', 'provider', 'executable', 'cwd', 'configDir',
                               'prompt', 'tmpDir', 'createdAt'})
+# Written only for an invocation that carries a model binding; every other attempt stays v2.
+SCHEMA_ASSOCIATION_MODEL = 'sdlc-controller/provider-association/v3'
+ASSOCIATION_MODEL_KEYS = ASSOCIATION_KEYS | {'modelBinding'}
+MODEL_DIGEST_KEYS = ('policy_sha256', 'request_sha256', 'capabilities_sha256', 'selection_sha256')
+MODEL_BINDING_KEYS = frozenset({'model', 'effort', 'proof', *MODEL_DIGEST_KEYS})
+MODEL_PROOFS = ('served', 'request')
+# Levels an approved binding may name. Codex ultra stays out because the checked client sends
+# it as xhigh, so the level requested would not be the level bound.
+MODEL_EFFORTS = {'claude': ('low', 'medium', 'high', 'xhigh', 'max'),
+                 'codex': ('minimal', 'low', 'medium', 'high', 'xhigh', 'max')}
 TMP_DIR = 'tmp'
 PROCESS_DIR = 'process'
+MODEL_DIR = 'model'
 PROBE_WORK_DIR = 'work'
 
 ATTEMPT_ID_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$')
 SHA_RE = re.compile(r'^(?:[0-9a-f]{40}|[0-9a-f]{64})$')
 SHA256_RE = re.compile(r'^[0-9a-f]{64}$')
+# A model ID is one word (no path separator, whitespace or leading dash), optionally dated.
+MODEL_ID_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9._:-]{0,118}(?:@[0-9]{8})?')
+MODEL_ALIAS_PARTS = frozenset({'latest', 'default', 'auto', 'inherit', 'best'})
 VERSION_RE = re.compile(r'(?<![\d.])\d+\.\d+\.\d+(?!\d)')
+# Text directly after a version that makes it another build, such as -alpha.1, +local or .1.
+VERSION_QUALIFIER_RE = re.compile(r'[-+.~]?\w')
 ERROR_CODE_RE = re.compile(r'^[a-z0-9_]{1,64}$')
 VERDICT_OPEN_RE = re.compile(r'^```sdlc-verdict[ \t]*$', re.M)
 VERDICT_BLOCK_RE = re.compile(r'^```sdlc-verdict[ \t]*\n(.*?)^```[ \t]*$', re.M | re.S)
@@ -211,6 +247,13 @@ class Invocation:
     prompt: str
     attempt_id: str
     config_dir: str | None = None
+    model_binding: dict | None = None
+
+    def __post_init__(self):
+        # Read-only snapshot: a later change to the caller's dict cannot reach the launch.
+        # Every valid value is an immutable string or None (checked by build_launch).
+        if isinstance(self.model_binding, Mapping):
+            object.__setattr__(self, 'model_binding', MappingProxyType(dict(self.model_binding)))
 
 
 @dataclass(frozen=True)
@@ -248,6 +291,36 @@ def _canonical_dir(value, code: str) -> str:
     return path
 
 
+def _is_concrete_model(value) -> bool:
+    """One safe model ID. A name without a version digit (sonnet, opus) or with a moving part
+    (latest, default) is an alias, and an ARN carries an account number."""
+    if type(value) is not str or MODEL_ID_RE.fullmatch(value) is None:
+        return False
+    lowered = value.lower()
+    return (any(char.isdigit() for char in lowered) and not lowered.startswith('arn:')
+            and MODEL_ALIAS_PARTS.isdisjoint(re.split(r'[._:-]', lowered)))
+
+
+def _model_binding_problem(provider: str, binding) -> str | None:
+    """Fixed reason code for an unusable model binding, or None. Never echoes a value."""
+    if not isinstance(binding, Mapping) or set(binding) != MODEL_BINDING_KEYS:
+        return 'model-binding-invalid'
+    if not _is_concrete_model(binding['model']):
+        return 'model-id-not-concrete'
+    effort, proof = binding['effort'], binding['proof']
+    if effort is not None and (type(effort) is not str or effort not in MODEL_EFFORTS[provider]):
+        return 'model-effort-unsupported'
+    if type(proof) is not str or proof not in MODEL_PROOFS \
+            or not all(type(binding[key]) is str and SHA256_RE.fullmatch(binding[key])
+                       for key in MODEL_DIGEST_KEYS):
+        return 'model-binding-invalid'
+    # No Codex stream names a served model and no stream reports effort, so this proof could
+    # only fail after a paid run.
+    if proof == 'served' and (provider != 'claude' or effort is not None):
+        return 'model-proof-unobservable'
+    return None
+
+
 def _validate_invocation(invocation: Invocation) -> None:
     _check_provider(invocation.provider)
     _check_executable(invocation.executable)
@@ -262,19 +335,32 @@ def _validate_invocation(invocation: Invocation) -> None:
         invocation.prompt.encode('utf-8')
     except UnicodeEncodeError:
         raise ProviderError('invalid-prompt') from None
+    if invocation.model_binding is not None:
+        problem = _model_binding_problem(invocation.provider, invocation.model_binding)
+        if problem is not None:
+            raise ProviderError(problem)
 
 
-def _native_argv(provider: str, executable: str, cwd: str) -> tuple[str, ...]:
+def _model_flags(binding) -> tuple[str, ...]:
+    if binding is None:
+        return ()
+    effort = () if binding['effort'] is None else ('--effort', binding['effort'])
+    return ('--model', binding['model'], *effort)
+
+
+def _native_argv(provider: str, executable: str, cwd: str, binding=None) -> tuple[str, ...]:
+    flags = _model_flags(binding)
     if provider == 'claude':
-        return (executable, '-p', '--output-format', 'stream-json', '--verbose')
-    return (executable, 'exec', '--json', '-C', cwd, '-')
+        return (executable, '-p', '--output-format', 'stream-json', '--verbose', *flags)
+    return (executable, 'exec', '--json', '-C', cwd, *flags, '-')
 
 
 def build_launch(invocation: Invocation) -> LaunchSpec:
     _validate_invocation(invocation)
     selector = None if invocation.config_dir is None \
         else (CONFIG_SELECTORS[invocation.provider], invocation.config_dir)
-    return LaunchSpec(_native_argv(invocation.provider, invocation.executable, invocation.cwd),
+    return LaunchSpec(_native_argv(invocation.provider, invocation.executable, invocation.cwd,
+                                   invocation.model_binding),
                       invocation.cwd, selector, invocation.prompt.encode('utf-8'))
 
 
@@ -409,11 +495,14 @@ def process_attempt(attempt) -> Path:
 
 
 def _association_record(invocation: Invocation, spec: LaunchSpec, attempt: Path) -> dict:
-    return {'schema': SCHEMA_ASSOCIATION, 'attemptId': invocation.attempt_id,
-            'provider': invocation.provider, 'executable': invocation.executable,
-            'cwd': invocation.cwd, 'configDir': invocation.config_dir,
-            'prompt': {'bytes': len(spec.stdin), 'sha256': hashlib.sha256(spec.stdin).hexdigest()},
-            'tmpDir': str(attempt / TMP_DIR), 'createdAt': utc_now()}
+    record = {'schema': SCHEMA_ASSOCIATION, 'attemptId': invocation.attempt_id,
+              'provider': invocation.provider, 'executable': invocation.executable,
+              'cwd': invocation.cwd, 'configDir': invocation.config_dir,
+              'prompt': {'bytes': len(spec.stdin), 'sha256': hashlib.sha256(spec.stdin).hexdigest()},
+              'tmpDir': str(attempt / TMP_DIR), 'createdAt': utc_now()}
+    if invocation.model_binding is not None:
+        record.update(schema=SCHEMA_ASSOCIATION_MODEL, modelBinding=dict(invocation.model_binding))
+    return record
 
 
 def _absolute_text(value) -> bool:
@@ -421,17 +510,22 @@ def _absolute_text(value) -> bool:
 
 
 def _association_ok(value, attempt: Path) -> bool:
-    if not isinstance(value, dict) or set(value) != ASSOCIATION_KEYS:
+    if not isinstance(value, dict):
+        return False
+    is_bound = value.get('schema') == SCHEMA_ASSOCIATION_MODEL
+    if set(value) != (ASSOCIATION_MODEL_KEYS if is_bound else ASSOCIATION_KEYS):
         return False
     prompt = value['prompt']
-    return (value['schema'] == SCHEMA_ASSOCIATION and value['attemptId'] == attempt.name
+    return ((is_bound or value['schema'] == SCHEMA_ASSOCIATION) and value['attemptId'] == attempt.name
             and value['provider'] in PROVIDERS and _absolute_text(value['executable'])
             and _absolute_text(value['cwd'])
             and (value['configDir'] is None or _absolute_text(value['configDir']))
             and isinstance(prompt, dict) and set(prompt) == {'bytes', 'sha256'}
             and type(prompt['bytes']) is int and prompt['bytes'] > 0
             and isinstance(prompt['sha256'], str) and SHA256_RE.match(prompt['sha256']) is not None
-            and value['tmpDir'] == str(attempt / TMP_DIR) and isinstance(value['createdAt'], str))
+            and value['tmpDir'] == str(attempt / TMP_DIR) and isinstance(value['createdAt'], str)
+            and (not is_bound
+                 or _model_binding_problem(value['provider'], value['modelBinding']) is None))
 
 
 def _load_association(attempt: Path) -> dict:
@@ -446,16 +540,29 @@ def _load_association(attempt: Path) -> dict:
     return value
 
 
+def _model_binding_dir(association: dict) -> str:
+    """Directory whose name is the digest of this attempt's model binding. Declaring it in the
+    process intent binds every binding field, including those that never reach argv."""
+    bound = {key: association[key] for key in ('schema', 'attemptId', 'provider', 'modelBinding')}
+    data = json.dumps(bound, sort_keys=True, separators=(',', ':')).encode('utf-8')
+    attempt = os.path.dirname(association['tmpDir'])
+    return os.path.join(attempt, MODEL_DIR, hashlib.sha256(data).hexdigest())
+
+
 def _derived_launch(association: dict) -> tuple[tuple[str, ...], dict, dict]:
     """(argv, env selector paths, declared binding paths) implied by an association; the single
     source used both to prepare the process attempt and to verify it later. Every selector
-    mirrors the declared binding SELECTOR_BINDINGS names for it."""
+    mirrors the declared binding SELECTOR_BINDINGS names for it. A model binding adds its
+    flags and one more declared directory."""
     provider, config = association['provider'], association['configDir']
-    argv = _native_argv(provider, association['executable'], association['cwd'])
+    model_binding = association.get('modelBinding')
+    argv = _native_argv(provider, association['executable'], association['cwd'], model_binding)
     selectors = {'TMPDIR': association['tmpDir']}
     if config is not None:
         selectors[CONFIG_SELECTORS[provider]] = config
     bindings = {SELECTOR_BINDINGS[key]: path for key, path in selectors.items()}
+    if model_binding is not None:
+        bindings['model'] = _model_binding_dir(association)
     return argv, selectors, bindings
 
 
@@ -529,17 +636,31 @@ def create_attempt(attempts_root, invocation: Invocation, *, timeout_seconds: fl
     except FileExistsError:
         raise ProviderError('attempt-exists') from None
     association = _association_record(invocation, spec, attempt)
+    argv, selectors, bindings = _derived_launch(association)
     try:
         for name in (TMP_DIR, PROCESS_DIR):
             os.mkdir(attempt / name, 0o700)
+        if 'model' in bindings:
+            os.mkdir(attempt / MODEL_DIR, 0o700)
+            os.mkdir(bindings['model'], 0o700)
         _write_new_json(attempt, ASSOCIATION_FILE, association)
     except OSError as err:
         raise ProviderError('attempt-create-failed') from err
-    argv, selectors, bindings = _derived_launch(association)
     command = controller_process.CommandSpec(argv, spec.cwd, spec.stdin, invocation.attempt_id, selectors)
     controller_process.prepare(attempt / PROCESS_DIR, command, timeout_seconds,
                                term_grace_seconds, linger_seconds, bindings)
     return attempt
+
+
+def read_model_binding(attempt) -> dict | None:
+    """The model binding of an attempt, or None for a launch without one. The association must
+    match the durable process intent, so an altered, added or removed binding is refused.
+    This is evidence of what was requested, never of what the owner policy allows now."""
+    path = _attempt_path(attempt)
+    association = _load_association(path)
+    _bound_intent_sha(association, path / PROCESS_DIR / path.name)
+    binding = association.get('modelBinding')
+    return None if binding is None else dict(binding)
 
 
 def spawn(attempt, environment=None):
@@ -656,6 +777,13 @@ class CliProbe:
     probe_dir: str
     authentication: str = 'not-checked'
     capacity: str = 'not-checked'
+    model_flags: dict | None = None  # None unless requested
+
+
+def _lists_value_option(help_text: str, flag: str) -> bool:
+    """Whether a help line starts with this exact option (after any aliases) and its value
+    placeholder. Longer option names and mentions in descriptions do not count."""
+    return re.search(rf'^[ \t]*(?:-[\w-]+,[ \t]+)*{re.escape(flag)}[ =][<\[]', help_text, re.M) is not None
 
 
 def _run_probe(process_root: Path, command, bindings: dict, environment,
@@ -694,7 +822,7 @@ def _run_probe(process_root: Path, command, bindings: dict, environment,
 
 def probe_cli(provider: str, executable: str, attempts_root, probe_id: str, *,
               config_dir: str | None = None, environment=None,
-              timeout_seconds: float = 10.0) -> CliProbe:
+              timeout_seconds: float = 10.0, model_flags: bool = False) -> CliProbe:
     """Report version and required help flags. Never infers authentication or capacity.
 
     Both commands run with empty stdin as owned attempts under <attempts_root>/<probe_id>/
@@ -702,6 +830,10 @@ def probe_cli(provider: str, executable: str, attempts_root, probe_id: str, *,
     read-only and its recovery evidence is that directory. Each run is waited on with
     settle(); a run that never becomes finalizable is reported '<name>-unresolved' (left
     unfinalized as evidence), an unclean or unstartable one '<name>-unavailable'.
+
+    model_flags=True runs nothing more. It fills CliProbe.model_flags from the same help
+    output and can add the problems 'model-flag-missing' and 'version-qualified' (a
+    prerelease or other build of the reported version).
     """
     _check_provider(provider)
     _check_executable(executable)
@@ -739,7 +871,10 @@ def probe_cli(provider: str, executable: str, attempts_root, probe_id: str, *,
         version = match.group(0) if match else None
         if version is None:
             problems.append('version-unparsed')
+        elif model_flags and VERSION_QUALIFIER_RE.match(match.string, match.end()):
+            problems.append('version-qualified')
     flags = {flag: False for flag in REQUIRED_HELP_FLAGS[provider]}
+    listed_model_flags = dict.fromkeys(MODEL_HELP_FLAGS, False) if model_flags else None
     output, problem = run('help', (executable, *HELP_ARGS[provider]))
     if output is None:
         problems.append(f'help-{problem}')
@@ -749,10 +884,14 @@ def probe_cli(provider: str, executable: str, attempts_root, probe_id: str, *,
                  for flag in flags}
         if not all(flags.values()):
             problems.append('required-flag-missing')
+        if model_flags:
+            listed_model_flags = {flag: _lists_value_option(text, flag) for flag in MODEL_HELP_FLAGS}
+            if not all(listed_model_flags.values()):
+                problems.append('model-flag-missing')
     checked = CHECKED_VERSIONS[provider]
     at_least = None if version is None else tuple(int(part) for part in version.split('.')) >= checked
     return CliProbe(provider, version, '.'.join(map(str, checked)), at_least, flags,
-                    tuple(problems), str(probe_dir))
+                    tuple(problems), str(probe_dir), model_flags=listed_model_flags)
 
 
 # ---------------------------------------------------------------- stream parsing
@@ -1309,12 +1448,9 @@ def _finalized_record(process_path: Path) -> tuple[str, dict | None]:
     return 'finalized', record
 
 
-def assess(attempt) -> ProviderOutcome:
-    """Read-only provider outcome. Success requires a valid association bound to the exact
-    process intent, a finalized lifecycle with executionSuccess (terminal, proven-empty group,
-    no forced cleanup or stray descendants) and a successful native terminal in the hashed
-    stdout. Missing, corrupt or unsupported lifecycle evidence is INCOMPLETE."""
-    path = _attempt_path(attempt)
+def _verified_run(path: Path) -> tuple[dict | None, str, dict | None, bytes | None, list[str]]:
+    """(association, lifecycle state, lifecycle record, verified stdout, problems). The stdout
+    is present only when the association, exact intent, finalized record and log hash agree."""
     process_path = path / PROCESS_DIR / path.name
     association, problems = None, []
     try:
@@ -1325,27 +1461,96 @@ def assess(attempt) -> ProviderOutcome:
     if record is None:
         problems.append(f'lifecycle-{state}')
     if problems:
-        return _outcome(path.name, association, state, EMPTY_PARSE, 'incomplete', problems, {}, None)
-    raw_logs = dict(record['logs'])
+        return association, state, record, None, problems
     try:
         if _bound_intent_sha(association, process_path) != record['intentSha256']:
             raise ProviderError('intent-association-mismatch')
     except ProviderError as err:
-        return _outcome(path.name, association, state, EMPTY_PARSE, 'incomplete', [err.code], raw_logs, None)
+        return association, state, record, None, [err.code]
     try:
-        data = _verified_stdout(process_path, record, MAX_STREAM_BYTES)
+        return association, state, record, _verified_stdout(process_path, record, MAX_STREAM_BYTES), []
     except ProviderError as err:
         reason = 'stream-too-large' if err.code in ('log-too-large', 'artifact-too-large') \
             else 'stream-log-mismatch'
-        return _outcome(path.name, association, state, EMPTY_PARSE, 'incomplete', [reason], raw_logs, None)
-    parsed = parse_stream(association['provider'], data)
+        return association, state, record, None, [reason]
+
+
+def _run_category(parsed: ParsedStream, record: dict) -> tuple[str, list[str]]:
+    """(category, reasons) of a verified stream under its lifecycle record."""
     reasons = list(parsed.reasons) + list(record['reasons'])
     if record['executionSuccess'] is not True:
         reasons.append('lifecycle-not-clean')
     category = TERMINATION_CATEGORIES.get(record['termination']) or parsed.category
     if category == 'success' and reasons:
         category = 'incomplete'
-    return _outcome(path.name, association, state, parsed, category, reasons, raw_logs, parsed.category)
+    return category, reasons
+
+
+def assess(attempt) -> ProviderOutcome:
+    """Read-only provider outcome. Success requires a valid association bound to the exact
+    process intent, a finalized lifecycle with executionSuccess (terminal, proven-empty group,
+    no forced cleanup or stray descendants) and a successful native terminal in the hashed
+    stdout. Missing, corrupt or unsupported lifecycle evidence is INCOMPLETE."""
+    path = _attempt_path(attempt)
+    association, state, record, data, problems = _verified_run(path)
+    if data is None:
+        raw_logs = {} if association is None or record is None else dict(record['logs'])
+        return _outcome(path.name, association, state, EMPTY_PARSE, 'incomplete', problems, raw_logs, None)
+    parsed = parse_stream(association['provider'], data)
+    category, reasons = _run_category(parsed, record)
+    return _outcome(path.name, association, state, parsed, category, reasons, dict(record['logs']),
+                    parsed.category)
+
+
+# ---------------------------------------------------------------- model identity
+
+def _is_reroute_event(event: dict) -> bool:
+    """A structured event (or Codex item) whose own type names a model reroute or fallback.
+    Matched by name because no shape is verified here; message text is never read."""
+    item = _codex_item(event) or {}
+    for name in (event.get('type'), event.get('subtype'), item.get('type')):
+        lowered = name.lower() if isinstance(name, str) else ''
+        if 'model' in lowered and ('rerout' in lowered or 'fallback' in lowered):
+            return True
+    return False
+
+
+def model_observation(attempt) -> dict:
+    """What the hash-verified native stdout shows about the model. Read-only and repeatable.
+
+    observed_model is set only when one usable ID authored every Claude assistant message.
+    The configured (init) model never stands in for it, and Codex names no served model.
+    observed_effort is always None because no native stream reports effort. None means
+    unknown and is not itself a reason. `reasons` lists unusable evidence, an unsuccessful
+    run and identity conflicts, so any reason means the run cannot be accepted. The caller
+    compares the result with read_model_binding().
+    """
+    observation = {'observed_model': None, 'observed_effort': None, 'executed_models': [],
+                   'configured_model': None, 'rerouted': False, 'reasons': []}
+    association, _, record, data, problems = _verified_run(_attempt_path(attempt))
+    if data is None:
+        return {**observation, 'reasons': problems}
+    provider = association['provider']
+    try:
+        # Loaded on use: model_policy.py itself loads this module for its stream checks.
+        policy = _load_sibling(POLICY_MODULE_NAME, POLICY_MODULE_PATH)
+    except (ImportError, OSError):
+        return {**observation, 'reasons': ['model-identity-unavailable']}
+    parsed = parse_stream(provider, data)
+    identity, conflicts = policy._stream_identity(provider, data, parsed)
+    category, reasons = _run_category(parsed, record)
+    if category != 'success':
+        reasons.append('execution-not-successful')
+    reasons.extend(conflicts)
+    if identity['usage_models'] and not identity['executed_models']:
+        reasons.append('usage-without-executed-model')
+    is_rerouted = any(_is_reroute_event(event) for event in _decode_events(data)[0])
+    if is_rerouted:
+        reasons.append('model-rerouted')
+    return {**observation, 'observed_model': identity['model'],
+            'executed_models': identity['executed_models'],
+            'configured_model': identity['configured_model'], 'rerouted': is_rerouted,
+            'reasons': list(dict.fromkeys(reasons))}
 
 
 if __name__ == '__main__':

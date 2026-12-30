@@ -1,0 +1,34 @@
+{
+  "version": 2,
+  "active": false,
+  "activation": null,
+  "evidence_max_age_seconds": 3600,
+  "evaluation_max_age_seconds": 2592000,
+  "candidates": {
+    "example-implementer": {
+      "provider": "claude",
+      "model": "REPLACE-WITH-CONCRETE-MODEL-ID",
+      "effort": null,
+      "proof": "served",
+      "capabilities": [],
+      "status": "candidate",
+      "evaluation": null,
+      "approval": null
+    },
+    "example-reviewer": {
+      "provider": "codex",
+      "model": "REPLACE-WITH-CONCRETE-MODEL-ID",
+      "effort": null,
+      "proof": "request",
+      "capabilities": [],
+      "status": "candidate",
+      "evaluation": null,
+      "approval": null
+    }
+  },
+  "routes": {
+    "claude": {"implement": {"critical": ["example-implementer"]}},
+    "codex": {"review": {"critical": ["example-reviewer"]}}
+  },
+  "controller": {"enforce": []}
+}

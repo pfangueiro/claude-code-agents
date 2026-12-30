@@ -26,10 +26,15 @@ It is **not**:
   launchd/systemd unit, cron entry, background session or watcher. `run` works only in the
   foreground of the process you start, and `run --background` does not daemonize.
 - An account manager. It never discovers accounts, logs in, checks or renews
-  authentication, reads credential or provider config contents, or changes models,
-  billing, account policy, permissions, approval, sandbox or trust. What it does do is
-  choose which of your owner-allowlisted profiles launches each attempt, under the routing
-  your saved policy approved (section 1, Accounts and profiles).
+  authentication, reads credentials, or changes native model settings, billing, account
+  policy, permissions, approval, sandbox or trust. Models are inherited unless you opt a
+  provider and role in (section 8). Only an opted-in launch reads provider settings files. It
+  hashes them to match your evidence. For a Claude candidate with a fixed effort it also parses
+  them, including model variables in their `env` entries, and uses the values to decide whether
+  to refuse the launch (*Fixed or inherited effort* in section 8). The selection record keeps
+  digests and reason codes, not those values. What the controller does do is choose
+  which of your owner-allowlisted profiles launches each attempt, under the routing your saved
+  policy approved (section 1, Accounts and profiles).
 - A sandbox or signature system. Policy, plan and authority files are same-user owner
   declarations protected by private-file checks. They are not cryptographic signatures and
   not a boundary against code running as the same OS user or as root.
@@ -81,10 +86,11 @@ If a run already reports `permission_hold`, go to *When a permission is denied* 
 | Claude, user-global | `~/.claude/skills/delivery/scripts/controller.py` |
 | Codex, user-global | `~/.agents/skills/sdlc-delivery/scripts/controller.py` |
 
-The runtime identity covers the controller files, the delivery skill text and references,
-the sibling `verified-handoff` (`sdlc-verified-handoff` for Codex) `evidence.py`, and the
-edition. A state directory is bound to the runtime that created it. Keep using that same
-copy. Running another copy shows a context HOLD. The runtime directory must be reached
+The runtime identity covers the controller files, `model_claude.py`, `model_policy.py`,
+`model_routing.py`, the delivery `SKILL.md` with its `acceptance-by-task.md` and
+`task-contract.md` references, the sibling `verified-handoff` (`sdlc-verified-handoff` for Codex)
+`evidence.py`, and the edition. A state directory is bound to the runtime that created it. Keep
+using that same copy. Running another copy shows a context HOLD. The runtime directory must be reached
 without symlinks: if the path resolves through a symlink, the runtime is refused.
 
 The examples below use `CTL` for whichever copy you chose:
@@ -381,7 +387,8 @@ python3 "$CTL" run --state <dir> --once --no-native-retries
   permissions and settings for that path come from the native CLI's own rules and can differ
   from your main checkout. A missing or denied prerequisite ends the attempt as an
   availability hold or INCOMPLETE. The controller never adds a bypass flag. It never passes
-  model, effort, permission, approval, sandbox, resume or trust flags.
+  permission, approval, sandbox, resume or trust flags. It passes model and effort flags only
+  for a provider and role you opted in (section 8).
 - Overrides a worktree would silently lose block execution. If the repository has an
   untracked `CLAUDE.local.md`, `.claude/settings.local.json` or `AGENTS.override.md`, or a
   directory above the repository (and not above the state's worktrees) holds `CLAUDE.md`,
@@ -662,11 +669,250 @@ overrides.
 Merge, release and deployment remain separately authorized states. The controller
 implements neither release nor deployment.
 
+## 8. Owner-approved models (optional)
+
+By default every session inherits the model and effort of its native configuration. You can
+approve an exact model for one provider and role instead. This uses the version 2 model policy,
+which is separate from the controller policy. The skill's `references/model-policy.md` explains
+how to evaluate, approve and activate a candidate.
+
+### Which launches are affected
+
+| Your `~/.config/sdlc/model-policy.json` | What the controller does |
+|---|---|
+| Missing, valid but inactive, or a valid version 1 file | Inherits for every role |
+| Active version 2, pair not in `controller.enforce` | Inherits for that pair |
+| Active version 2, pair in `controller.enforce` | Launches that pair only with an approved selection |
+| Malformed, unreadable or not private, in either version | Holds every native launch (`policy-invalid`), also for pairs you never listed |
+| Active version 2 for another machine, user or host name | Holds every native launch (`policy-host-mismatch`) |
+
+A profile `config_dir` that equals or contains your home directory also holds its launches
+(`home-unsafe`). Checks and integration start no model session and are not affected.
+
+Each `controller.enforce` entry names one provider (`claude` or `codex`) and one role
+(`implement` or `review`). It covers every profile of that pair, and the whole-candidate review
+counts as `review`. A `risk` of `null` means `critical`. The file needs a route for that provider,
+role and risk class. An attended approval alone never reaches the controller.
+
+### Prepare and run
+
+Record the evidence once for the repository checkout your controller policy names. You can do this
+before the controller creates any worktree. A launch without matching evidence is refused. That
+refusal starts no session and uses no attempt.
+
+1. Check that the client help lists the needed options. This starts no session.
+
+   ```bash
+   python3 scripts/check-provider-interfaces.py --claude /absolute/path/to/claude --model-flags
+   ```
+
+   The model options were checked in help text at Claude Code 2.1.355 and Codex 0.180.0. A PASS
+   does not show that a session accepts, applies or serves a model. Only a live run that you
+   authorize can test that, and this guide records none.
+2. Activate the policy with the `controller.enforce` entry.
+3. Compute the digests for the repository checkout. Use the same user, `HOME` and model environment
+   variables as the run, and copy `id`, `config_dir` and `executable` exactly from the controller
+   policy.
+
+   ```bash
+   CHECK="$(dirname "$CTL")/model_check.py"
+   python3 "$CHECK" scope --provider claude --profile-id <profile-id> \
+     --config-dir <config_dir> --cli <executable> --cwd <repository checkout> --json
+   ```
+
+4. Check the client version, model, sign-in and billing yourself. Then write the evidence file
+   `~/.config/sdlc/model-evidence/PROVIDER.PROFILE_ID.json` with mode 0600, in a folder that only
+   you can write. Its format is in `references/model-policy.md`, with `surface` set to
+   `delivery-controller`. For a fixed effort, first check that the client would send that level.
+   Use the environment of the run.
+
+   ```bash
+   python3 "$CHECK" check --provider claude --surface delivery-controller --role <implement|review> \
+     --model <exact model> --effort <level> --config-dir <config_dir> --cwd <repository checkout>
+   ```
+
+   Repeat this check before you launch. See *Fixed or inherited effort* below.
+5. Submit the plan as in section 3 and run one pass. The output names the selected model, effort
+   and proof.
+
+   ```bash
+   python3 "$CTL" run --state <dir> --once
+   ```
+
+6. If the launch is refused, read the `model_selection_refused` message. It names the task, the
+   profile, the worktree, the reasons and where evidence is read. Correct the reason and run again.
+
+**One evidence file can serve every worktree of one profile.** Repository evidence covers a managed
+worktree of the same repository while its workspace model settings match the checkout byte for byte.
+For Claude these are `.claude/settings.json` and `.claude/settings.local.json`. For Codex it is
+`.codex/config.toml`. A file that is missing on both sides matches. A file on one side only, a
+symlink or an unreadable file does not. Parallel tasks, a readmitted task and the whole-candidate
+review can then share the evidence while it stays fresh.
+
+If only the settings differ, the refusal names `evidence-scope-mismatch`. First look for an
+unintended change, such as an uncommitted edit in the checkout. For an intended difference, repeat
+step 3 with the worktree from the message as `--cwd`. A profile has only one evidence file, so exact
+worktree evidence replaces the repository evidence and covers that worktree alone. Launches of that
+pair in other worktrees on the same profile are refused until matching evidence is back.
+
+The controller chooses the profile first and never tries another one after a refusal. With
+`auto_route` on, every profile that could be chosen needs its own evidence.
+
+### Request and served proof
+
+| `proof` | Can be used for | What PASS claims |
+|---|---|---|
+| `served` | Claude with `effort` set to `null` | The verified stream named only the approved model as author |
+| `request` | Claude or Codex, with or without an effort | The approved model and effort were requested and nothing observed contradicts that |
+
+No native stream reports the effort, and a Codex stream names no served model. A `served`
+candidate that needs either is refused before launch. An alias is refused with
+`model-id-not-concrete`, and an effort the adapter does not send as named is refused with
+`model-effort-unsupported`. `provider-constraints-unavailable` means the installed adapter file
+could not be read, so check the installation.
+
+The controller adds only `--model` and, when an effort is approved, `--effort`. It checks the
+selection again just before the session is released. After the session it checks the verified log
+before it commits or records a review verdict. Another configured or served model, a reported
+reroute, an unreadable log or an unsuccessful run is never accepted. The attempt directory keeps
+`model-selection.json` and, once the model was judged, `model-verification.json`. `status --json`
+shows the binding in the attempt's `launch` record.
+
+### Fixed or inherited effort
+
+A fixed effort adds `--effort`, but the client can still send another level. In Claude Code,
+`CLAUDE_CODE_EFFORT_LEVEL` wins over the flag and `maxEffortLevel` lowers a higher request. With
+Claude Code 2.1.355 and a local endpoint that rejected every request, `--effort high` was sent as
+`xhigh` when that variable was `xhigh`, set in the process or in settings `env`. It was sent as
+`low` when `maxEffortLevel` was `low`. No model answered. The framework's settings template seeds
+the variable as `xhigh` on a fresh install.
+
+Record `effort_control` as `per-invocation` only when your explicit level decides, and list in
+`efforts` only levels that are sent unchanged. Otherwise record `unsupported`. The controller then
+refuses a fixed effort even if you approved it, because another level was neither evaluated nor
+covered by your cost review.
+
+For a fixed Claude effort the controller also compares the approved level with the visible settings
+and listed variables, even when your evidence matches. It does this at selection and again before
+release, and it starts no client for it. The refusal names one of these reasons.
+
+- `effort-overridden` means `CLAUDE_CODE_EFFORT_LEVEL` sets another level. A fresh install that
+  seeds `xhigh` meets this refusal for every other approved level.
+- `effort-capped` means `maxEffortLevel` is lower than the approved level.
+- `effort-unresolved` means the visible configuration does not settle the level.
+- `client-resolution-unavailable` means the comparison itself could not run.
+
+*When local settings defeat an approval* in `references/model-policy.md` gives the owner action for
+each. It also covers `model-overridden` and `model-unresolved`, which concern attended Claude agent
+calls and never a controller launch. Passing this comparison does not show which level was served.
+Managed settings are outside it.
+
+An `effort` of `null` adds no flag and skips this comparison. The session inherits its level from
+the environment, settings or model default, and the binding does not name that level. Review cost
+for the level the profile really inherits.
+
+Codex can adjust levels too. The controller does not accept `ultra` for Codex, because a local
+check showed the client sending it as `xhigh`. An accepted level is still not proof of what is sent.
+
+Do not change managed settings or loop on `run` to get past a refusal. Approve a candidate that
+matches the profile, or let the owner of the setting decide. The full decision table is under
+*Decide `effort_control`* in `references/model-policy.md`.
+
+### When something changes
+
+Evidence stops matching when the client file or path, profile, profile settings, repository path,
+project settings, listed model variables, host name or user changes. It also expires at the age your
+policy sets. Repeat steps 3 and 4, really check again and then run. Changing only the date or
+digest defeats the purpose. A changed machine, user or host name also needs a new activation in the policy.
+
+**A changed sign-in is not detected.** The controller reads no credential. `account`, `billing` and
+`account_ref` are your own statement. After signing in elsewhere, confirm the account and billing,
+review the cost for it, and record its label in both the approval and the evidence. Managed device
+settings, endpoint settings and unlisted variables are also outside the digest.
+
+A change to the model policy or its evidence is read at the next launch. It needs no `reconcile`
+and does not judge a session that was already released.
+
+### When a task is held
+
+A hold keeps the outcome INCOMPLETE and lasts as long as that `run` process. A new run decides
+again.
+
+| Hold | What happened | What to do |
+|---|---|---|
+| `model_selection_refused` | No attempt was used | Correct the named reason, then run again |
+| `model_selection_drift` | Policy or evidence changed before release. The session never started work. The closed attempt still counts as a launch and for `--no-native-retries` | Correct the reason, then run again |
+| `model_identity_unverified` | The session ran, but its model was contradicted or not proven. Nothing from it was committed or accepted | Do not repeat it. Continue below |
+| `model_attempt_unresolved` | An earlier released session was lost, stopped or not proven | Continue below |
+
+**Opting in gives up the inherited retry.** If a released strict session ends through STOP, a crash,
+a timeout, a quota limit or a sign-in failure, that role of the task normally cannot run again in
+this plan. The same applies to a session that was re-attached and ended without a recorded commit,
+even when it looks finished. Resuming, rerunning, renewing evidence or making the policy inactive
+does not clear the last two holds. The earlier session may have used quota, changed files in its
+worktree or acted outside it, and the controller undoes none of that.
+
+1. Run `stop`, then `recover`. Read the message, the attempt's `model-verification.json` if it
+   exists, and the worktree. Settle any outside effect yourself.
+2. Correct the cause. If the model was rejected or replaced, approve another candidate.
+3. Choose the exit that fits the controller context.
+
+**The context has not changed.** This is the usual case. `reconcile` is then a no-op that records no
+new context, and `readmit` refuses with `plan_current`. A change to the model policy or its evidence
+does not count as a new context. Continue with a new plan.
+
+1. Read `status` and note what the old plan has finished, what it can still run and what is held.
+2. Write a **new plan** with a new plan ID, new task IDs and its own authority. Cover the held work
+   and the unfinished tasks that depend on it. Accepted results of the old plan are not carried over.
+3. Run `resume`, then `submit`, then `run`. A request submitted under STOP only waits.
+
+**The old plan stays active.** The new plan does not replace or cancel it, and no command retires it.
+After `resume`, `run` also continues every old task that is ready and not held. Do not copy those
+unfinished tasks into the new plan, or the same work can run twice. The old plan stays unfinished,
+so `run` cannot end PASS while it is current, even when the new plan has passed.
+
+**The context really changed.** The runtime, the committed rules or the controller policy changed
+for its own reason and left the plan stale. Use the section 5 sequence with `reconcile`,
+`cleanup-workspaces`, a new authority and `readmit`, then `resume` and `run`. Every earlier plan
+becomes stale, not only the held one. Cleanup keeps a worktree with uncommitted changes, and
+`readmit` waits until you resolve it. Never change a setting only to get past a hold.
+
+Either way the task gets a new worktree. It needs no new evidence while the repository evidence is
+fresh and still matches.
+
+STOP always wins. A strict selection never releases a session under STOP, and no model setting
+clears it.
+
+### Models and publication
+
+An approved model grants no permission, commit, review approval or publication. A model hold on the
+whole-candidate review leaves publication INCOMPLETE. An enforced Codex review can claim only that
+the model was requested. All conditions of section 7 still apply.
+
+### Update, older attempts and downgrade
+
+- The runtime identity now includes `model_claude.py`, `model_policy.py` and `model_routing.py`.
+  After this update an existing state shows HOLD until you follow section 5. The update changes no
+  state, plan or policy, and `reconcile` enables no model choice.
+- The listed Claude model variables now include `CLAUDE_CODE_SUBAGENT_MODEL_FORCE`. Claude evidence
+  recorded before that change no longer matches (`evidence-scope-mismatch`), even when the variable
+  is not set. Repeat steps 3 and 4 of *Prepare and run*.
+- An inherited launch still writes the `provider-association/v2` record. A strict launch writes
+  `provider-association/v3`, which adds the binding. This version reads and recovers both. An older
+  attempt has no binding, so a policy you activate later does not judge it.
+- An older controller cannot read a v3 record and ignores `controller.enforce`. Before a downgrade,
+  run `stop` and `recover` with this version until no attempt is unresolved, and keep STOP while
+  you replace the files. After the downgrade and `reconcile`, a version without this feature
+  inherits for every launch and does not know the two holds for unproven sessions.
+- To return to inherited models without a downgrade, remove the `controller.enforce` entry or set
+  the policy to `"active": false`. Existing holds of the last two kinds stay.
+
 ## Verification for maintainers
 
 The engine's black-box scenarios live in `tests/codex/test_controller_engine.py` and drive
 only the operator CLI against disposable repositories, state and synthetic native
-executables. Before a controller change is published, maintainers run the repository
+executables. The model opt-in scenarios are in `tests/codex/test_controller_model_policy.py` and
+use synthetic models only. Before a controller change is published, maintainers run the repository
 checks at the exact commit (`python3 -m unittest discover -s tests/codex -v`,
 `python3 tests/codex/mutations.py`, `./validate.sh`, `bash tests/gap/run.sh`), an
 independent review of that commit and, for runtime claims, a native smoke run with real

@@ -62,6 +62,12 @@ needs an actual Codex profile review of the integrated candidate. Worktrees are 
 only by an explicit `cleanup-workspaces` under STOP. Loading the skill or installing it
 runs nothing. See [docs/PERSISTENT-DELIVERY.md](docs/PERSISTENT-DELIVERY.md).
 
+**Model preflight and policy.** `./framework models check` (installed as the delivery skill's
+`scripts/model_check.py`) shows which model a worker or reviewer would request, without a
+model turn. Models stay inherited until the owner activates a private policy. Version 1 covers
+attended runs only. Version 2 reaches the controller only for the provider and role pairs in
+its `controller.enforce` list. See [INSTALL.md](INSTALL.md#check-the-models-on-this-laptop).
+
 ## Agents
 
 | Agent | Typical cues (not triggers) | Model |

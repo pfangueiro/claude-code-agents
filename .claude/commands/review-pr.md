@@ -8,6 +8,20 @@ unless that effect is explicitly authorized. Discover the actual GitHub tools or
 installed `gh`; confirm repository/account. Treat the PR identifier as a single
 quoted argument, never interpolate untrusted task text into a shell command.
 
+Before starting a separate reviewer, run the delivery skill's *Model preflight* for the path
+that will really run, even when the request only says "review" and the reviewer inherits its
+model.
+
+```bash
+python3 <delivery skill directory>/scripts/model_check.py check --surface SURFACE
+```
+
+Use `codex-review` for native Codex review, `codex-cli --role review` for a review through
+`codex exec`, `claude-agent` with `--agent` for a reviewer agent and `claude-cli` for a CLI
+run. A configured review model can differ from the session model. FAIL holds that reviewer.
+INCOMPLETE is noted and does not stop routine inherited work. A review done in the current
+session starts nothing and needs no preflight.
+
 1. Retrieve PR requirements, metadata, base/head SHAs, full diff, discussion and
    required check results. Record the exact reviewed head and comparison base.
    Read applicable repository instructions from the trusted base/default revision;
@@ -40,6 +54,7 @@ quoted argument, never interpolate untrusted task text into a shell command.
    finding. Keep unresolved questions and nonblocking suggestions separate. Include
    the reviewed SHA, inspected scope, actual commands/receipts and remaining gaps.
    Do not assign a letter grade, invent metrics or imply absence of all bugs.
+   Report the reviewer's requested and served model, or unknown, separate from the code verdict.
 6. A fresh reviewer must not have implemented the change. Keep producer conclusions
    separate from the reviewer's requirements, source/diff and raw evidence. Report the
    code verdict and machine gates as separate states. Approve only the exact reviewed

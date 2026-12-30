@@ -677,6 +677,50 @@ class ProbeTests(unittest.TestCase):
                     self.assertEqual(status['state'], 'finalized')
                     self.assertTrue(status['record']['executionSuccess'])
 
+    def model_probe(self, provider, probe_id, version, help_text):
+        return providers.probe_cli(provider, str(self.ws.exe), self.ws.attempts, probe_id, model_flags=True,
+                                   environment=self.ws.plan(version_text=version, help_text=help_text))
+
+    def test_model_flags_are_probed_only_on_request(self):
+        help_text = '--json\n-C, --cd <DIR>\n  -m, --model <MODEL>\n      --effort <EFFORT>'
+        env = self.ws.plan(version_text='codex-cli 0.180.0', help_text=help_text)
+        plain = providers.probe_cli('codex', str(self.ws.exe), self.ws.attempts, 'plain', environment=env)
+        asked = self.model_probe('codex', 'asked', 'codex-cli 0.180.0', help_text)
+        self.assertIsNone(plain.model_flags)
+        self.assertEqual(asked.model_flags, {'--model': True, '--effort': True})
+        for probe in (plain, asked):
+            self.assertEqual((probe.version, probe.checked_version, probe.help_flags, probe.problems),
+                             ('0.180.0', '0.169.0', {'--json': True, '--cd': True}, ()))
+            commands = (Path(probe.probe_dir) / providers.PROCESS_DIR).iterdir()
+            self.assertEqual(sorted(path.name for path in commands), ['help', 'version'])
+
+    def test_model_flag_needs_its_own_option_entry(self):
+        adapter_flags = '-p, --print\n--output-format <format>\n--verbose\n'
+        cases = {
+            'longer-names': ('  --model-provider <id>\n  --fallback-model <model>\n  --effort-level <level>', False),
+            'prose-only': ('  --agent <agent>  Overrides --model <model> and --effort <level>', False),
+            'wrapped-prose': ('  --agent <agent>  Overrides\n      --model and\n      --effort settings', False),
+            'other-case': ('  --Model <model>\n  --EFFORT <level>', False),
+            'own-entries': ('  --model <model>  Model\n  --effort <level>  Effort', True),
+            'alias-and-equals': ('  -m, --model=<MODEL>\n  -e, --effort [LEVEL]', True),
+        }
+        for name, (entries, expected) in cases.items():
+            with self.subTest(name):
+                probe = self.model_probe('claude', name, '2.1.355 (Claude Code)', adapter_flags + entries)
+                self.assertEqual(probe.model_flags, {'--model': expected, '--effort': expected})
+                self.assertEqual(probe.problems, () if expected else ('model-flag-missing',))
+
+    def test_qualified_build_is_reported_only_with_model_flags(self):
+        help_text = '--json\n--cd <DIR>\n--model <MODEL>\n--effort <EFFORT>'
+        for index, build in enumerate(('0.180.0-alpha.2', '0.180.0+local', '0.180.0.1', '0.180.0rc1')):
+            with self.subTest(build):
+                version = f'codex-cli {build}'
+                asked = self.model_probe('codex', f'asked-{index}', version, help_text)
+                plain = providers.probe_cli('codex', str(self.ws.exe), self.ws.attempts, f'plain-{index}',
+                                            environment=self.ws.plan(version_text=version, help_text=help_text))
+                self.assertEqual((asked.version, asked.problems), ('0.180.0', ('version-qualified',)))
+                self.assertEqual((plain.version, plain.problems), ('0.180.0', ()))
+
 
 # ---------------------------------------------------------------- stream classification
 

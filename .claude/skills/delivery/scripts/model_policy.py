@@ -86,8 +86,9 @@ PROVIDERS = inputs.PROVIDERS
 RISKS = ('routine', 'complex', 'critical')
 ROLES = ('coordinate', 'implement', 'review', 'verify')
 CONTROLLER_SURFACE = 'delivery-controller'
-# Exact invocation surfaces and the provider each belongs to. The persistent controller emits
-# no model or effort flag, so a request for it is always INCOMPLETE.
+# Exact invocation surfaces and the provider each belongs to. Version 1 never applies to
+# the persistent controller, so a request for that surface is always INCOMPLETE. Only an active
+# version 2 policy that lists the provider and role in controller.enforce reaches it.
 SURFACES = {'claude-cli': 'claude', 'claude-agent': 'claude', 'codex-cli': 'codex',
             'codex-spawn': 'codex', 'codex-fork': 'codex', CONTROLLER_SURFACE: None}
 STATUSES = ('candidate', 'approved', 'revoked')
@@ -156,8 +157,9 @@ LIMITATIONS = (
     'evaluation artifacts are bound by digest and exact observed model; whether their tasks '
     'cover the routed work is the owner\'s judgment, and an offline fixture is not efficacy '
     'evidence',
-    'the persistent delivery controller does not apply this policy: its providers emit no model '
-    'or effort flag, so controller runs inherit native configuration',
+    'the persistent delivery controller never applies a version 1 policy, so its runs inherit '
+    'native configuration under one, and only an active version 2 policy that lists the provider '
+    'and role in controller.enforce selects a model for a controller run',
     'verify shows that a retained selection is consistent with the current inputs at its '
     'recorded decision time; it cannot prove when the decision was made',
     'no model-name strength ranking, expiry, reset or pricing is inferred; ordering and '

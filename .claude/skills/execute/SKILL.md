@@ -95,20 +95,21 @@ Process batches in order. Within each batch, maximize parallelism.
 **For each batch:**
 
 1. Call `TaskUpdate` to set all batch tasks to `in_progress`
-2. Launch all tasks in the batch simultaneously:
+2. Run the delivery skill's *Model preflight* for each kind of agent or CLI run in the batch (see *Model and effort* below)
+3. Launch all tasks in the batch simultaneously:
    - **Agent tasks** → use the `Agent` tool with the appropriate `subagent_type` (see references/agent-selection.md)
    - **Direct tool tasks** → use Read, Write, Edit, Grep, Glob, Bash directly
    - **MCP tasks** → use the appropriate MCP server tool
    - **Web research** → use WebSearch, WebFetch
    - **Skill tasks** → invoke via Skill tool
-3. Collect results from all tasks in the batch
-4. Mark completed tasks via `TaskUpdate` with `status: completed`
-5. If a task fails:
+4. Collect results from all tasks in the batch
+5. Mark completed tasks via `TaskUpdate` with `status: completed`
+6. If a task fails:
    - Log the failure in the task description via `TaskUpdate`
    - Assess: is this recoverable? Create a fix task if yes
    - Assess: are downstream tasks blocked? Flag them
    - Continue with non-blocked tasks — do NOT stop the entire pipeline
-6. Proceed to next batch only when ALL tasks in current batch are resolved (completed or failed-and-handled)
+7. Proceed to next batch only when ALL tasks in current batch are resolved (completed or failed-and-handled)
 
 **Execution rules:**
 - Send a single message with multiple `Agent` tool calls for parallel agent launches
@@ -118,7 +119,7 @@ Process batches in order. Within each batch, maximize parallelism.
 - **Coordinator synthesis**: After research agents complete, READ and SYNTHESIZE all findings before launching implementation agents — never pass raw research output
 - For risky/experimental implementation tasks, pass the `Agent` tool's own `isolation: "worktree"` parameter — it gives that agent a temporary git worktree so it works on an isolated copy of the repo. This is a parameter of the `Agent` launcher, **not** `EnterWorktree`: `EnterWorktree` is explicit-instruction-only, session-scoped, and cannot be entered twice, so it is never the isolation mechanism for a batch
 - For long-running monitoring, use CronCreate instead of manual polling loops
-- **Model and effort** — omit the `Agent` `model` parameter by default (the agent definition or session model applies). Pass a model only from a PLAN_READY selection of the delivery skill's `scripts/model_policy.py` for this task's declared risk class on the `claude-agent` surface (owner policy active). A fork ignores `model`, and a role default that wins or an effort the surface cannot set makes the request INCOMPLETE, never reported as selected. One choice per coherent slice; see the delivery skill's `references/model-policy.md`
+- **Model and effort** — before dispatch, even when agents inherit their model, run `python3 <delivery skill directory>/scripts/model_check.py check --surface claude-agent --agent NAME` from the installed delivery skill (its *Model preflight* lists the other surfaces). FAIL holds that dispatch. INCOMPLETE is noted and does not stop routine inherited work. Omit the `Agent` `model` parameter by default (the agent definition or session model applies). Pass a model only from a PLAN_READY selection of `scripts/model_check.py select` for this task's declared risk class (owner policy active) and only where the `Agent` call honors it. A fork ignores `model`, and a role default that wins or an effort the surface cannot set makes the request INCOMPLETE, never reported as selected. One choice per coherent slice; see the delivery skill's `references/model-policy.md`
 - **Worker pool** — by default dispatch inside this session. Honor an existing approved pool routing if one is present, with owner-approved profiles only. New work eligible for parallelism uses local Claude profiles when the owner configured the private pool file `~/.config/sdlc/claude-pool.json` (a stored owner preference counts as the owner's opt-in) or requests parallelism under explicit routing authority. Run *Capability readiness* on each approved profile before any assignment, since sign-in or auth status alone is not readiness. Then invoke the delivery skill's `scripts/worker_pool.py` planner within that approved list with `plan FILE --configured`, or without that file with the owner's explicit routing labels as `--allow LABEL`, and give it the recent benign task references per profile and per pending task (see its `--help` and the delivery skill's *Worker pool*). Repeat readiness for any assigned profile whose reference is stale before dispatch, then actually dispatch each new task in its own disjoint worktree and record observations, unknown or blocked profiles and limits. Never switch a running task, log in or change billing
 - Always read a file before editing it
 - After code changes, run the checks the plan assigns to the task for its affected behavior; do not repeat a check another task already ran at the same input — cite its receipt
@@ -129,7 +130,7 @@ After all batches complete, verify the overall goal with an INDEPENDENT check �
 
 1. Call `TaskList` to confirm all tasks are `completed`
 2. For code changes: freeze the candidate, then run the plan's selected checks at it — build/tests where the project or the change requires them; run counts, declared repeats and reruns follow the delivery skill's `references/acceptance-by-task.md`. Cite valid receipts already recorded at that input instead of repeating them
-3. **Independent acceptance check (blocking):** spawn ONE isolated verifier sub-agent via `Agent` with an explicit `subagent_type` — NOT a fork (a fork shares this context and would merely re-confirm your own reasoning). Give it ONLY: (a) the original goal + each task's Phase-2 `Success:` criteria, and (b) the produced diff/artifacts (`git diff`, new files, command output). It must NOT see your TaskList self-assessment or reasoning. It returns PASS/FAIL per criterion, anchored on objective oracles (build/test output) where one exists, read from the existing receipts and logs; it reruns a check only for a named unresolved risk.
+3. **Independent acceptance check (blocking):** run *Model preflight* for the verifier's own agent type, then spawn ONE isolated verifier sub-agent via `Agent` with an explicit `subagent_type` — NOT a fork (a fork shares this context and would merely re-confirm your own reasoning). Give it ONLY: (a) the original goal + each task's Phase-2 `Success:` criteria, and (b) the produced diff/artifacts (`git diff`, new files, command output). It must NOT see your TaskList self-assessment or reasoning. It returns PASS/FAIL per criterion, anchored on objective oracles (build/test output) where one exists, read from the existing receipts and logs; it reruns a check only for a named unresolved risk.
 4. For research: verify all questions in the original goal are answered. For any mission the verifier records its verdict before reading producer claims, checks content rather than the container, checks a representative slice of subjective or large output, keeps unknowns and taste unknown, gives every warning a disposition and states the denominator of every percentage. An actual FAIL stays FAIL and is never downgraded to INCOMPLETE
 5. If any criterion is FAIL (or build/tests fail): create remediation tasks and loop back to Phase 4. Do NOT advance to Phase 6 REPORT while any acceptance criterion is unmet.
 6. The one qualified independent verifier covers code quality as well as acceptance: include the code-review criteria (`code-review-checklist`) in its brief rather than launching a second `code-quality` pass. Security-relevant work additionally needs the independent qualified security review in the delivery skill's `references/acceptance-by-task.md` (*Security review*): mandatory, never replaced by a scanner, INCOMPLETE when missing; a qualified security reviewer may also be the one verifier unless a stronger explicit project or owner policy (for example distinct named reviewers) requires separate reviewers, which governs even when one reviewer could cover both briefs. Add any other specialist when the change's risk, a capability the verifier lacks, or such a policy requires it.

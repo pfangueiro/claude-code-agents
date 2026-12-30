@@ -3,6 +3,7 @@
 Everything runs in disposable private directories with isolated HOME and Git config;
 nothing contacts a provider or the network.
 """
+import ast
 import datetime as dt
 import json
 import os
@@ -427,11 +428,15 @@ RUNTIME_FILES = {
     'delivery': {'SKILL.md': b'procedure\n', 'references/acceptance-by-task.md': b'acceptance\n',
                  'references/task-contract.md': b'contract\n',
                  'references/repository-measurements.md': b'optional\n',
+                 'scripts/model_claude.py': b'claude = 1\n',
+                 'scripts/model_policy.py': b'policy = 1\n', 'scripts/model_routing.py': b'routing = 1\n',
                  'scripts/controller_a.py': b'a = 1\n', 'scripts/unrelated.py': b'x\n'},
     'handoff': {'SKILL.md': b'handoff\n', 'scripts/evidence.py': b'receipt = 1\n'},
 }
 REQUIRED = ('delivery/SKILL.md', 'delivery/references/acceptance-by-task.md',
-            'delivery/references/task-contract.md', 'verified-handoff/scripts/evidence.py')
+            'delivery/references/task-contract.md', 'delivery/scripts/model_claude.py',
+            'delivery/scripts/model_policy.py', 'delivery/scripts/model_routing.py',
+            'verified-handoff/scripts/evidence.py')
 
 
 class RuntimeDigestTests(Fixture):
@@ -553,6 +558,19 @@ class RuntimeDigestTests(Fixture):
             path.chmod(0o755)
         ci.runtime_digest(scripts)
         self.assertFalse(marker.exists())
+
+    def test_every_sibling_script_the_runtime_names_is_bound(self):
+        """A script that a bound script names is loaded or run by the engine, so it is bound too."""
+        scripts = ROOT / '.claude' / 'skills' / 'delivery' / 'scripts'
+        listed = {rel.partition('/')[2] for _key, bundle, rel in ci.RUNTIME_RESOURCES
+                  if bundle == 'delivery' and rel.startswith('scripts/')}
+        bound = listed | {path.name for path in scripts.glob('controller*.py')}
+        shipped = {path.name for path in scripts.glob('*.py')}
+        for name in sorted(bound):
+            tree = ast.parse((scripts / name).read_text(encoding='utf-8'))
+            named = {node.value for node in ast.walk(tree)
+                     if isinstance(node, ast.Constant) and isinstance(node.value, str)}
+            self.assertLessEqual(named & shipped, bound, name)
 
     def test_shipped_source_layout_has_every_required_resource(self):
         shipped = ROOT / '.claude' / 'skills' / 'delivery' / 'scripts'

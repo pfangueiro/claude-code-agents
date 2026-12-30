@@ -24,9 +24,16 @@ This fallback does not enforce a native profile's sandbox or tool policy.
   other workers cite those receipts instead of rerunning them (delivery
   `references/acceptance-by-task.md`).
 
+Before each worker or reviewer dispatch, even when it inherits its model, run
+`python3 <delivery skill directory>/scripts/model_check.py check --surface codex-spawn` from
+the installed $sdlc-delivery skill, or name the other surface that will really start the run
+(*Model preflight*). Native review uses `codex-review` and a `codex exec` review uses
+`codex-cli --role review`. FAIL holds that dispatch. INCOMPLETE is noted and does not stop
+routine inherited work.
+
 Inherit the active model and reasoning effort by default. With an active owner
 model policy, request only a PLAN_READY selection from $sdlc-delivery
-`scripts/model_policy.py` for the exact collaboration surface (`codex-spawn`); a
+`scripts/model_check.py select` for the exact collaboration surface (`codex-spawn`); a
 fork that inherits its parent's model (`codex-fork`) is INCOMPLETE unless host
 evidence shows per-invocation control. Security and incident work needs careful
 verification and suitable capabilities, not an untranslated `opus` setting; security-relevant

@@ -101,6 +101,10 @@ you opt in once with a private owner file, `~/.config/sdlc/model-policy.json`
 never create, adopt or modify it, and a fresh host stays on inheritance until its owner writes
 one. Updating the delivery guidance changes the persistent controller's runtime digest, so an
 existing controller holds until you reconcile explicitly (step 8 of the upgrade procedure).
+An existing version 1 policy keeps working for attended runs only. Version 2 can also cover
+the controller, but only for the provider and role pairs you name in its `controller.enforce`
+list. A version 2 policy is activated for one machine, so a copied file selects nothing on
+another laptop.
 
 **Optional worker pool planning.** `delivery/scripts/worker_pool.py` (both editions) can
 look for profile directories offline, probe sign-in only for the directories on your own
@@ -108,6 +112,44 @@ allowlist, and plan a first wave of tasks by dependency and load. It executes no
 guarantees no usage or quota. It stays unused until you opt in, and nothing lists your
 accounts at startup or during installation. See the
 [worker pool reference](.claude/skills/delivery/references/worker-pool.md).
+
+### Check the models on this laptop
+
+After an update, run these from the source checkout. They read your configuration, send no
+model turn and change nothing.
+
+```bash
+./framework models check --provider codex --surface codex-review   # the model native Codex review would use
+./framework models check --provider codex                          # an ordinary codex exec run
+./framework models check --provider claude                         # a Claude CLI run
+./framework models status                                          # your optional policy, if you have one
+```
+
+- **An old Codex reviewer.** `review_model` in the Codex configuration wins over the session
+  model in native review. An old value there stays in use after you change the main model. The
+  first command shows the model and the setting it comes from.
+- **A Claude alias.** A name such as `opus` or `sonnet` can point to a different model later.
+  When its current target is unknown, the result is INCOMPLETE. Pass a full model name with
+  `--model` to check one exact model.
+- **Another profile or project.** Add `--config-dir` for each profile and `--cwd` for the
+  project, because their settings can differ.
+
+To compare with the catalog your Codex client reports, name the exact CLI yourself. The probe
+asks for metadata only. Codex returns its configuration and model catalog, and Claude returns
+only its version.
+
+```bash
+./framework models check --provider codex --surface codex-review --probe --cli /absolute/path/to/codex
+```
+
+READY (exit 0) means no conflict was found. FAIL (exit 1) is a confirmed conflict to fix
+before that run. INCOMPLETE (exit 3) means something is unknown, which is common without a
+catalog and does not stop ordinary inherited work. No result shows which model will answer,
+what it costs or whether your account may use it.
+
+The update adds these checks and leaves your models, effort, accounts and billing as they
+were. You still decide whether to change an old `review_model`, whether to replace an alias
+with a full name, and whether to approve a model policy or a controller opt-in.
 
 ## Codex user-global installation
 

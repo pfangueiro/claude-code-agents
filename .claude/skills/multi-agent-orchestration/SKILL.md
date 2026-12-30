@@ -61,12 +61,22 @@ Writing `run_in_background: true` merely restates the default — it is a no-op,
 makes an agent asynchronous.
 
 ### Model and effort
+Before spawning each kind of worker or reviewer, even when it will inherit its model, run the
+delivery skill's *Model preflight* from its installed directory.
+
+```bash
+python3 <delivery skill directory>/scripts/model_check.py check --surface claude-agent --agent NAME
+```
+
+Add `--session-model` when you know the coordinator's model. FAIL holds that spawn. INCOMPLETE is
+noted and does not stop routine inherited work.
+
 Omit `model` by default: the agent definition's frontmatter or the session model applies. Set it
-only from a PLAN_READY selection of the delivery skill's `scripts/model_policy.py` (owner policy
-active, `claude-agent` surface observed to honour it). A fork ignores `model`, so a forked worker
+only from a PLAN_READY selection of `scripts/model_check.py select` (owner policy active and the
+`Agent` call observed to honour it). A fork ignores `model`, so a forked worker
 cannot carry a selection and is reported INCOMPLETE, not selected. Choose once per coherent slice,
 keep the coordinator's risk class, and never let a model change alter tools, permissions, scope or
-reviewer independence. Record the requested and observed model separately.
+reviewer independence. Record the requested and served model separately.
 
 ### Subagent context — read this before assuming a fork
 **Omitting `subagent_type` does NOT fork the coordinator.** Verified against the shipped

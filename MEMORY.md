@@ -74,7 +74,27 @@ AGENTS.md and relevant source before relying on these notes.
 - Native custom routing is host-dependent. Guide discovery is verified; guide prose
   does not enforce a native sandbox. Approval policy is inherited; models and effort are
   inherited by default (see the model-policy note below).
-- Opt-in model policy: `delivery/scripts/model_policy.py` (stdlib, read-only JSON, exported by
+- Model preflight and version 2 policy. `delivery/scripts/model_check.py` is the entry point
+  (`./framework models` in the checkout). It loads `model_codex.py` and `model_claude.py` for
+  configuration and `model_routing.py` for version 2, and hands version 1 to `model_policy.py`.
+  `check` needs no policy and reads native configuration without a model turn. `--probe --cli PATH`
+  adds Codex configuration and catalog metadata, or only the version for Claude. READY never
+  means a model was served. Exit codes are 0, 1 FAIL, 2 usage and 3 INCOMPLETE. Version 2 uses
+  the same private policy file, binds activation to one machine and evidence to one profile,
+  client and account label, and accepts proof `served` or `request`. It reaches the controller
+  only for pairs in `controller.enforce` (`controller_models.py`). A missing, inactive or valid
+  version 1 policy and an unlisted pair inherit. An invalid, unreadable or host-mismatched policy
+  holds every controller model launch. Controller evidence is one file per profile. Evidence
+  for the engine's repository checkout covers its managed worktrees with byte-identical workspace
+  model settings, and differing settings need exact worktree evidence. A released strict session
+  that is lost or unproven is not repeated in the same context. Unchanged `reconcile` is a no-op
+  and `readmit` refuses `plan_current`, so the exit is a new plan with new ids while the old plan
+  stays active. See section 8 of the operator guide. For a fixed Claude effort, and for a forced
+  subagent model on `claude-agent`, version 2 selection also parses visible settings through
+  `model_claude.py` and refuses a candidate they override, cap or leave unsettled. Managed settings
+  and launch flags stay outside that check. New version 2 attended requests need a concrete absolute
+  `scope.config_dir`, and the run must start with that same profile selector.
+- Opt-in model policy, version 1 (attended runs only): `delivery/scripts/model_policy.py` (stdlib, read-only JSON, exported by
   both installers inside the existing skill; skill counts unchanged, managed-file lists grow by
   the new resources) with `references/model-policy.md`
   and an inactive example. Authority is only the owner-global private
@@ -94,9 +114,9 @@ AGENTS.md and relevant source before relying on these notes.
   `controller_providers.parse_stream` only classifies the terminal. Policy, request and
   capability evidence are private-file inputs; selection, stream, observation and evaluation
   artifacts are caller-trusted retained files. `verify` compares metadata with the plan and
-  proves neither emitted flags nor log provenance. The controller is unchanged and does not apply it; editing
-  delivery SKILL, task-contract or acceptance-by-task changes its runtime digest (explicit
-  reconcile).
+  proves neither emitted flags nor log provenance. The controller never applies a version 1 policy. Editing
+  delivery SKILL, task-contract, acceptance-by-task, `model_claude.py`, `model_policy.py` or
+  `model_routing.py` changes its runtime digest (explicit reconcile).
 - Security review has one canonical clause: `## Security review` in
   `delivery/references/acceptance-by-task.md` (risk categories, one independent qualified
   reviewer that may also be the general verifier, scanner never substitutes, missing review
@@ -192,7 +212,9 @@ AGENTS.md and relevant source before relying on these notes.
   an assigned role, check, review or authority.
 - `scripts/check-provider-interfaces.py` runs only version and help of a named CLI in a
   disposable home and reports the adapter's flags (exit 0 PASS, 1 FAIL, 2 INCOMPLETE). It
-  is interface evidence and no authorization. `docs/NATIVE-VALIDATION.md` describes the
+  is interface evidence and no authorization. `--model-flags` decides the outcome by a separate
+  check of `--model` and `--effort` in help, with its own checked versions, and proves nothing
+  about a session. `docs/NATIVE-VALIDATION.md` describes the
   disposable two-task controller pilot and records no results.
 - `scripts/edit-pilot.py` (`docs/EDIT-PILOT.md`) is a separate one-task pilot for Edit
   readiness. `prepare` leaves a saved STOP and starts no session. `probe` needs

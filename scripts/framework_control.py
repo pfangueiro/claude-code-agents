@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""One entry point for this framework source checkout: status, settings and update.
+"""One entry point for this framework source checkout: status, settings, models and update.
 
 ./framework [status]  Read-only. Installed files against their own install records (the portable
                       helper .claude/lib/framework_settings.py), then a comparison with THIS
@@ -8,6 +8,9 @@
                       already needs attention. Writes nothing and never prompts.
 ./framework settings  Optional extras and display preferences (the same helper). It saves only
                       when a settings option is given.
+./framework models    Read-only model preflight and owner policy commands
+                      (.claude/skills/delivery/scripts/model_check.py), loaded only for this
+                      command. It sends no model turn and changes no setting.
 ./framework update    The safe updater for an existing installation (scripts/framework_update.py),
                       loaded only for this command; its own --help lists what it accepts
                       (plan, apply, and sync to preview or, with --yes, apply in one step).
@@ -33,7 +36,10 @@ SCHEMA = 'sdlc-framework-control/v1'
 HELPER = REPO / '.claude/lib/framework_settings.py'
 SOURCE_CHECKER = REPO / 'scripts/framework-status.py'
 UPDATER = REPO / 'scripts/framework_update.py'
-COMMANDS = ('status', 'settings', 'update')
+MODEL_CHECK = REPO / '.claude/skills/delivery/scripts/model_check.py'
+COMMANDS = ('status', 'settings', 'models', 'update')
+MODELS_POINTER = (f'Models: not checked by status. Before a run, use {INVOCATION} models check --provider codex '
+                  '(or claude)')
 INTEGRATION_LABELS = {'codex': 'Codex files', 'claude_delivery': 'Claude delivery files',
                       'claude_framework': 'Claude framework files'}
 COMPARISON_LABELS = {'clean': 'matches this checkout', 'drift': 'differs from this checkout',
@@ -43,7 +49,7 @@ COMPARISON_LABELS = {'clean': 'matches this checkout', 'drift': 'differs from th
 GUARDED_COMPONENTS = ('codex', 'claude_delivery')
 GUARD_REASON = ('installed files need attention (ownership or integrity) before they can be compared with this '
                 'checkout, so the comparison was not run; see the installed-file results')
-HELP = f'''usage: {INVOCATION} [status | settings | update] [options]
+HELP = f'''usage: {INVOCATION} [status | settings | models | update] [options]
 
 One entry point for this framework source checkout.
 
@@ -53,6 +59,12 @@ One entry point for this framework source checkout.
             --claude-home PATH ({INVOCATION} status --help).
   settings  Optional extras and how to change each one. Saves display preferences or
             reviewed extras only when you pass a settings option ({INVOCATION} settings --help).
+  models    Shows which model a run would request and what is still unknown, without sending
+            a model turn, reading credentials or changing settings. Start with
+            `{INVOCATION} models check --provider codex` (or claude). READY means the visible
+            configuration and catalog agree, not that a model is available or was used.
+            The other commands are scope, status, preview, select, verify and preferences
+            ({INVOCATION} models --help).
   update    The safe updater for an existing installation: it plans first and changes files
             only on its explicit apply step ({INVOCATION} update --help). After you pull and
             review a trusted commit, `{INVOCATION} update sync` previews the update and
@@ -64,8 +76,11 @@ From another folder, run the installed helper (status and settings only):
   python3 ~/.claude/lib/framework_settings.py    Claude install
   python3 ~/.codex/framework/settings.py         Codex user install
 
+The installed delivery skill also holds the models command as scripts/model_check.py.
+
 Exit status: 0 nothing needs attention; 1 something needs attention or differs from this
-checkout; 2 a check could not complete or reported an error, or a usage error.
+checkout; 2 a check could not complete or reported an error, or a usage error. The models
+commands use 1 for a failed check, 2 for a usage error and 3 for an incomplete result.
 '''
 
 
@@ -153,13 +168,22 @@ def run_status(argv: list[str], out: TextIO, err: TextIO) -> int:
         out.write(json.dumps(payload, indent=2, sort_keys=True) + '\n')
         return code
     detail = args.detail or installed['preferences']['display']['detail']
-    out.write(helper.render_status(installed, detail) + '\n' + '\n'.join(render_comparison(comparison)) + '\n')
+    out.write(helper.render_status(installed, detail) + '\n' + '\n'.join(render_comparison(comparison)) + '\n'
+              + MODELS_POINTER + '\n')
     return code
 
 
 def run_settings(argv: list[str]) -> int:
     helper = load_module('framework_settings', HELPER)
     return helper.main(['settings', *argv], invocation=INVOCATION)
+
+
+def run_models(argv: list[str], err: TextIO) -> int:
+    if not MODEL_CHECK.is_file():
+        err.write(f'The model check ({MODEL_CHECK.name}) is not in this checkout, so nothing was run.\n')
+        return 2
+    checker = load_module('framework_model_check', MODEL_CHECK)
+    return checker.main(list(argv), invocation=f'{INVOCATION} models')
 
 
 def run_update(argv: list[str], err: TextIO) -> int:
@@ -183,6 +207,8 @@ def main(argv: list[str] | None = None) -> int:
         command, rest = 'status', arguments
     if command == 'update':
         return run_update(rest, err)
+    if command == 'models':
+        return run_models(rest, err)
     if command == 'settings':
         return run_settings(rest)
     return run_status(rest, out, err)

@@ -136,11 +136,14 @@ FEATURES: dict[str, dict] = {
                   'it also needs Codex hooks. The agent can prepare an entry for you to confirm.'},
     'model_policy': {
         'label': 'Model selection policy', 'short': 'model policy', 'reviewable': True,
-        'about': 'Optional owner policy that picks an approved model per task; without it your normal model '
-                 'settings apply.',
-        'change': 'It needs a passing evaluation and your approval first; see the delivery skill reference '
+        'about': 'Optional owner policy that picks an approved model per task. Without it, work inherits your '
+                 'normal model settings.',
+        'change': 'It needs a passing evaluation and your approval first. See the delivery skill reference '
                   'references/model-policy.md. The policy is ~/.config/sdlc/model-policy.json and this helper '
-                  'never writes it.'},
+                  'never writes it. To look closer, run ./framework models status in the framework source folder. '
+                  'To check model compatibility there, run ./framework models check --provider codex --surface '
+                  'codex-review or ./framework models check --provider claude. A compatibility check does not '
+                  'select a model.'},
     'controller': {
         'label': 'Delivery controller (this repository)', 'short': 'controller', 'reviewable': False,
         'about': 'Optional foreground tool that carries an approved plan through delivery for one repository.',
@@ -152,6 +155,12 @@ FEATURES: dict[str, dict] = {
         'change': 'Copy a template into your own settings if you want one; the agent can help.'},
 }
 REVIEWABLE = tuple(feature_id for feature_id, info in FEATURES.items() if info['reviewable'])
+# Supported policy versions, each with what an active policy can mean for the delivery controller.
+MODEL_POLICY_CONTROLLER_NOTES = {
+    1: 'Version 1 never applies to the delivery controller.',
+    2: 'Version 2 reaches the delivery controller only for roles the owner separately opted in, which was not '
+       'read here.',
+}
 HOST_ONLY = {
     'ai_login': ('AI sign-in', 'Checked by your host app; this helper never reads credentials or account settings.'),
     'model_execution': ('Model runs', 'Only a real run shows that a model works; not checked here.'),
@@ -552,12 +561,14 @@ def model_policy_extra(home: Path) -> dict:
     except RefusedError:
         return _extra(feature_id, ATTENTION, 'The policy file is not valid JSON (details are not shown because the '
                                              'file is private); the delivery tool will report it as invalid.')
-    if (not isinstance(policy, dict) or type(policy.get('version')) is not int or policy['version'] != 1
-            or type(policy.get('active')) is not bool):
-        return _extra(feature_id, ATTENTION, 'The policy file is not a version 1 policy with a true/false "active".')
+    if (not isinstance(policy, dict) or type(policy.get('version')) is not int
+            or policy['version'] not in MODEL_POLICY_CONTROLLER_NOTES or type(policy.get('active')) is not bool):
+        return _extra(feature_id, ATTENTION, 'The policy file is not a version 1 or 2 policy with a true/false '
+                                             '"active".')
     if policy['active']:
         return _extra(feature_id, NOT_CHECKED, 'Marked active. Whether it is valid, evaluated and approved is '
-                                               'checked by the delivery model-policy tool, not here.',
+                                               'checked by the delivery model-policy tool, not here. '
+                                               + MODEL_POLICY_CONTROLLER_NOTES[policy['version']],
                       configured_active=True)
     return _extra(feature_id, OFF, 'Present but inactive; your normal model settings apply.', configured_active=False)
 

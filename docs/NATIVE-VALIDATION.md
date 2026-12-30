@@ -68,6 +68,12 @@ that version. No outcome covers sign-in, quota or how a session behaves.
 Use `--json` for a machine-readable report and `--keep-evidence` to keep the raw logs. If a
 command could not be shown to have ended, the logs are kept and the report says where.
 
+The pilot inherits your model settings and needs no model flag. If you plan to opt the
+controller in to a version 2 model policy, add `--model-flags`. The outcome and exit code then
+come from a separate check that help lists `--model` and `--effort`, with its own checked
+version. The normal result is still shown and may stay INCOMPLETE. A PASS covers help text
+only. It never shows that a session accepts, applies or serves a model or effort.
+
 ## 2. Prepare
 
 This creates a repository with a deliberate bug, a private policy and the controller state.

@@ -9,6 +9,57 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Model preflight for both editions (`6bee6ff`, `56cffac`, `682b673`, `b09314f`, `0265bca`).
+  `./framework models check`, or `scripts/model_check.py check` in the installed delivery skill,
+  shows the model and effort a run would request and where each comes from. It covers a
+  configured Codex `review_model`, Claude aliases, agent definitions and environment settings.
+  It sends no model turn, reads no credentials and changes nothing. `--probe` with an absolute
+  `--cli` adds client metadata. READY does not show which model answers. The delivery, review
+  and orchestration workflows ask for this check before each managed dispatch (`49e4420`). See
+  [Check the models on this laptop](INSTALL.md#check-the-models-on-this-laptop).
+
+- Version 2 of the optional model policy (`dd2cd88`, `c3e2ac5`, `083e0a4`). It approves
+  candidates per provider, role and risk class and binds them to one machine, profile, client
+  and account label. A new release stays a candidate until the owner approves it. Version 1
+  policies keep working for attended runs only. Installers create neither version, and without
+  an active policy models and effort are inherited as before.
+
+- Opt-in model requests for the optional controller. A version 2 policy can name single
+  provider and role pairs in `controller.enforce`. The provider adapter adds only the approved
+  model and effort flags to those launches and reads the served model from the verified stream
+  (`06b0f34`). The engine selects before it claims an attempt, checks again before release and
+  accepts no commit or review verdict from a session whose model is contradicted or unproven
+  (`143ffbe`). A lost or unproven session is not repeated in the same context. Evidence
+  recorded once for the repository checkout covers its managed worktrees with identical workspace
+  model settings, and the hold message names a new plan as the exit when the context is unchanged
+  (`e3f0573`). Codex streams name no served model, so a Codex pair can claim only the request. A missing or inactive policy, a
+  valid version 1 policy and an unlisted pair inherit. An invalid, unreadable or host-mismatched
+  policy holds every controller model launch. STOP, permissions and independent review are
+  unchanged. The runtime digest changes, so an existing controller holds until an explicit
+  `reconcile`. Tests are in `tests/codex/test_controller_model_policy.py`, and no live result is
+  recorded. See
+  [Owner-approved models](docs/PERSISTENT-DELIVERY.md#8-owner-approved-models-optional).
+
+- Local settings hold for approved Claude requests in version 2 of the model policy (`66e73b2`).
+  Selection now parses the visible Claude settings and listed variables. It refuses a fixed effort
+  that they override, cap or leave unsettled, and a Claude agent call whose forced subagent model
+  differs or cannot be settled. The controller repeats the effort check before release. No client is
+  started, and managed settings and launch flags stay outside the check. Candidates with a `null`
+  effort skip the effort check, and default inheritance and version 1 are unchanged. Claude evidence
+  recorded earlier must be renewed because the listed variables grew. `model_claude.py` joins the
+  controller runtime digest, so an existing controller holds until an explicit `reconcile`. The
+  [model policy guide](.claude/skills/delivery/references/model-policy.md#when-local-settings-defeat-an-approval)
+  gives an owner action for each of the six reasons. Tests are in `tests/codex/test_model_routing.py`.
+
+- Concrete profile folder for new version 2 attended model requests. `scope.config_dir` must be an
+  absolute path and no longer accepts `null`, which could describe one profile while the run used
+  another. Start the run with that same folder as its profile selector. Version 1 requests and
+  records are unchanged.
+
+- `--model-flags` in `scripts/check-provider-interfaces.py` (`7db15a1`). It decides the outcome
+  by a separate check that help lists `--model` and `--effort` at its own checked versions. It
+  reads help text only and says nothing about how a session behaves.
+
 - Offline recovery checks (`2bd5100`). `scripts/check-recovery.py` prints four invented cases and
   grades saved answers about which session to recover and when to ask. It starts no agent, reads
   no real session and is not installed. An answer that continues may leave the candidates empty

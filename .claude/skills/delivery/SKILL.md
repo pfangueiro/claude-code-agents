@@ -46,7 +46,7 @@ of the work, and each new head needs its own checks and verdict.
 - Never hardcode accounts, profiles, models or paths. By default inherit configured
   CLI defaults (model and effort included) and report the model actually observed.
   Only an active owner model policy permits a per-invocation model or effort request
-  (see *Model selection*).
+  (see *Model selection*). Every managed dispatch still runs *Model preflight* first.
 - An unavailable provider or reviewer stays a named gap, for example
   `independent review: not performed (verifier provider unavailable)`. Same-provider
   self-review is never reported as cross-provider review.
@@ -74,16 +74,17 @@ of the work, and each new head needs its own checks and verdict.
    [acceptance by task](references/acceptance-by-task.md); unavailable required
    evidence means incomplete acceptance, not a successful zero. Other roles cite an
    owned check's valid receipt rather than running the same command again.
-5. **Execute and collect.** Freeze a coherent slice before running its expensive
-   checks, so one run (or one predeclared set of repeated trials; see acceptance by
-   task) serves every stage at that input. Gather actual terminal
+5. **Execute and collect.** Run *Model preflight* before each worker dispatch. Freeze a
+   coherent slice before running its expensive checks, so one run (or one predeclared
+   set of repeated trials; see acceptance by task) serves every stage at that input. Gather actual terminal
    receipts (command, exit status, log location) with /verified-handoff. A pending, killed or timed-out run is not
    a pass. See *Provider lifecycle* for when a provider run counts as complete.
 6. **Freeze and reconcile.** Freeze the result identity: the result commit SHA, or
    a digest of the exact dirty bytes when uncommitted. Worktree diff, task result,
    report and PR must agree with that result and the manifest. Explain every
    difference or treat it as a defect.
-7. **Independent review.** The reviewer sees requirements, source, diff and raw
+7. **Independent review.** Run *Model preflight* for the reviewer's own surface, since a
+   review can use another model than the session that starts it. The reviewer sees requirements, source, diff and raw
    artifacts before any producer conclusions. Findings and the verdict are bound
    to the input revision, base identity and frozen result identity. A blocker
    states the violated requirement and a reproduction; low-impact suggestions are
@@ -173,25 +174,95 @@ as complete only under *Provider lifecycle*.
 - An interrupted or incomplete run keeps its recorded outcome. A later recovery is
   a new boundary with its own receipts; it never relabels the earlier history.
 
+## Model preflight
+
+Run this check before every worker or reviewer dispatch in these workflows, even when it only
+inherits its model. It reads configuration and sends no model turn. Nothing intercepts a run
+started outside these workflows, and the check never runs at startup or in the background.
+
+```bash
+python3 <this skill directory>/scripts/model_check.py check --surface SURFACE
+```
+
+Resolve the path from this installed skill, not the shell working directory. In a framework
+source checkout `./framework models check` runs the same helper. Name the surface that will
+really start the run, because each one resolves its model differently.
+
+| Surface | Use it for | What decides the model |
+| --- | --- | --- |
+| `codex-review` | Native Codex review | A configured `review_model` wins over the session model. Add `--session-model` when it is known. |
+| `codex-cli` | `codex exec` and ordinary runs | Add `--role review` for a review through exec, which ignores `review_model`. |
+| `codex-spawn`, `codex-fork` | Codex collaboration workers | Add `--agent` for a named type. Its definition can win, and a fork keeps the parent model. |
+| `claude-cli` | A Claude CLI run | Flags, environment, settings and a configured fallback. |
+| `claude-agent` | A Claude agent call | Add `--agent` and `--session-model`. The definition or environment can win, and a fork ignores a model request. |
+| `delivery-controller` | The persistent controller | Add `--provider`. See *Model selection* for its opt-in. |
+
+Add `--cwd` for the project of the run and `--config-dir` for each profile that will be used,
+because access and settings can differ. Pass a model or effort only when you will really
+request it. One result serves identical dispatches until a setting, profile, client or model
+changes or a run is rejected.
+
+- **READY** means no conflict was found. Dispatch. It does not show which model will answer.
+- **FAIL** is a confirmed conflict. Hold that dispatch before anything is spent. Use an
+  alternative only when the owner already approved for the same provider, profile and role a
+  model with the required capabilities, supported effort and cost limit. Then say which model
+  changed and why. Otherwise report the conflict and its fix, and continue independent work.
+- **INCOMPLETE** means something is unknown and is common without a model catalog. Routine
+  inherited work continues with the gap noted. Hold it when the task needs a specific model or
+  effort, or when a listed warning shows a conflict such as `model-not-in-allowlist`. A model
+  missing from a catalog is unknown, not rejected.
+
+A policy result of INHERIT is not a compatibility check, so this step still runs. Use `--probe`
+only with `--cli` and the absolute path of the exact CLI the user approved for metadata. Never
+send a test prompt to find out whether a model works. Price, quota and billing stay unknown
+unless the owner supplied them.
+
+When a run is rejected or its result is unclear, reconcile its side effects before another
+attempt. Never switch provider, account or billing to get past a rejection, a limit or a safety
+response.
+
 ## Model selection (opt-in)
 
 Default: with no owner model policy, or an inactive one, inherit the native configuration
 and claim no selection. An owner opts in once with a private policy; see
 [model policy](references/model-policy.md).
 
+`scripts/model_check.py` is the entry point for both policy versions.
+
+- `status` shows the policy state and version. `preview` explains what the policy would approve
+  and keeps no record. `select` prints the record to keep and runs nothing. `verify` compares a
+  finished run with that record. `preferences` prints portable inactive data with no authority.
+  `scope` prints the machine, client and profile digests that version 2 needs.
+- Version 1 policies keep using `scripts/model_policy.py` with unchanged behavior, and the entry
+  point hands them over.
+- Version 2 approves candidates per provider, role and risk class, and binds the evidence to
+  one surface, client, profile, account label and machine. Only a request in `enforce` mode can
+  be verified. A `preview` request plans beside existing behavior. Proof `served` needs the
+  observed served model, while proof `request` claims only what was requested.
+
+Rules for both versions.
+
 - The coordinator declares each slice's risk class (routine, complex, critical) and
-  required capabilities; workers cannot lower it.
-- `scripts/model_policy.py select` returns PLAN_READY only for an approved, evaluated
-  binding of the same provider and risk class whose exact model and effort the actual
-  invocation surface is freshly observed to support. Anything else is INCOMPLETE: never a
-  silent weaker model, and never a role default reported as selected.
+  required capabilities in the request, and workers cannot lower them. A candidate that lacks a
+  required capability is refused.
+- Only PLAN_READY permits a model or effort request, and only on the surface it names. INHERIT
+  claims no selection, and anything else is INCOMPLETE. It is never a silent weaker model, and
+  never a role default reported as selected.
+- Selection never moves to the newest, largest or highest-effort model by itself. A new release
+  is a candidate until the owner approves it.
 - Model and effort never change roles, permissions, write scopes, verification gates or
   reviewer independence. Choose once per coherent slice; a model change alone is not a
   reason to rerun unchanged checks.
-- `verify` compares the requested model with native or host-observed metadata. Record
-  requested, selected and observed separately; null stays unknown.
-- The persistent controller does not apply the policy. Its runs inherit native
-  configuration, and a controller request is INCOMPLETE.
+- Record the planned, requested, client-adjusted and served values separately, with any
+  reroute or fallback. A null stays unknown. A picker, banner, exit 0 or the model's own words
+  do not show what was served.
+- When the task needs proof of a model or effort and the client cannot show the served model or
+  effort, the selection claim is INCOMPLETE. The code verdict is reported separately.
+
+The persistent controller inherits native configuration by default. A version 1 policy is
+always `controller-unsupported` there. Only an active version 2 policy whose
+`controller.enforce` list names the provider and role opts that pair in. The controller then
+rechecks before release and compares the result afterwards, and missing required proof holds the task.
 
 ## Worker pool (opt-in)
 
@@ -292,9 +363,13 @@ the receipts, not assumed.
 - `references/outcome.md` — completion record format for substantial deliveries.
 - `scripts/outcome.py` — local `check FILE` helper for a completion record.
 - `references/repository-measurements.md` — optional measurement and task-grounding limits.
-- `references/model-policy.md` and `references/model-policy.example.json` — opt-in model
-  selection and model-version lifecycle (inactive example).
-- `scripts/model_policy.py` — read-only model-policy `status`, `select` and `verify`.
+- `references/model-policy.md` — model checks, opt-in model selection and model-version
+  lifecycle. Inactive examples are `references/model-routing.example.json` (version 2) and
+  `references/model-policy.example.json` (version 1).
+- `scripts/model_check.py` — read-only model preflight, and policy `scope`, `status`, `preview`,
+  `select`, `verify` and `preferences`.
+- `scripts/model_routing.py` and `scripts/model_policy.py` — the version 2 and version 1 policy
+  helpers behind it.
 - `scripts/controller.py` — optional local persistent-delivery operator CLI (off until
   set up).
 - `scripts/worker_pool.py` — owner-requested local profile discovery and pool planning

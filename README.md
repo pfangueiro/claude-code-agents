@@ -138,8 +138,9 @@ input, and the new head needs current evidence and a verdict covering its delta
   repository, queues owner-approved plans, and runs only as a foreground process you
   start, with a durable STOP. One Claude account is enough. Publication needs an actual
   Codex review of the integrated candidate. Worktrees are removed only by an explicit
-  `cleanup-workspaces` under STOP. No skill, command or agent count changes. See
-  [docs/PERSISTENT-DELIVERY.md](docs/PERSISTENT-DELIVERY.md).
+  `cleanup-workspaces` under STOP. No skill, command or agent count changes. Its sessions
+  inherit your model settings unless you opt a provider and role in with a version 2 model
+  policy. See [docs/PERSISTENT-DELIVERY.md](docs/PERSISTENT-DELIVERY.md).
 - **Try the controller in a throwaway directory.** `scripts/check-provider-interfaces.py`
   runs only the version and help commands of a CLI you name and reports whether the flags
   the controller uses are listed. That is an interface check. It says nothing about
@@ -241,7 +242,8 @@ Both editions share one evidence-based quality contract:
 | Compare ways of working (opt-in) | [Effectiveness guide](docs/EFFECTIVENESS.md) with `scripts/compare-trials.py` | Offline side-by-side report of saved evaluator results for six variants (Claude and Codex, each plain and guided, plus coordinated and controller-assisted). It starts no agent and writes no file. No results are published, and PASS does not mean that guidance helped. Four [harder judgment tasks](docs/EFFECTIVENESS.md#advanced-judgment-pilot) are used only when you name their file with `--corpus` |
 | Practice recovering the right session | [Recovery checks](docs/RECOVERY-CHECKS.md) with `scripts/check-recovery.py` | Offline exercise with four invented cases. It starts no agent and reads no real session. No agent result is recorded |
 | Review agent settings, hooks and saved context | `/security-scan` ([practice case](docs/CONFIGURATION-REVIEW.md)) | Offline reading of the files in scope. A setting shows what is configured and not what ran. The review repairs nothing and grants nothing |
-| Choose a model per task (opt-in) | [Model policy](.claude/skills/delivery/references/model-policy.md) | INHERIT by default; PLAN_READY only for an approved, evaluated binding the exact surface supports; `verify` compares requested and observed model |
+| Check which model a run would request | `./framework models check` ([how to check a laptop](INSTALL.md#check-the-models-on-this-laptop)) | READY, FAIL or INCOMPLETE from configuration, without a model turn. It changes no setting and does not show which model will answer |
+| Choose a model per task (opt-in) | [Model policy](.claude/skills/delivery/references/model-policy.md) | INHERIT by default; PLAN_READY only for an approved, evaluated binding the exact surface supports; `verify` compares requested and observed model. Version 1 covers attended runs only. Version 2 can also cover controller roles the owner lists |
 
 The contract uses no grades and no unmeasured metrics. The 2026-10-24 acceptance of this
 contract is archived as a [historical record](docs/archive/quality-outcomes-2026-10-24/VALIDATION.md).
@@ -438,6 +440,8 @@ In the source checkout, `./framework` (default `status`) is a friendlier front d
 same read-only checks: it shows whether installed files match their own install records,
 then compares them with this checkout. `./framework settings` shows optional extras with how
 to change each one and saves display preferences only when you pass a settings option.
+`./framework models check --provider codex` (or `claude`) shows which model a run would request
+and changes nothing.
 `./framework update` runs the safe updater for an existing installation (a read-only plan,
 then an explicit apply with a verified backup; it never pulls source or rewrites your
 settings). After `git pull --ff-only` and a review of the new commit,
