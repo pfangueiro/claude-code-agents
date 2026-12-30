@@ -79,6 +79,8 @@ class LaunchTests(ModelCase):
             ('codex', binding(CODEX_MODEL), (exe, 'exec', '--json', '-C', work, '--model', CODEX_MODEL, '-')),
             ('codex', binding(CODEX_MODEL, 'high'),
              (exe, 'exec', '--json', '-C', work, '--model', CODEX_MODEL, '--effort', 'high', '-')),
+            ('codex', binding(CODEX_MODEL, 'max'),
+             (exe, 'exec', '--json', '-C', work, '--model', CODEX_MODEL, '--effort', 'max', '-')),
         )
         for provider, selected, argv in cases:
             with self.subTest(provider=provider, selected=selected is not None):
@@ -123,13 +125,16 @@ class LaunchTests(ModelCase):
                 self.assert_code('model-binding-invalid', self.attempt, 'claude', selected)
 
     def test_effort_is_a_closed_set_per_provider(self):
-        for provider, effort in (('claude', 'auto'), ('claude', 'minimal'), ('codex', 'max'),
+        # The checked Codex client sends ultra as xhigh, so a bound ultra would not be the level run.
+        for provider, effort in (('claude', 'auto'), ('claude', 'minimal'), ('claude', 'ultra'),
+                                 ('codex', 'ultra'), ('codex', 'none'), ('codex', 'auto'), ('codex', 'MAX'),
                                  ('codex', '--yolo'), ('claude', ''), ('claude', ['high'])):
             with self.subTest(provider=provider, effort=effort):
                 self.assert_code('model-effort-unsupported', self.attempt, provider, binding(effort=effort))
 
     def test_proof_that_no_stream_can_give_is_refused_before_launch(self):
         for provider, selected in (('codex', binding(CODEX_MODEL, proof='served')),
+                                   ('codex', binding(CODEX_MODEL, 'max', proof='served')),
                                    ('claude', binding(effort='high', proof='served'))):
             with self.subTest(provider=provider):
                 self.assert_code('model-proof-unobservable', self.attempt, provider, selected)
@@ -156,14 +161,15 @@ class AssociationTests(ModelCase):
     def test_bound_attempt_runs_exact_flags_and_survives_reload(self):
         for provider, selected, events in (
                 ('claude', binding(effort='high'), claude_run(MODEL)),
-                ('codex', binding(CODEX_MODEL, 'high'), base.codex_events())):
-            with self.subTest(provider):
+                ('codex', binding(CODEX_MODEL, 'high'), base.codex_events()),
+                ('codex', binding(CODEX_MODEL, 'max'), base.codex_events())):
+            with self.subTest(provider=provider, effort=selected['effort']):
                 attempt = self.attempt(provider, selected)
                 record = json.loads((attempt / providers.ASSOCIATION_FILE).read_text())
                 self.assertEqual(record['schema'], 'sdlc-controller/provider-association/v3')
                 self.assertEqual(record['modelBinding'], selected)
                 self.assertEqual(providers.read_model_binding(attempt), selected)
-                seen = self.ws.root / f'{provider}-seen.json'
+                seen = self.ws.root / f'{attempt.name}-seen.json'
                 outcome = self.run_attempt(attempt, events, record=str(seen))
                 self.assertTrue(outcome.execution_admitted, outcome.reasons)
                 self.assertEqual(json.loads(seen.read_text())['argv'],

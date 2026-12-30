@@ -151,8 +151,10 @@ ASSOCIATION_MODEL_KEYS = ASSOCIATION_KEYS | {'modelBinding'}
 MODEL_DIGEST_KEYS = ('policy_sha256', 'request_sha256', 'capabilities_sha256', 'selection_sha256')
 MODEL_BINDING_KEYS = frozenset({'model', 'effort', 'proof', *MODEL_DIGEST_KEYS})
 MODEL_PROOFS = ('served', 'request')
+# Levels an approved binding may name. Codex ultra stays out because the checked client sends
+# it as xhigh, so the level requested would not be the level bound.
 MODEL_EFFORTS = {'claude': ('low', 'medium', 'high', 'xhigh', 'max'),
-                 'codex': ('minimal', 'low', 'medium', 'high', 'xhigh')}
+                 'codex': ('minimal', 'low', 'medium', 'high', 'xhigh', 'max')}
 TMP_DIR = 'tmp'
 PROCESS_DIR = 'process'
 MODEL_DIR = 'model'
