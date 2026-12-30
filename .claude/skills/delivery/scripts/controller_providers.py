@@ -52,7 +52,8 @@ Probe
     probe_cli(provider, executable, attempts_root, probe_id, ...) -> CliProbe
         Runs only `--version` and the help command, each as its own owned attempt
         under <attempts_root>/<probe_id>/. It is not a provider turn and never reports
-        authentication or capacity.
+        authentication or capacity. With model_flags=True it also reports whether the same
+        help output lists the flags of a model binding.
 
 Stream and review evidence
     parse_stream(provider, data) -> ParsedStream      closed classification of JSONL
@@ -120,6 +121,10 @@ CHECKED_VERSIONS = {'claude': (2, 1, 323), 'codex': (0, 169, 0)}
 HELP_ARGS = {'claude': ('--help',), 'codex': ('exec', '--help')}
 REQUIRED_HELP_FLAGS = {'claude': ('--print', '--output-format', '--verbose'),
                        'codex': ('--json', '--cd')}
+# Versions whose help was checked for the flags of a model binding. This is a separate opt-in
+# check of help text only and never moves CHECKED_VERSIONS.
+MODEL_FLAG_CHECKED_VERSIONS = {'claude': (2, 1, 355), 'codex': (0, 180, 0)}
+MODEL_HELP_FLAGS = ('--model', '--effort')
 
 CATEGORIES = ('success', 'permission_denied', 'rate_limited', 'auth_required', 'unavailable',
               'interrupted', 'incomplete', 'failed')
@@ -160,6 +165,8 @@ SHA256_RE = re.compile(r'^[0-9a-f]{64}$')
 MODEL_ID_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9._:-]{0,118}(?:@[0-9]{8})?')
 MODEL_ALIAS_PARTS = frozenset({'latest', 'default', 'auto', 'inherit', 'best'})
 VERSION_RE = re.compile(r'(?<![\d.])\d+\.\d+\.\d+(?!\d)')
+# Text directly after a version that makes it another build, such as -alpha.1, +local or .1.
+VERSION_QUALIFIER_RE = re.compile(r'[-+.~]?\w')
 ERROR_CODE_RE = re.compile(r'^[a-z0-9_]{1,64}$')
 VERDICT_OPEN_RE = re.compile(r'^```sdlc-verdict[ \t]*$', re.M)
 VERDICT_BLOCK_RE = re.compile(r'^```sdlc-verdict[ \t]*\n(.*?)^```[ \t]*$', re.M | re.S)
@@ -768,6 +775,13 @@ class CliProbe:
     probe_dir: str
     authentication: str = 'not-checked'
     capacity: str = 'not-checked'
+    model_flags: dict | None = None  # None unless requested
+
+
+def _lists_value_option(help_text: str, flag: str) -> bool:
+    """Whether a help line starts with this exact option (after any aliases) and its value
+    placeholder. Longer option names and mentions in descriptions do not count."""
+    return re.search(rf'^[ \t]*(?:-[\w-]+,[ \t]+)*{re.escape(flag)}[ =][<\[]', help_text, re.M) is not None
 
 
 def _run_probe(process_root: Path, command, bindings: dict, environment,
@@ -806,7 +820,7 @@ def _run_probe(process_root: Path, command, bindings: dict, environment,
 
 def probe_cli(provider: str, executable: str, attempts_root, probe_id: str, *,
               config_dir: str | None = None, environment=None,
-              timeout_seconds: float = 10.0) -> CliProbe:
+              timeout_seconds: float = 10.0, model_flags: bool = False) -> CliProbe:
     """Report version and required help flags. Never infers authentication or capacity.
 
     Both commands run with empty stdin as owned attempts under <attempts_root>/<probe_id>/
@@ -814,6 +828,10 @@ def probe_cli(provider: str, executable: str, attempts_root, probe_id: str, *,
     read-only and its recovery evidence is that directory. Each run is waited on with
     settle(); a run that never becomes finalizable is reported '<name>-unresolved' (left
     unfinalized as evidence), an unclean or unstartable one '<name>-unavailable'.
+
+    model_flags=True runs nothing more. It fills CliProbe.model_flags from the same help
+    output and can add the problems 'model-flag-missing' and 'version-qualified' (a
+    prerelease or other build of the reported version).
     """
     _check_provider(provider)
     _check_executable(executable)
@@ -851,7 +869,10 @@ def probe_cli(provider: str, executable: str, attempts_root, probe_id: str, *,
         version = match.group(0) if match else None
         if version is None:
             problems.append('version-unparsed')
+        elif model_flags and VERSION_QUALIFIER_RE.match(match.string, match.end()):
+            problems.append('version-qualified')
     flags = {flag: False for flag in REQUIRED_HELP_FLAGS[provider]}
+    listed_model_flags = dict.fromkeys(MODEL_HELP_FLAGS, False) if model_flags else None
     output, problem = run('help', (executable, *HELP_ARGS[provider]))
     if output is None:
         problems.append(f'help-{problem}')
@@ -861,10 +882,14 @@ def probe_cli(provider: str, executable: str, attempts_root, probe_id: str, *,
                  for flag in flags}
         if not all(flags.values()):
             problems.append('required-flag-missing')
+        if model_flags:
+            listed_model_flags = {flag: _lists_value_option(text, flag) for flag in MODEL_HELP_FLAGS}
+            if not all(listed_model_flags.values()):
+                problems.append('model-flag-missing')
     checked = CHECKED_VERSIONS[provider]
     at_least = None if version is None else tuple(int(part) for part in version.split('.')) >= checked
     return CliProbe(provider, version, '.'.join(map(str, checked)), at_least, flags,
-                    tuple(problems), str(probe_dir))
+                    tuple(problems), str(probe_dir), model_flags=listed_model_flags)
 
 
 # ---------------------------------------------------------------- stream parsing

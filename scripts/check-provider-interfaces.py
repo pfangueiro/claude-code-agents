@@ -16,6 +16,11 @@ its help lists every flag the adapter uses. FAIL (exit 1) means a known problem,
 missing flag or a failing command. INCOMPLETE (exit 2) means evidence is missing, which
 includes any version other than the checked one. FAIL wins when both apply. No outcome
 says anything about sign-in, quota or how a real session behaves.
+
+With --model-flags the outcome and exit code come from a separate check of the same output.
+Its PASS means the exact version whose help was checked for `--model` and `--effort`, with
+those two and every adapter flag listed. The adapter result is still shown unchanged and
+may stay INCOMPLETE. It covers help text only, never which model or effort a session uses.
 """
 from __future__ import annotations
 
@@ -44,6 +49,8 @@ TIMEOUT_RANGE = (1.0, 60.0)
 NOT_RUNNABLE_EXITS = (126, 127)
 # Attempt states in which no process of the probe can still be running.
 SETTLED_STATES = ('prepared', 'not-launched', 'finalized')
+NOT_CHECKED = ['sign-in', 'quota', 'session behavior']
+MODEL_NOT_CHECKED = ['model access', 'model identity', 'applied effort', 'price']
 
 
 def load_providers():
@@ -111,8 +118,16 @@ def version_relation(version: str | None, checked: str) -> str:
     return 'newer' if observed > reference else 'older'
 
 
-def assess(probe, statuses: dict) -> dict:
-    """Split the probe result into known failures and missing evidence."""
+def outcome_of(failures: list, gaps: list) -> str:
+    return 'FAIL' if failures else 'INCOMPLETE' if gaps else 'PASS'
+
+
+def dotted(version: tuple) -> str:
+    return '.'.join(map(str, version))
+
+
+def read_evidence(probe, statuses: dict) -> tuple[list, list, dict]:
+    """(failures, gaps, adapter flags) from the two commands, before any version comparison."""
     failures, gaps, flags = [], [], dict(probe.help_flags)
     for name in COMMANDS:
         if f'{name}-unresolved' in probe.problems:
@@ -130,6 +145,12 @@ def assess(probe, statuses: dict) -> dict:
             flags = dict.fromkeys(flags)
         else:
             failures.extend(f'flag-missing {flag}' for flag, found in flags.items() if not found)
+    return failures, gaps, flags
+
+
+def assess(probe, statuses: dict) -> dict:
+    """Split the probe result into known failures and missing evidence."""
+    failures, gaps, flags = read_evidence(probe, statuses)
     relation = version_relation(probe.version, probe.checked_version)
     if relation in ('newer', 'older'):
         gaps.append(f'version-{relation}-than-checked')
@@ -137,25 +158,52 @@ def assess(probe, statuses: dict) -> dict:
             'version_relation': relation, 'flags': flags, 'failures': failures, 'gaps': gaps}
 
 
-def check_target(providers, provider: str, executable: str, root: Path, timeout: float) -> dict:
+def assess_model_flags(probe, statuses: dict, checked: str) -> dict:
+    """The opt-in check. Same evidence, its own checked version and two more flags."""
+    failures, gaps, flags = read_evidence(probe, statuses)
+    if None in flags.values():
+        flags.update(dict.fromkeys(probe.model_flags))
+    else:
+        flags.update(probe.model_flags)
+        failures.extend(f'flag-missing {flag}' for flag, found in probe.model_flags.items() if not found)
+    relation = version_relation(probe.version, checked)
+    if relation in ('newer', 'older'):
+        gaps.append(f'version-{relation}-than-checked')
+    elif 'version-qualified' in probe.problems:
+        relation = 'qualified'
+        gaps.append('version-qualified')
+    return {'outcome': outcome_of(failures, gaps), 'checked_version': checked,
+            'version_relation': relation, 'flags': flags, 'failures': failures, 'gaps': gaps}
+
+
+def check_target(providers, provider: str, executable: str, root: Path, timeout: float,
+                 model_flags: bool = False) -> dict:
     home, attempts = root / 'home', root / 'attempts'
     config = home / CONFIG_LEAF[provider]
     for directory in (root, home, config, attempts):
         directory.mkdir(mode=0o700)
     result = {'provider': provider, 'executable': display_path(executable),
               'resolved': display_path(os.path.realpath(executable))}
+    model_checked = dotted(providers.MODEL_FLAG_CHECKED_VERSIONS[provider])
     try:
         probe = providers.probe_cli(provider, executable, str(attempts), PROBE_ID,
                                     config_dir=str(config), timeout_seconds=timeout,
-                                    environment=isolated_environment(home, executable))
+                                    environment=isolated_environment(home, executable),
+                                    model_flags=model_flags)
     except providers.ProcessError as err:
-        checked = '.'.join(map(str, providers.CHECKED_VERSIONS[provider]))
-        result.update(version=None, checked_version=checked, version_relation='unknown',
-                      flags=dict.fromkeys(providers.REQUIRED_HELP_FLAGS[provider]),
-                      failures=[], gaps=[err.code])
+        unknown = {'version_relation': 'unknown', 'failures': [], 'gaps': [err.code]}
+        flags = dict.fromkeys(providers.REQUIRED_HELP_FLAGS[provider])
+        result.update(version=None, checked_version=dotted(providers.CHECKED_VERSIONS[provider]),
+                      flags=flags, **unknown)
+        model = {'outcome': 'INCOMPLETE', 'checked_version': model_checked,
+                 'flags': {**flags, **dict.fromkeys(providers.MODEL_HELP_FLAGS)}, **unknown}
     else:
-        result.update(assess(probe, attempt_statuses(providers, attempts)))
-    result['outcome'] = 'FAIL' if result['failures'] else 'INCOMPLETE' if result['gaps'] else 'PASS'
+        statuses = attempt_statuses(providers, attempts)
+        result.update(assess(probe, statuses))
+        model = assess_model_flags(probe, statuses, model_checked) if model_flags else None
+    result['outcome'] = outcome_of(result['failures'], result['gaps'])
+    if model_flags:
+        result['model_flags'] = model
     return result
 
 
@@ -180,19 +228,33 @@ def request_stops(providers, scratch: Path) -> None:
                 print(f'stop of {name} not recorded ({err.code})', file=sys.stderr)
 
 
+def flags_text(flags: dict) -> str:
+    return ', '.join(f"{flag} {'unknown' if found is None else 'yes' if found else 'MISSING'}"
+                     for flag, found in flags.items())
+
+
+def print_model_flags(model: dict) -> None:
+    print(f"  model flags {model['outcome']} (checked at {model['checked_version']}, "
+          f"{model['version_relation']})\n"
+          f"    flags     {flags_text(model['flags'])}\n"
+          f"    failures  {', '.join(model['failures']) or 'none'}\n"
+          f"    gaps      {', '.join(model['gaps']) or 'none'}")
+
+
 def print_text(report: dict) -> None:
     for result in report['results']:
-        flags = ', '.join(f"{flag} {'unknown' if found is None else 'yes' if found else 'MISSING'}"
-                          for flag, found in result['flags'].items())
         print(f"{result['provider']}  {result['outcome']}\n"
               f"  executable  {result['executable']}\n"
               f"  resolved    {result['resolved']}\n"
               f"  version     {result['version'] or 'unknown'} "
               f"(checked at {result['checked_version']}, {result['version_relation']})\n"
-              f"  flags       {flags}\n"
+              f"  flags       {flags_text(result['flags'])}\n"
               f"  failures    {', '.join(result['failures']) or 'none'}\n"
               f"  gaps        {', '.join(result['gaps']) or 'none'}")
-    print('sign-in, quota and session behavior  not checked')
+        if 'model_flags' in result:
+            print_model_flags(result['model_flags'])
+    *others, last = report['not_checked']
+    print(f"{', '.join(others)} and {last}  not checked")
     if report['evidence']:
         print(f"evidence kept in  {report['evidence']}")
 
@@ -223,6 +285,9 @@ def parse_args(argv):
         parser.add_argument(f'--{provider}', action='append', default=[], metavar='PATH',
                             type=absolute_path, help=f'absolute path of a {provider} executable '
                                                      '(repeat to check several)')
+    parser.add_argument('--model-flags', action='store_true',
+                        help='decide the outcome by the separate check that help lists '
+                             '--model and --effort')
     parser.add_argument('--timeout', type=timeout_seconds, default=10.0, metavar='SECONDS',
                         help='limit for each command (default 10)')
     parser.add_argument('--keep-evidence', action='store_true',
@@ -240,7 +305,8 @@ def main(argv=None) -> int:
     providers = load_providers()
     scratch = Path(os.path.realpath(tempfile.mkdtemp(prefix='sdlc-interface-check-')))
     try:
-        results = [check_target(providers, provider, path, scratch / f'{idx}-{provider}', args.timeout)
+        results = [check_target(providers, provider, path, scratch / f'{idx}-{provider}', args.timeout,
+                                args.model_flags)
                    for idx, (provider, path) in enumerate(targets, 1)]
     except KeyboardInterrupt:
         request_stops(providers, scratch)
@@ -250,13 +316,17 @@ def main(argv=None) -> int:
     if not keep:
         shutil.rmtree(scratch)
     report = {'outcome': overall(results), 'results': results,
-              'not_checked': ['sign-in', 'quota', 'session behavior'],
+              'not_checked': NOT_CHECKED,
               'evidence': display_path(scratch) if keep else None}
+    if args.model_flags:
+        report.update(check='model-flags', outcome=overall([result['model_flags'] for result in results]),
+                      not_checked=NOT_CHECKED + MODEL_NOT_CHECKED)
     if args.json:
         print(json.dumps(report, indent=2))
     else:
         print_text(report)
-    print(f"{report['outcome']}: {len(results)} executable(s) checked", file=sys.stderr)
+    scope = ' for model flags' if args.model_flags else ''
+    print(f"{report['outcome']}: {len(results)} executable(s) checked{scope}", file=sys.stderr)
     return EXIT[report['outcome']]
 
 

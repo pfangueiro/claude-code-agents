@@ -26,6 +26,9 @@ CONTROLLER_GUIDE = ROOT / 'docs/PERSISTENT-DELIVERY.md'
 CLAUDE_HELP = '-p, --print\n--output-format <format>\n--verbose'
 CODEX_HELP = '--json\n-C, --cd <DIR>'
 CLAUDE_VERSION, CODEX_VERSION = '2.1.323 (Claude Code)', 'codex-cli 0.169.0'
+MODEL_VERSION = {'claude': '2.1.355 (Claude Code)', 'codex': 'codex-cli 0.180.0'}
+MODEL_HELP = {'claude': f'{CLAUDE_HELP}\n  --model <model>\n  --effort <level>',
+              'codex': f'{CODEX_HELP}\n  -m, --model <MODEL>\n      --effort <EFFORT>'}
 
 FAKE_CLI = '''#!{python} -I
 import json, os, sys, time
@@ -119,6 +122,82 @@ class InterfaceCheckTests(unittest.TestCase):
                          (['flag-missing --cd'], ['version-newer-than-checked']))
         self.assertEqual(codex['flags'], {'--json': True, '--cd': False})
         self.assertEqual(result['outcome'], 'FAIL')
+
+    def model_report(self, expected_exit, provider='claude', **plan):
+        plan = {'version': MODEL_VERSION[provider], 'help': MODEL_HELP[provider], **plan}
+        report = self.report(expected_exit, '--model-flags', f'--{provider}', self.fake(provider, **plan))
+        return report, report['results'][0]
+
+    def test_model_flags_pass_at_their_own_versions_and_keep_the_adapter_result(self):
+        targets = [arg for provider in ('claude', 'codex')
+                   for arg in (f'--{provider}', self.fake(provider, version=MODEL_VERSION[provider],
+                                                         help=MODEL_HELP[provider]))]
+        plain = self.report(2, *targets)
+        self.assertEqual(set(plain), {'outcome', 'results', 'not_checked', 'evidence'})
+        self.log.unlink()
+        report = self.report(0, '--model-flags', *targets)
+        self.assertEqual([call['argv'] for call in self.calls()],
+                         [['--version'], ['--help'], ['--version'], ['exec', '--help']])
+        self.assertEqual((report['check'], report['outcome']), ('model-flags', 'PASS'))
+        self.assertLess(set(plain['not_checked']), set(report['not_checked']))
+        for before, after, checked in zip(plain['results'], report['results'], ('2.1.355', '0.180.0')):
+            with self.subTest(before['provider']):
+                model = after.pop('model_flags')
+                self.assertEqual(after, before)
+                self.assertEqual((before['outcome'], before['gaps']),
+                                 ('INCOMPLETE', ['version-newer-than-checked']))
+                self.assertEqual(model, {'outcome': 'PASS', 'checked_version': checked,
+                                         'version_relation': 'same', 'failures': [], 'gaps': [],
+                                         'flags': {**before['flags'], '--model': True, '--effort': True}})
+
+    def test_model_flags_are_incomplete_at_any_other_version(self):
+        cases = (('claude', '2.1.323', 'older'), ('claude', '2.1.356', 'newer'),
+                 ('codex', '0.169.0', 'older'), ('codex', '0.181.0', 'newer'))
+        for provider, version, relation in cases:
+            with self.subTest(provider=provider, version=version):
+                report, result = self.model_report(2, provider, version=version)
+                model = result['model_flags']
+                self.assertEqual((report['outcome'], model['version_relation'], model['failures'], model['gaps']),
+                                 ('INCOMPLETE', relation, [], [f'version-{relation}-than-checked']))
+        _, result = self.model_report(2, 'codex', version='codex-cli 0.180.0-alpha.2')
+        self.assertEqual((result['model_flags']['version_relation'], result['model_flags']['gaps']),
+                         ('qualified', ['version-qualified']))
+
+    def test_missing_model_flag_or_adapter_flag_fails_the_model_check(self):
+        for provider, adapter_flag in (('claude', '--verbose'), ('codex', '--json')):
+            for flag in ('--model', '--effort', adapter_flag):
+                with self.subTest(provider=provider, flag=flag):
+                    text = '\n'.join(line for line in MODEL_HELP[provider].splitlines() if flag not in line)
+                    report, result = self.model_report(1, provider, help=f'{text}\n  {flag}-other <value>')
+                    self.assertEqual((report['outcome'], result['model_flags']['failures']),
+                                     ('FAIL', [f'flag-missing {flag}']))
+                    self.assertIs(result['model_flags']['flags'][flag], False)
+
+    def test_model_flags_stay_unknown_without_help_evidence(self):
+        for expected_exit, key, detail, plan in ((1, 'failures', 'help-exit-3', {'help_exit': 3}),
+                                                 (2, 'gaps', 'help-not-runnable-exit-127', {'help_exit': 127}),
+                                                 (2, 'gaps', 'version-unparsed', {'version': 'unknown build'})):
+            with self.subTest(detail):
+                _, result = self.model_report(expected_exit, **plan)
+                self.assertEqual(result['model_flags'][key], [detail])
+                known = {True} if detail == 'version-unparsed' else {None}
+                self.assertEqual(set(result['model_flags']['flags'].values()), known)
+        result, = self.report(2, '--model-flags', '--claude', '/nonexistent/claude')['results']
+        self.assertEqual((result['model_flags']['outcome'], result['model_flags']['gaps']),
+                         ('INCOMPLETE', ['executable-not-executable']))
+        self.assertEqual(result['model_flags']['flags'],
+                         dict.fromkeys(('--print', '--output-format', '--verbose', '--model', '--effort')))
+
+    def test_model_flag_text_names_both_checks_and_what_stays_unchecked(self):
+        target = self.fake(version=MODEL_VERSION['claude'], help=MODEL_HELP['claude'])
+        done = self.run_script('--model-flags', '--claude', target)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn('claude  INCOMPLETE\n', done.stdout)
+        self.assertIn('model flags PASS (checked at 2.1.355, same)', done.stdout)
+        self.assertIn('model identity', done.stdout)
+        plain = self.run_script('--claude', target)
+        self.assertEqual(plain.returncode, 2)
+        self.assertNotIn('model', plain.stdout + plain.stderr)
 
     def test_failing_command_is_failure_and_its_flags_stay_unknown(self):
         result = self.report(1, '--claude', self.fake(version=CLAUDE_VERSION, help=CLAUDE_HELP,
