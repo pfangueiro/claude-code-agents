@@ -65,8 +65,19 @@ recording its verdict, keeps the raw attempt evidence and holds the plan as
 equal policy stay eligible. A trusted HEAD that later gains new policy commits holds too
 (fail closed). Not isolated: native user/global configuration, ancestor files (see
 _override_gaps) and submodule contents.
-Limits: same-user trust; no OS sandbox, distributed lock or exactly-once; native quota,
-model and cost are only observed; worktrees are kept: recover, STOP and idle never remove
+
+Model opt-in (controller_models; nothing changes without it): when the owner's version 2 model
+policy opts a provider and role in, the already chosen profile must yield a ready selection
+before any claim, else the task is held as ``model_selection_refused`` and no attempt is used.
+The binding goes into the launch argv, the association and the ledger launch record, and is
+checked again after the durable launch record and before release (``model_selection_drift``).
+A finished run passes the identity gate before its commit or verdict is accepted, also in
+recovery (``model_identity_unverified``). A released strict attempt that was lost or is not
+proven blocks another session of that task and role in the same context epoch
+(``model_attempt_unresolved``). That hold is derived from the attempt row itself, so no crash
+falls between closing and holding. Only an explicit reconcile plus readmit, or a new plan, ends it.
+Limits: same-user trust; no OS sandbox, distributed lock or exactly-once; native quota
+and cost are only observed, as is the model without an opt-in; worktrees are kept: recover, STOP and idle never remove
 one, only the explicit operator cleanup_workspaces entrypoint removes the clean managed
 worktrees of one plan under a durable STOP.
 """
@@ -99,6 +110,7 @@ import controller_inputs as inputs  # noqa: E402
 import controller_providers as providers  # noqa: E402
 import controller_requests as inbox  # noqa: E402
 import controller_routing as routing  # noqa: E402
+import controller_models as models  # noqa: E402
 from controller_engine_io import (BRANCH_ROOT, EngineError, Queries, assignment,  # noqa: E402
                                   bundle_intact, check_fx, executable, github_target_ok,
                                   private_dir, quoted, read_file, review_evidence, short_hash,
@@ -835,7 +847,7 @@ class Engine:
                 return
             commits = [e for e in mine if e['state'] == 'done']
             result = commits and (commits[-1]['result'] or {}).get('result_sha')
-            if result:
+            if result and self._model_verified(row['task_id'], row['launch']):
                 with contextlib.suppress(LedgerError):
                     self._finish(row['id'], 'success', result=result)
                     return
@@ -1107,10 +1119,32 @@ class Engine:
             self._finish(job.attempt_id, 'cancelled' if attribution == 'operator' else 'failure', attribution,
                          reason, outcome.category, seconds=result.seconds)
             return
+        launch = {'locator': job.locator, models.LAUNCH_KEY: job.extra.get(models.LAUNCH_KEY)}
+        if not self._model_verified(job.task_id, launch):
+            self._finish(job.attempt_id, 'failure', 'execution', 'unknown', seconds=result.seconds)
+            return
         if job.kind == 'implement':
             self._accept_implementation(job, result.seconds)
         else:
             self._accept_review(job, outcome, result.seconds)
+
+    def _model_verified(self, task_id, launch):
+        """Identity gate of one finished run, always True for an inherited launch. The judgment
+        is retained before anything is accepted. A refusal holds the task in this run, and the
+        closed attempt row keeps it held in later ones (_model_repeat_held)."""
+        checked = models.verify(launch)
+        if checked is None:
+            return True
+        try:
+            models.retain(launch['locator'], models.VERIFICATION_FILE, checked)
+        except OSError:
+            checked = {**checked, 'outcome': 'INCOMPLETE', 'reasons': ['model-verification-not-retained']}
+        if checked['outcome'] == 'PASS':
+            return True
+        self._hold_task(task_id, models.UNVERIFIED)
+        self.say(f"INCOMPLETE: task {task_id}: model identity {checked['outcome']} "
+                 f"({', '.join(checked['reasons'])}); nothing was committed or accepted from this session")
+        return False
 
     def _complete_adopted(self, job, result):
         row = next((a for a in self.ledger.owned_work()['attempts'] if a['id'] == job.attempt_id), None)
@@ -2194,17 +2228,60 @@ class Engine:
                                 {'name': names[0]})
         return True
 
+    def _model_repeat_held(self, view, role):
+        """Hold a task whose ``role`` already has a released strict attempt in this context that
+        was lost or whose model identity is unproven (models.needs_owner). True when held."""
+        rows = [row for row in self.ledger.status()['attempts']
+                if (row['task_id'], row['role'], row['epoch']) == (view['id'], role, self.ledger.epoch)]
+        earlier = next((row['id'] for row in rows if models.needs_owner(row)), None)
+        if earlier is None:
+            return False
+        self._hold_task(view['id'], models.UNRESOLVED)
+        self.say(f"INCOMPLETE: task {view['id']}: attempt {earlier} was launched under the owner model policy "
+                 f'without a proven result; no new {role} session until the owner readmits the plan under a '
+                 'reconciled context or submits a new one')
+        return True
+
+    def _model_selection(self, view, role, profile, request):
+        """(allowed, selection or None to inherit) for the profile already chosen, before any
+        claim. A refusal holds the task, uses no attempt and tries no other profile."""
+        try:
+            selection = models.select(request)
+        except models.ModelRefused as err:
+            self._hold_task(view['id'], models.REFUSED)
+            self.say(f"INCOMPLETE: {role} of {view['id']}: the owner model policy gives no selection for "
+                     f"profile {profile['id']} in {request['cwd']} ({', '.join(err.reasons)}); no attempt was "
+                     'used, and a new run reads the policy and evidence again')
+            return False, None
+        if selection is not None:
+            binding = selection['binding']
+            self.say(f"{role} of {view['id']}: owner model policy selects {binding['model']} (effort "
+                     f"{binding['effort'] or 'inherited'}, proof {binding['proof']}, selection "
+                     f"{binding['selection_sha256'][:12]})")
+        return True, selection
+
     def _launch_native(self, plan, view, role, profile, build):
-        """claim -> NEW provider attempt -> spawn held -> record_launch -> authorize_release
-        -> release; the worker thread only waits. Any refusal closes the attempt."""
+        """model selection (opt-in) -> claim -> NEW provider attempt -> spawn held ->
+        record_launch -> selection recheck -> authorize_release -> release; the worker thread
+        only waits. A refused selection claims nothing; any later refusal closes the attempt."""
+        if self._model_repeat_held(view, role):
+            return False
+        request = models.request_for(profile, role, view)
+        allowed, selection = self._model_selection(view, role, profile, request)
+        if not allowed:
+            return False
+        bound = {} if selection is None else {models.LAUNCH_KEY: selection['binding']}
         attempt_id = self.ledger.claim(view['id'], profile['id'], role)['id']
         try:
             envelope, sections, cwd, extra = build(attempt_id)
             invocation = providers.Invocation(profile['provider'], profile['executable'], cwd,
                                               assignment(envelope, sections),
-                                              f'n{attempt_id}-{secrets.token_hex(4)}', profile['config_dir'])
+                                              f'n{attempt_id}-{secrets.token_hex(4)}', profile['config_dir'],
+                                              bound.get(models.LAUNCH_KEY))
             path = providers.create_attempt(self.dirs['attempts'], invocation,
                                             timeout_seconds=float(self.limits['attempt_seconds']))
+            if selection is not None:
+                models.retain(path, models.SELECTION_FILE, selection)
             pending = providers.spawn(path)
         except (EngineError, process.ProcessError, OSError) as err:
             self._finish(attempt_id, 'failure', 'execution', 'launch_failed')
@@ -2212,11 +2289,20 @@ class Engine:
             return True
         try:
             self.ledger.record_launch(attempt_id, {'pid': pending.identity['pid'], 'kind': 'native',
-                                                   'locator': str(path), 'identity': pending.identity})
+                                                   'locator': str(path), 'identity': pending.identity,
+                                                   **bound})
         except LedgerError:
             pending.abort()
             self._finish(attempt_id, 'failure', 'execution', 'launch_failed')
             raise
+        drift = models.drift(request, selection)
+        if drift:
+            pending.abort()
+            self._finish(attempt_id, 'cancelled', 'operator', 'cancelled')
+            self._hold_task(view['id'], models.DRIFTED)
+            self.say(f"INCOMPLETE: {role} of {view['id']}: the owner model policy or its evidence changed "
+                     f"before release ({', '.join(drift)}); the held session was never released")
+            return True
         try:
             self.ledger.authorize_release(attempt_id)
         except LedgerError as err:
@@ -2230,5 +2316,5 @@ class Engine:
             self._finish(attempt_id, 'failure', 'execution', 'launch_failed')
             return True
         future = self.pool.submit(self._await_native, path, owned, time.monotonic())
-        self.jobs[future] = Job(role, attempt_id, view['id'], plan['id'], profile, str(path), extra)
+        self.jobs[future] = Job(role, attempt_id, view['id'], plan['id'], profile, str(path), {**extra, **bound})
         return True
