@@ -26,7 +26,8 @@ Separate source inspection from runtime reproduction, confirmed defects from
 hypotheses, and blocking failures from nonblocking suggestions. Required checks
 that could not run make acceptance incomplete; neither an inventory count nor an
 uncalibrated grade certifies correctness. Select acceptance evidence using the
-`delivery` skill's `references/acceptance-by-task.md`.
+`delivery` skill's `references/acceptance-by-task.md`. Run the `delivery` skill's
+*Model preflight* before dispatching a reviewer. Its result says nothing about the code.
 
 ## Core Review Categories
 

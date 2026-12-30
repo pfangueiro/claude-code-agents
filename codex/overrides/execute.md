@@ -22,13 +22,19 @@ Turn the requested goal into dependency-safe tasks and carry it through verifica
    only capabilities exposed by this session. Select specialists by task. Inherit
    the model and reasoning effort unless the owner explicitly instructs otherwise
    or an active owner model policy yields a PLAN_READY selection for the task's
-   declared risk on the exact surface ($sdlc-delivery `scripts/model_policy.py`;
+   declared risk on the exact surface ($sdlc-delivery `scripts/model_check.py select`;
    an inherit-only fork or unsupported control is INCOMPLETE, never reported as
    selected). Choose once per coherent slice; a model change alone never reruns
    unchanged checks or changes permissions, scope or reviewer independence.
    If native custom types are unavailable, load the corresponding sdlc-agent-<name>
    guide and apply its procedure inline or pass it to an authorized generic worker;
    do not claim its native sandbox/tool restrictions were enforced.
+   Before each worker or reviewer dispatch, even when it inherits its model, run
+   `python3 <delivery skill directory>/scripts/model_check.py check --surface SURFACE`
+   from the installed $sdlc-delivery skill (*Model preflight*). Use `codex-spawn` or
+   `codex-fork` for collaboration, `codex-review` for native review, `codex-cli` for
+   `codex exec` and `claude-cli` for a Claude worker. FAIL holds that dispatch.
+   INCOMPLETE is noted and does not stop routine inherited work.
 4. Launch independent read-only research together where delegation is authorized.
    Inspect every result and reconcile material claims against source or executable
    reproductions at the same SHA before assigning implementation.
@@ -57,7 +63,9 @@ Turn the requested goal into dependency-safe tasks and carry it through verifica
    notifications/waits, with concise user updates during long work.
 7. Freeze the candidate, then run the checks the plan selects for it, citing
    valid receipts rather than repeating them; run counts, declared repeats and reruns
-   follow the delivery skill's `references/acceptance-by-task.md`. A fresh reviewer receives the goal,
+   follow the delivery skill's `references/acceptance-by-task.md`. Run *Model preflight* for
+   the reviewer's own surface, since a configured `review_model` can replace the session
+   model in native review. A fresh reviewer receives the goal,
    acceptance criteria, exact SHA/diff and raw artifacts, without the producer's
    verdict, and reruns a check only for a named unresolved risk. One qualified
    reviewer covers acceptance and code quality unless a stronger explicit project or owner

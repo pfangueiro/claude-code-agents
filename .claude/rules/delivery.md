@@ -13,10 +13,13 @@
   delivery skill's *Material-decision agreement*.
 - In an unfamiliar project, run /repo-context before planning changes.
 - Collect required check receipts with /verified-handoff; report only checks that ran.
+- Before each managed worker or reviewer dispatch, even when it inherits its model, run the
+  delivery skill's `scripts/model_check.py check` (*Model preflight*). FAIL holds that
+  dispatch. INCOMPLETE is reported and does not stop routine inherited work.
 - Inherit configured models and effort unless the owner's private model policy is active;
-  then request only a PLAN_READY selection from the delivery skill's
-  `scripts/model_policy.py` on a supported surface, otherwise report INCOMPLETE. Model
-  choice never changes roles, permissions, gates or reviewer independence.
+  then request only a PLAN_READY selection from `scripts/model_check.py select` on a
+  supported surface, otherwise report INCOMPLETE. Report requested and served models
+  separately. Model choice never changes roles, permissions, gates or reviewer independence.
 - Read-only questions, explanations and lookups do not launch workers.
 - A substantial outcome in any domain (code, creative, research, operations) is claimed
   complete only after its completion record passes the delivery skill's
