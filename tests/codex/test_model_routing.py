@@ -1508,6 +1508,111 @@ class PreviewSelectAndVerify(RoutingFixture):
         self.assertIn('observed-effort-unknown', result['reasons'])
 
 
+class AttendedRequestProfile(RoutingFixture):
+    """A version 2 attended request names one concrete profile directory. Null would bind
+    the plan to the home default while the client follows its selector variable."""
+    proof = 'request'
+    SURFACES = (('claude', 'implement', 'claude-cli', 'CLAUDE_CONFIG_DIR', '.claude'),
+                ('codex', 'implement', 'codex-cli', 'CODEX_HOME', '.codex'),
+                ('codex', 'review', 'codex-review', 'CODEX_HOME', '.codex'))
+
+    def default_profile_run(self, provider, role, surface, leaf):
+        """(request, evidence path) with valid evidence of the home default profile."""
+        default = self.private_dir(self.home / leaf)
+        self.write_policy(self.policy(
+            candidates={'only': self.candidate('only', MODEL_A, provider=provider, role=role,
+                                               effort=None)},
+            routes={provider: {role: {'critical': ['only']}}}, controller={'enforce': []}))
+        evidence = self.write_private(self.work / 'evidence.json', evidence_fixture(
+            self.routing, self.home, self.scope_args(provider=provider, config_dir=None),
+            surface=surface))
+        request = self.request(provider=provider, role=role, surface=surface)
+        request['scope']['config_dir'] = str(default)
+        return request, evidence
+
+    def select(self, request, evidence) -> dict:
+        return self.routing.select(self.write_request(request), evidence, home=self.home)
+
+    def selectors(self, variable):
+        return ({}, {variable: str(self.config)})
+
+    def test_null_config_dir_is_refused_with_and_without_a_selector(self):
+        for provider, role, surface, variable, leaf in self.SURFACES:
+            request, evidence = self.default_profile_run(provider, role, surface, leaf)
+            request['scope']['config_dir'] = None
+            for selector in self.selectors(variable):
+                with self.environment(**selector):
+                    selection = self.select(request, evidence)
+                self.assertEqual((selection['decision'], selection['reasons']),
+                                 ('INCOMPLETE', ['request-invalid']), (surface, selector))
+                self.assertIsNone(selection['selected'], (surface, selector))
+                self.assertIsNone(selection['digests'], (surface, selector))
+                self.assertNotIn('binding', selection)
+
+    def test_missing_or_malformed_config_dir_is_refused(self):
+        for provider, role, surface, variable, leaf in self.SURFACES:
+            request, evidence = self.default_profile_run(provider, role, surface, leaf)
+            del request['scope']['config_dir']
+            shapes = [request]
+            for value in ('', leaf, '~/' + leaf, 7, False):
+                shapes.append(dict(request, scope=dict(request['scope'], config_dir=value)))
+            for selector in self.selectors(variable):
+                for shape in shapes:
+                    with self.environment(**selector):
+                        selection = self.select(shape, evidence)
+                    self.assertEqual((selection['decision'], selection['reasons']),
+                                     ('INCOMPLETE', ['request-invalid']),
+                                     (surface, selector, shape['scope']))
+
+    def test_explicit_config_dir_still_plans(self):
+        for provider, role, surface, variable, leaf in self.SURFACES:
+            request, evidence = self.default_profile_run(provider, role, surface, leaf)
+            for selector in self.selectors(variable):
+                with self.environment(**selector):
+                    selection = self.select(request, evidence)
+                self.assertEqual(selection['decision'], 'PLAN_READY', (surface, selection))
+                self.assertEqual(selection['request']['surface'], surface)
+
+    def test_verify_refuses_a_null_request_even_with_a_matching_retained_record(self):
+        """A record minted before the rule (the schema check is bypassed to make one) names
+        the same null request byte for byte. verify still refuses it."""
+        for provider, role, surface, variable, leaf in self.SURFACES:
+            request, evidence = self.default_profile_run(provider, role, surface, leaf)
+            explicit = self.select(request, evidence)
+            self.assertEqual(explicit['decision'], 'PLAN_READY', explicit)
+            retained = self.write_private(self.work / 'selection.json', explicit)
+            observation = self.observation(explicit, provider=provider)
+            result = self.routing.verify(retained, self.work / 'request.json', evidence,
+                                         observation_path=observation, home=self.home)
+            self.assertEqual(result['outcome'], 'PASS', (surface, result))
+            request['scope']['config_dir'] = None
+            with mock.patch.object(self.routing, 'validate_request', dict):
+                legacy = self.select(request, evidence)
+            self.assertEqual(legacy['decision'], 'PLAN_READY', legacy)
+            retained = self.write_private(self.work / 'selection.json', legacy)
+            observation = self.observation(legacy, provider=provider)
+            for selector in self.selectors(variable):
+                with self.environment(**selector):
+                    result = self.routing.verify(
+                        retained, self.work / 'request.json', evidence,
+                        observation_path=observation, home=self.home)
+                self.assertEqual(result['outcome'], 'INCOMPLETE', (surface, selector, result))
+                self.assertIn('request-invalid', result['reasons'], (surface, selector))
+
+    def test_controller_and_scope_helper_keep_their_behavior(self):
+        self.ready()
+        plan = self.plan()
+        self.assertEqual(plan['decision'], 'PLAN_READY', plan)
+        self.assertEqual(plan['request']['surface'], CONTROLLER)
+        self.private_dir(self.home / '.claude')
+        self.write_evidence(evidence_fixture(self.routing, self.home,
+                                             self.scope_args(config_dir=None)))
+        self.assertEqual(self.plan(config_dir=None)['decision'], 'PLAN_READY')
+        self.assertEqual(self.scope(config_dir=None)['state'], 'ok')
+        self.assertNotEqual(self.scope(config_dir=None)['scope_sha256'],
+                            self.scope()['scope_sha256'])
+
+
 class NativeStreamContradictions(RoutingFixture):
     """Both verification entry points judge the same native streams alike."""
 

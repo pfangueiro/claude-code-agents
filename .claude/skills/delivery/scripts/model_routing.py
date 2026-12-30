@@ -42,8 +42,11 @@ Surfaces
 Request (private file, version 2)
     {"version": 2, "task_id", "source": {"kind", "value"}, "declared_by", "provider", "role",
      "risk", "mode": "preview|enforce", "profile_id", "surface", "capabilities": [tags],
-     "scope": {"config_dir": absolute or null, "executable": absolute, "cwd": absolute}}
+     "scope": {"config_dir": absolute, "executable": absolute, "cwd": absolute}}
     capabilities are required tags. A candidate lacking one is refused before selection.
+    config_dir is the concrete profile directory the launch will use. Null is refused as
+    request-invalid, because a home default would ignore CLAUDE_CONFIG_DIR or CODEX_HOME and
+    could plan for a profile the client does not use.
 
 Capability evidence (private file, version 2, one provider profile and surface on one machine)
     {"version": 2, "provider", "profile_id", "surface", "observed_at", "observed_by",
@@ -541,7 +544,9 @@ def validate_policy(data) -> dict:
 
 def _validate_core(data, where: str, *, controller: bool = False) -> None:
     """Fields shared by a request file and the controller's in-memory declaration. Only the
-    controller's declaration may, and must, name the controller surface."""
+    controller's declaration may, and must, name the controller surface. Only that
+    declaration may leave config_dir null, since the controller passes the profile it froze
+    when its policy was validated. A request file must name a concrete directory."""
     inputs._match(data['task_id'], inputs.SAFE_ID, f'{where}.task_id')
     source = inputs._fields(data['source'], legacy.SOURCE_KEYS, f'{where}.source')
     kind = inputs._enum(source['kind'], tuple(legacy.SOURCE_KINDS), f'{where}.source.kind')
@@ -558,7 +563,10 @@ def _validate_core(data, where: str, *, controller: bool = False) -> None:
         raise InputError('schema', f'{where}.surface must be the controller surface')
     legacy._tags(data['capabilities'], f'{where}.capabilities')
     paths = inputs._fields(data['scope'], SCOPE_KEYS, f'{where}.scope')
-    _optional(paths['config_dir'], inputs._abs_path, f'{where}.scope.config_dir')
+    if controller:
+        _optional(paths['config_dir'], inputs._abs_path, f'{where}.scope.config_dir')
+    else:
+        inputs._abs_path(paths['config_dir'], f'{where}.scope.config_dir')
     inputs._abs_path(paths['executable'], f'{where}.scope.executable')
     inputs._abs_path(paths['cwd'], f'{where}.scope.cwd')
 
