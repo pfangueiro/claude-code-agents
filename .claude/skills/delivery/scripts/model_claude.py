@@ -40,12 +40,13 @@ SUBAGENT_MODEL = 'CLAUDE_CODE_SUBAGENT_MODEL'
 SUBAGENT_EFFORT = 'CLAUDE_CODE_SUBAGENT_EFFORT'
 EFFORT_LEVEL = 'CLAUDE_CODE_EFFORT_LEVEL'
 NO_ACCESS_FALLBACK = 'CLAUDE_CODE_DISABLE_MODEL_ACCESS_FALLBACK'
-VALUE_ENV = ('ANTHROPIC_MODEL', SUBAGENT_MODEL, SUBAGENT_EFFORT, EFFORT_LEVEL, NO_ACCESS_FALLBACK,
+SUBAGENT_FORCE = 'CLAUDE_CODE_SUBAGENT_MODEL_FORCE'
+VALUE_ENV = ('ANTHROPIC_MODEL', SUBAGENT_MODEL, SUBAGENT_FORCE, SUBAGENT_EFFORT, EFFORT_LEVEL,
+             NO_ACCESS_FALLBACK,
              *(f'ANTHROPIC_DEFAULT_{family.upper()}_MODEL' for family in FAMILIES))
-# The force flag is matched by its two name parts because its exact spelling is unverified.
-FORCE_ENV = re.compile(r'CLAUDE_CODE_(?=\w*SUBAGENT_MODEL)(?=\w*FORCE)[A-Z_]+')
 SETTING_KEYS = ('model', 'effortLevel', 'availableModels', 'fallbackModel', 'modelOverrides',
-                'agent')
+                'agent', 'maxEffortLevel', 'modelSettings')
+SETTING_EFFORTS = ('low', 'medium', 'high', 'xhigh')  # the effortLevel key accepts no other level
 MODEL_ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}(\[1m\])?')
 PRIVATE_ID = re.compile(r'arn:|sk-|.*(\d{12}|://|@[^@]*\.)', re.IGNORECASE)
 TOKEN = re.compile(r'[a-z][a-z0-9_-]{0,31}')
@@ -53,6 +54,7 @@ AGENT_NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9._:-]{0,127}')
 FIELD = re.compile(r'([A-Za-z][A-Za-z0-9_-]*):(?:\s+(.*))?')
 VERSION = re.compile(r'(\d{1,5}\.\d{1,5}\.\d{1,5}) \(Claude Code\)')
 CALL_EFFORT_VERSION = (2, 1, 292)  # first client with a per-call effort parameter
+FORCE_VERSION = (2, 1, 257)  # first client with the subagent force flag
 MAX_FALLBACKS = 3
 MAX_FILE_BYTES = 1 << 20
 MAX_AGENT_FILES = 512
@@ -173,8 +175,7 @@ def _settings_layers(config: Path | None, dirs: list[Path], notes: _Notes) -> li
 
 
 def _is_relevant(key: str) -> bool:
-    return (key in VALUE_ENV or key in CLOUD_FLAGS or key == ENDPOINT
-            or FORCE_ENV.fullmatch(key) is not None)
+    return key in VALUE_ENV or key in CLOUD_FLAGS or key == ENDPOINT
 
 
 def _environment(layers: list, notes: _Notes) -> dict:
@@ -401,6 +402,17 @@ def _client_version(options: dict, notes: _Notes) -> str | None:
     return version
 
 
+def _supports(version: str | None, minimum: tuple, feature: str, notes: _Notes) -> bool:
+    """Whether the client has a feature. An unknown version is assumed recent and labelled."""
+    if version is None:
+        notes.add(f'{feature}-version-unknown')
+        return True
+    if tuple(int(part) for part in version.split('.')) < minimum:
+        notes.add(f'{feature}-unsupported')
+        return False
+    return True
+
+
 # ---- model resolution ---------------------------------------------------------------
 
 def _resolve_alias(value: str | None, env: dict, notes: _Notes) -> tuple[str | None, str | None]:
@@ -417,6 +429,27 @@ def _resolve_alias(value: str | None, env: dict, notes: _Notes) -> tuple[str | N
             if value.lower().endswith('[1m]') and not target.endswith('[1m]'):
                 target += '[1m]'
             return target, name
+    notes.add('alias-resolution-unknown')
+    return value.lower(), name
+
+
+def _resolve_agent_alias(value: str | None, parent: tuple, env: dict,
+                         notes: _Notes) -> tuple[str | None, str | None]:
+    """(requested target, alias) for a definition or per-call model. A family alias runs on the
+    parent's model when the parent (target, alias) is in that family, whatever the pin says."""
+    name = (value or '').lower().removesuffix('[1m]')
+    if name not in FAMILIES:
+        return _resolve_alias(value, env, notes)
+    target, parent_alias = parent
+    family = parent_alias if parent_alias in FAMILIES else _family(target or '')
+    if family is not None and family != name:
+        return _resolve_alias(value, env, notes)
+    if family == name == value.lower():
+        notes.add('alias-follows-parent-model')
+        return target, name
+    # The parent family is unknown, or the [1m] form is not covered by the documented rule.
+    if family is None:
+        notes.add('alias-parent-family-unknown')
     notes.add('alias-resolution-unknown')
     return value.lower(), name
 
@@ -448,46 +481,77 @@ def _main_model(options: dict, configured: tuple, notes: _Notes) -> tuple[str | 
 
 
 def _agent_model(options: dict, definition: dict | None, env: dict, main: tuple,
-                 notes: _Notes) -> tuple[str | None, str, str]:
-    """(model, source, control) by the documented subagent order."""
+                 version: str | None, notes: _Notes) -> tuple[str | None, str, bool, str]:
+    """(model, source, inherits the main model, control) by the documented subagent order."""
     name = options.get('agent') or 'general-purpose'
     call = options.get('agent_model')
     if name == 'fork':
         if call is not None:
             notes.add('fork-ignores-model')
-        return (*main, 'inherit-only')
+        return (*main, True, 'inherit-only')
+    is_builtin_explore = name == 'Explore' and definition is None
     value, source = env.get(SUBAGENT_MODEL, (None, None))
-    if any(FORCE_ENV.fullmatch(key) and _enabled(env[key][0]) for key in env):
+    if _enabled(env.get(SUBAGENT_FORCE, (None, None))[0]) \
+            and _supports(version, FORCE_VERSION, 'subagent-force', notes):
+        notes.add('subagent-model-forced')
         if value is not None:
-            notes.add('subagent-model-forced')
             return (*_inherit_or_model(value.strip(), source, main, notes), 'role-default')
         notes.add('subagent-force-without-model')
+        if is_builtin_explore:
+            return (*_unknown_explore(notes), 'role-default')
+        return (*main, True, 'role-default')
     if value is not None and (call is not None or (definition or {}).get('model')):
         notes.add('subagent-precedence-version-dependent')
     if call is not None:
         if isinstance(call, str) and call in FAMILIES:
-            return call, 'per-call', 'per-invocation'
+            return call, 'per-call', False, 'per-invocation'
         notes.add('per-call-model-needs-alias')
+    if is_builtin_explore:
+        return (*_unknown_explore(notes), 'per-invocation')
     if definition is not None:
         if definition['ambiguous']:
-            return None, 'unknown', 'per-invocation'
+            return None, 'unknown', False, 'per-invocation'
         if definition['model']:
             label = f'agent-definition-{definition["scope"]}'
             return (*_inherit_or_model(definition['model'], label, main, notes),
                     'per-invocation')
     elif name not in BUILTINS:
-        return None, 'unknown', 'per-invocation'
+        return None, 'unknown', False, 'per-invocation'
     else:
         notes.add('builtin-agent-model-assumed')
     if value is not None and (definition is not None or name not in FIXED_BUILTINS):
         return (*_inherit_or_model(value.strip(), source, main, notes), 'per-invocation')
-    return (*main, 'per-invocation')
+    return (*main, True, 'per-invocation')
 
 
-def _inherit_or_model(value: str, source: str, main: tuple, notes: _Notes) -> tuple:
+def _unknown_explore(notes: _Notes) -> tuple[None, str, bool]:
+    """The built-in Explore agent has its own default model, which no visible file names."""
+    notes.add('explore-model-unknown')
+    return None, 'unknown', False
+
+
+def _inherit_or_model(value: str, source: str, main: tuple,
+                      notes: _Notes) -> tuple[str | None, str, bool]:
     if value == 'inherit':
-        return main[0], source
-    return _model(value, notes), source
+        return main[0], source, True
+    return _model(value, notes), source, False
+
+
+def _agent_target(options: dict, definition: dict | None, env: dict, main: tuple,
+                  version: str | None, notes: _Notes) -> tuple:
+    """(model, alias, source, control, whether it is the main model or None when unknown)."""
+    requested, source, inherits, control = _agent_model(options, definition, env, main, version,
+                                                        notes)
+    parent = _resolve_alias(main[0], env, notes)
+    if inherits:
+        return (*parent, source, control, True)
+    if source == 'per-call' or source.startswith('agent-definition-'):
+        # Only a named parent settles the family. Configured defaults may not be the live model.
+        observed = parent if main[1] in ('session', 'explicit') else (None, None)
+        model, alias = _resolve_agent_alias(requested, observed, env, notes)
+    else:
+        model, alias = _resolve_alias(requested, env, notes)
+    return model, alias, source, control, None if model is None else model == parent[0]
 
 
 # ---- effort resolution --------------------------------------------------------------
@@ -497,30 +561,23 @@ def _main_effort(options: dict, layers: list, notes: _Notes) -> tuple[str | None
         return _effort(options['effort'], notes), 'explicit'
     if options['surface'] == AGENT_SURFACE:
         notes.add('session-effort-unobserved')
+    if _setting(layers, 'modelSettings')[0] is not None:
+        notes.add('per-model-effort-unresolved')
     value, source = _setting(layers, 'effortLevel')
     if value is None:
         return None, 'model-default'
-    if value == 'max':
-        notes.add('effort-setting-may-not-persist')
-    return _effort(value, notes), source
-
-
-def _call_effort_supported(version: str | None, notes: _Notes) -> bool:
-    if version is None:
-        notes.add('per-call-effort-version-unknown')
-        return True
-    if tuple(int(part) for part in version.split('.')) < CALL_EFFORT_VERSION:
-        notes.add('per-call-effort-unsupported')
-        return False
-    return True
+    if value not in SETTING_EFFORTS:
+        notes.add('effort-setting-not-accepted')
+        return None, 'unknown'
+    return value, source
 
 
 def _agent_effort(options: dict, definition: dict | None, env: dict, layers: list,
-                  version: str | None, is_main_model: bool,
+                  version: str | None, is_main_model: bool | None,
                   notes: _Notes) -> tuple[str | None, str]:
     if options.get('agent') != 'fork':
         call = options.get('agent_effort')
-        if call is not None and _call_effort_supported(version, notes):
+        if call is not None and _supports(version, CALL_EFFORT_VERSION, 'per-call-effort', notes):
             return _effort(call, notes), 'per-call'
         is_known = definition is not None or options.get('agent') in (None, *BUILTINS)
         if not is_known or (definition is not None and definition['ambiguous']):
@@ -532,6 +589,8 @@ def _agent_effort(options: dict, definition: dict | None, env: dict, layers: lis
         if SUBAGENT_EFFORT in env:
             value, source = env[SUBAGENT_EFFORT]
             return _effort(value.strip(), notes), source
+        if is_main_model is None:
+            return None, 'unknown'
         if not is_main_model:
             notes.add('session-effort-not-applied')
             return None, 'model-default'
@@ -548,7 +607,29 @@ def _overriding_effort(options: dict, env: dict, notes: _Notes) -> tuple[str | N
     requested = [options.get(key) for key in ('effort', 'agent_effort')]
     if any(item is not None and item != value.strip() for item in requested):
         notes.add('effort-request-overridden')
+    if value.strip() == 'unset':  # like auto, sends no effort level
+        notes.add('effort-auto')
+        return None, source
     return _effort(value.strip(), notes), source
+
+
+def _capped_effort(effort: str | None, layers: list, notes: _Notes) -> str | None:
+    """`effort` limited by a visible maxEffortLevel. None when the cap cannot be settled."""
+    caps = [data['maxEffortLevel'] for _, data in layers
+            if data.get('maxEffortLevel') is not None]
+    if not caps:
+        return effort
+    notes.add('effort-cap-configured')
+    if effort is None:
+        return None
+    if effort not in EFFORT_ORDER or caps[0] not in EFFORT_ORDER \
+            or any(cap != caps[0] for cap in caps):
+        notes.add('effort-cap-uncertain')
+        return None
+    if EFFORT_ORDER.index(effort) <= EFFORT_ORDER.index(caps[0]):
+        return effort
+    notes.add('effort-capped')
+    return caps[0]
 
 
 def _adjusted_effort(effort: str, model: str | None, catalog: dict | None,
@@ -577,7 +658,8 @@ def _family(model: str) -> str | None:
 
 
 def _allowlist(layers: list, notes: _Notes) -> list[str] | None:
-    """Entries merged over the visible scopes, or None when no visible scope sets one."""
+    """Entries merged over the visible scopes, or None when no scope sets one or one is
+    malformed, because a partial list cannot show that a model is denied."""
     lists = [data['availableModels'] for _, data in layers
              if data.get('availableModels') is not None]
     if not lists:
@@ -586,7 +668,7 @@ def _allowlist(layers: list, notes: _Notes) -> list[str] | None:
     for value in lists:
         if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
             notes.add('allowlist-invalid')
-            continue
+            return None
         entries += [item.lower() for item in value]
     return entries
 
@@ -727,11 +809,10 @@ def inspect(options: dict) -> dict:
             definition = _definition(name, config, dirs, notes)
             if definition is None and name not in BUILTINS:
                 notes.add('agent-definition-not-found')
-        requested, source, control = _agent_model(options, definition, env, main, notes)
-        model, alias = _resolve_alias(requested, env, notes)
-        is_main = model is not None and model == _resolve_alias(main[0], env, notes)[0]
-        effort = overriding or _agent_effort(options, definition, env, layers, version,
-                                             is_main or requested is main[0], notes)
+        model, alias, source, control, is_main = _agent_target(options, definition, env, main,
+                                                               version, notes)
+        effort = overriding or _agent_effort(options, definition, env, layers, version, is_main,
+                                             notes)
     else:
         requested, source, control = *main, 'per-invocation'
         model, alias = _resolve_alias(requested, env, notes)
@@ -745,9 +826,12 @@ def inspect(options: dict) -> dict:
         result['alias'] = alias
     if control != 'inherit-only' and options.get('agent_model') in FAMILIES:
         result['agent_model'] = options['agent_model']
-    if effort[0] is not None:
-        result.update(_adjusted_effort(effort[0], model, catalog, notes))
+    capped = _capped_effort(effort[0], layers, notes)
+    if capped is not None:
+        result.update(_adjusted_effort(capped, model, catalog, notes))
     result.update(_restrictions(model, alias, allowlist, layers, notes))
+    if options['surface'] == AGENT_SURFACE and result.get('allowlisted') is False:
+        notes.add('subagent-model-replacement-expected')
     result.update(_provider(env, notes))
     result['fallback'] = _fallback(layers, env, allowlist, notes)
     result['config_digest'] = _digest({

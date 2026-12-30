@@ -18,6 +18,7 @@ MODULE = ROOT / '.claude/skills/delivery/scripts/model_claude.py'
 REQUIRED = {'model', 'model_source', 'effort', 'effort_source', 'catalog', 'client_version',
             'warnings', 'fallback', 'config_digest', 'control'}
 SECRET = 'sk-ant-api03-' + 'A' * 40
+FORCE = 'CLAUDE_CODE_SUBAGENT_MODEL_FORCE'
 ARN = 'arn:aws:bedrock:us-east-2:123456789012:application-inference-profile/abc'
 
 
@@ -168,6 +169,15 @@ class MainModelTests(ClaudeCase):
         self.warns(self.mc.inspect([]), 'surface-unsupported')
         self.warns(self.inspect(role='owner'), 'role-invalid')
 
+    def test_unset_command_line_options_equal_absent_ones(self):
+        unset = dict.fromkeys(('model', 'session_model', 'effort', 'agent', 'agent_model',
+                               'agent_effort', 'review_model', 'config_dir', 'catalog', 'cli',
+                               'probe'))
+        for surface in ('claude-cli', 'claude-agent', 'delivery-controller'):
+            with self.subTest(surface=surface):
+                self.assertEqual(self.inspect(**{**unset, 'surface': surface}),
+                                 self.inspect(surface=surface))
+
     def test_controller_surface_is_an_ordinary_cli(self):
         self.user({'model': 'user-model'})
         result = self.inspect(surface='delivery-controller')
@@ -213,12 +223,26 @@ class ProfileTests(ClaudeCase):
                    'process-environment-from-active-profile')
         self.quiet(self.inspect(env), 'process-environment-from-active-profile')
 
+    def test_dormant_profile_uses_only_its_own_settings_env(self):
+        self.agent('worker', 'model: haiku\n')
+        self.write(self.other / 'settings.json', {'env': {
+            'CLAUDE_CODE_SUBAGENT_MODEL': 'claude-sonnet-5', FORCE: '1'}})
+        options = {'agent': 'worker', 'session_model': 'claude-opus-4-7'}
+        active = self.spawn(**options)
+        self.assertEqual((active['model'], active['control']), ('haiku', 'per-invocation'))
+        dormant = self.spawn(config_dir=str(self.other), **options)
+        self.assertEqual((dormant['model'], dormant['model_source'], dormant['control']),
+                         ('claude-sonnet-5', 'settings-env-user', 'role-default'))
+        self.assertNotIn(str(self.base), json.dumps(dormant))
+
     def test_digest_tracks_profile_and_relevant_settings_only(self):
         first = self.inspect()['config_digest']
         self.assertEqual(first, self.inspect({'UNRELATED': 'x'})['config_digest'])
         self.user({'model': 'user-model', 'theme': 'dark'})
         self.assertEqual(first, self.inspect()['config_digest'])
         self.user({'model': 'changed-model'})
+        self.assertNotEqual(first, self.inspect()['config_digest'])
+        self.user({'model': 'user-model', 'maxEffortLevel': 'low'})
         self.assertNotEqual(first, self.inspect()['config_digest'])
         self.user({'model': 'other-model'})
         self.assertNotEqual(self.inspect()['config_digest'],
@@ -246,19 +270,60 @@ class AgentModelTests(ClaudeCase):
 
     def test_force_flag_wins_over_call_and_definition(self):
         self.agent('pinned', 'model: definition-model\n')
-        for key in ('CLAUDE_CODE_SUBAGENT_MODEL_FORCE', 'CLAUDE_CODE_FORCE_SUBAGENT_MODEL'):
-            env = {'CLAUDE_CODE_SUBAGENT_MODEL': 'sub-model', key: '1'}
-            for agent in ('pinned', 'Explore'):
-                with self.subTest(key=key, agent=agent):
-                    result = self.spawn(env, agent=agent, agent_model='haiku')
-                    self.assertEqual((result['model'], result['control']),
-                                     ('sub-model', 'role-default'))
-                    self.warns(result, 'subagent-model-forced')
-            off = self.spawn({**env, key: '0'}, agent='pinned')
-            self.assertEqual((off['model'], off['control']), ('definition-model', 'per-invocation'))
-        alone = self.spawn({'CLAUDE_CODE_SUBAGENT_MODEL_FORCE': '1'}, agent='pinned')
-        self.assertEqual(alone['model'], 'definition-model')
-        self.warns(alone, 'subagent-force-without-model')
+        env = {'CLAUDE_CODE_SUBAGENT_MODEL': 'sub-model', FORCE: '1'}
+        for agent in ('pinned', 'Explore', 'Plan'):
+            with self.subTest(agent=agent):
+                result = self.spawn(env, agent=agent, agent_model='haiku')
+                self.assertEqual((result['model'], result['control']),
+                                 ('sub-model', 'role-default'))
+                self.warns(result, 'subagent-model-forced', 'subagent-force-version-unknown')
+                self.quiet(result, 'subagent-force-without-model')
+        off = self.spawn({**env, FORCE: '0'}, agent='pinned')
+        self.assertEqual((off['model'], off['control']), ('definition-model', 'per-invocation'))
+        self.quiet(off, 'subagent-model-forced')
+        fork = self.spawn(env, agent='fork')
+        self.assertEqual((fork['model'], fork['control']), ('main-model', 'inherit-only'))
+
+    def test_undocumented_force_names_change_nothing(self):
+        self.agent('pinned', 'model: definition-model\n')
+        base = {'CLAUDE_CODE_SUBAGENT_MODEL': 'sub-model'}
+        expected = self.spawn(base, agent='pinned')
+        for key in ('CLAUDE_CODE_FORCE_SUBAGENT_MODEL', 'CLAUDE_CODE_SUBAGENT_MODEL_FORCED',
+                    'CLAUDE_CODE_SUBAGENT_MODEL_FORCE_ALL'):
+            with self.subTest(key=key):
+                self.assertEqual(self.spawn({**base, key: '1'}, agent='pinned'), expected)
+
+    def test_force_alone_uses_the_main_model(self):
+        self.agent('pinned', 'model: definition-model\n')
+        for agent in ('pinned', 'Plan', 'general-purpose'):
+            with self.subTest(agent=agent):
+                result = self.spawn({FORCE: '1'}, agent=agent, agent_model='haiku')
+                self.assertEqual((result['model'], result['model_source'], result['control']),
+                                 ('main-model', 'session', 'role-default'))
+                self.warns(result, 'subagent-model-forced', 'subagent-force-without-model')
+        self.user({'env': {FORCE: '1'}})
+        self.assertEqual(self.spawn(agent='pinned')['model'], 'main-model')
+        self.user({'env': {FORCE: 1}})
+        result = self.spawn(agent='pinned')
+        self.assertEqual(result['model'], 'definition-model')
+        self.warns(result, 'settings-env-invalid')
+
+    def test_explore_default_is_unknown_not_the_main_model(self):
+        for env, control in (({}, 'per-invocation'), ({FORCE: '1'}, 'role-default'),
+                             ({'CLAUDE_CODE_SUBAGENT_MODEL': 'sub-model'}, 'per-invocation')):
+            for session in ('main-model', None):
+                with self.subTest(env=env, session=session):
+                    result = self.spawn(env, agent='Explore', session_model=session,
+                                        effort='high')
+                    self.assertEqual((result['model'], result['model_source'], result['control']),
+                                     (None, 'unknown', control))
+                    self.assertEqual((result['effort'], result['effort_source']),
+                                     (None, 'unknown'))
+                    self.warns(result, 'explore-model-unknown')
+        self.assertEqual(self.spawn(agent='Explore', agent_model='haiku')['model'], 'haiku')
+        self.agent('Explore', 'model: definition-model\n')
+        self.assertEqual(self.spawn(agent='Explore')['model'], 'definition-model')
+        self.assertEqual(self.spawn({FORCE: '1'}, agent='Explore')['model'], 'main-model')
 
     def test_per_call_full_id_is_not_honoured(self):
         self.agent('pinned', 'model: definition-model\n')
@@ -270,7 +335,6 @@ class AgentModelTests(ClaudeCase):
 
     def test_builtin_agents_and_fork(self):
         env = {'CLAUDE_CODE_SUBAGENT_MODEL': 'sub-model'}
-        self.assertEqual(self.spawn(env, agent='Explore')['model'], 'main-model')
         self.assertEqual(self.spawn(env, agent='Plan')['model'], 'main-model')
         self.assertEqual(self.spawn(env, agent='general-purpose')['model'], 'sub-model')
         result = self.spawn(env, agent='fork', agent_model='haiku')
@@ -310,6 +374,58 @@ class AgentModelTests(ClaudeCase):
         self.warns(result, 'session-model-unobserved')
 
 
+class ParentAliasTests(ClaudeCase):
+    """A family alias on a definition or a call follows a parent of the same family."""
+    PIN = {'ANTHROPIC_DEFAULT_OPUS_MODEL': 'claude-opus-5-5'}
+
+    def test_same_family_keeps_the_parent_version(self):
+        self.agent('worker', 'model: opus\n')
+        for options in ({'agent': 'worker'}, {'agent_model': 'opus'}):
+            for env in ({}, self.PIN):
+                with self.subTest(options=options, env=env):
+                    result = self.spawn(env, session_model='claude-opus-4-7', effort='high',
+                                        **options)
+                    self.assertEqual((result['model'], result['alias']),
+                                     ('claude-opus-4-7', 'opus'))
+                    self.assertEqual(result['effort'], 'high')
+                    self.warns(result, 'alias-follows-parent-model')
+                    self.quiet(result, 'session-effort-not-applied')
+
+    def test_other_family_uses_the_alias_target(self):
+        result = self.spawn(self.PIN, agent_model='opus', session_model='claude-sonnet-5')
+        self.assertEqual(result['model'], 'claude-opus-5-5')
+        result = self.spawn(agent_model='opus', session_model='claude-sonnet-5')
+        self.assertEqual(result['model'], 'opus')
+        self.warns(result, 'alias-resolution-unknown')
+        self.quiet(result, 'alias-follows-parent-model')
+
+    def test_full_id_and_new_cli_do_not_follow_the_parent(self):
+        self.agent('exact', 'model: claude-opus-5-5\n')
+        result = self.spawn(agent='exact', session_model='claude-opus-4-7')
+        self.assertEqual(result['model'], 'claude-opus-5-5')
+        result = self.inspect(self.PIN, model='opus', session_model='claude-opus-4-7')
+        self.assertEqual(result['model'], 'claude-opus-5-5')
+        self.quiet(result, 'alias-follows-parent-model')
+
+    def test_unknown_parent_family_leaves_the_alias_unresolved(self):
+        self.user({'model': 'claude-opus-4-7'})
+        for session in ('main-model', 'opusplan', ARN, None):
+            with self.subTest(session=session):
+                result = self.spawn({**self.PIN, 'CLAUDE_CODE_USE_BEDROCK': '1'},
+                                    agent_model='opus', session_model=session)
+                self.assertEqual(result['model'], 'opus')
+                self.warns(result, 'alias-parent-family-unknown', 'alias-resolution-unknown')
+                self.assertNotIn('123456789012', json.dumps(result))
+
+    def test_parent_alias_and_context_variant(self):
+        result = self.spawn(self.PIN, agent_model='opus', session_model='opus')
+        self.assertEqual(result['model'], 'claude-opus-5-5')
+        self.agent('wide', 'model: opus[1m]\n')
+        result = self.spawn(self.PIN, agent='wide', session_model='claude-opus-4-7')
+        self.assertEqual(result['model'], 'opus[1m]')
+        self.warns(result, 'alias-resolution-unknown')
+
+
 class EffortTests(ClaudeCase):
     CATALOG = {'source': 'claude-sdk', 'data': [
         {'value': 'main-model', 'supportedEffortLevels': ['low', 'medium', 'high']},
@@ -346,6 +462,65 @@ class EffortTests(ClaudeCase):
         result = self.spawn(agent='plain', agent_model='haiku', effort='medium')
         self.assertEqual((result['effort'], result['effort_source']), (None, 'model-default'))
         self.warns(result, 'session-effort-not-applied')
+
+    def test_unset_sends_no_effort_level(self):
+        self.user({'effortLevel': 'low'})
+        result = self.inspect({'CLAUDE_CODE_EFFORT_LEVEL': 'unset'}, effort='high')
+        self.assertEqual((result['effort'], result['effort_source']), (None, 'environment'))
+        self.warns(result, 'effort-auto', 'effort-request-overridden')
+        self.quiet(result, 'effort-unrecognized')
+
+    def test_setting_outside_the_documented_levels_is_not_reported_as_effort(self):
+        for value in ('max', 'ultracode', 7, ['low']):
+            with self.subTest(value=value):
+                self.user({'effortLevel': value})
+                result = self.inspect()
+                self.assertEqual((result['effort'], result['effort_source']), (None, 'unknown'))
+                self.warns(result, 'effort-setting-not-accepted')
+        self.assertEqual(self.inspect(effort='max')['effort'], 'max')
+        self.user({'effortLevel': 'xhigh'})
+        self.assertEqual(self.inspect()['effort'], 'xhigh')
+
+    def test_subagent_effort_does_not_reach_a_new_cli(self):
+        env = {'CLAUDE_CODE_SUBAGENT_EFFORT': 'low'}
+        self.assertEqual(self.inspect(env, effort='high')['effort'], 'high')
+        self.assertIsNone(self.inspect(env)['effort'])
+
+    def test_withheld_agent_model_does_not_take_the_session_effort(self):
+        self.agent('private', f'model: {ARN}\n')
+        result = self.spawn(agent='private', session_model=None, effort='high')
+        self.assertEqual((result['model'], result['effort'], result['effort_source']),
+                         (None, None, 'unknown'))
+        self.warns(result, 'model-value-withheld')
+        self.agent('follows', 'model: inherit\n')
+        result = self.spawn(agent='follows', session_model=None, effort='high')
+        self.assertEqual((result['model'], result['effort']), (None, 'high'))
+
+    def test_visible_cap_limits_every_source(self):
+        self.user({'maxEffortLevel': 'medium'})
+        for env, options in (({}, {'effort': 'high'}),
+                             ({'CLAUDE_CODE_EFFORT_LEVEL': 'high'}, {})):
+            with self.subTest(env=env):
+                result = self.inspect(env, model='main-model', catalog=self.CATALOG, **options)
+                self.assertEqual((result['effort'], result['adjusted_effort']),
+                                 ('high', 'medium'))
+                self.warns(result, 'effort-capped')
+        result = self.inspect(model='main-model', effort='low', catalog=self.CATALOG)
+        self.assertEqual(result['adjusted_effort'], 'low')
+        self.quiet(result, 'effort-capped')
+        self.warns(self.inspect(), 'effort-cap-configured')
+        for shared in ('low', 'turbo', 3):
+            with self.subTest(shared=shared):
+                self.shared({'maxEffortLevel': shared})
+                result = self.inspect(model='main-model', effort='high', catalog=self.CATALOG)
+                self.assertNotIn('adjusted_effort', result)
+                self.warns(result, 'effort-cap-uncertain')
+
+    def test_per_model_effort_settings_are_a_named_gap(self):
+        self.quiet(self.inspect(), 'per-model-effort-unresolved')
+        self.user({'effortLevel': 'low', 'modelSettings': {}})
+        self.warns(self.inspect(), 'per-model-effort-unresolved')
+        self.quiet(self.inspect(effort='high'), 'per-model-effort-unresolved')
 
     def test_catalog_caps_effort_and_keeps_unknown(self):
         result = self.inspect(model='main-model', effort='max', catalog=self.CATALOG)
@@ -385,6 +560,25 @@ class RestrictionTests(ClaudeCase):
         empty.mkdir()
         self.assertNotIn('allowlisted', self.inspect(cwd=str(empty), model='exact-model',
                                                      config_dir=str(empty)))
+
+    def test_blocked_subagent_model_names_the_replacement_gap(self):
+        self.user({'availableModels': ['sonnet']})
+        result = self.spawn(agent_model='opus', session_model='claude-sonnet-5')
+        self.assertEqual((result['model'], result['allowlisted']), ('opus', False))
+        self.warns(result, 'model-not-in-allowlist', 'subagent-model-replacement-expected')
+        self.quiet(self.spawn(agent_model='sonnet', session_model='claude-sonnet-5'),
+                   'subagent-model-replacement-expected')
+        self.quiet(self.inspect(model='opus'), 'subagent-model-replacement-expected')
+
+    def test_malformed_allowlist_is_unknown_not_a_denial(self):
+        for bad in ('sonnet', {'a': 1}, ['sonnet', 7]):
+            with self.subTest(bad=bad):
+                self.user({'availableModels': bad, 'fallbackModel': ['b']})
+                result = self.inspect(model='claude-opus-4-7')
+                self.assertNotIn('allowlisted', result)
+                self.assertEqual(result['fallback'], ['b'])
+                self.warns(result, 'allowlist-invalid')
+                self.quiet(result, 'model-not-in-allowlist')
 
     def test_empty_allowlist_permits_only_default(self):
         self.user({'availableModels': []})
@@ -529,6 +723,28 @@ class ProbeTests(ClaudeCase):
                 self.assertIsNone(result['client_version'])
                 self.warns(result, 'probe-failed', 'client-version-unknown')
                 self.assertNotIn(SECRET, json.dumps(result))
+
+    def test_version_or_help_text_never_implies_availability(self):
+        for body, version in (('echo "2.1.292 (Claude Code)"\n', '2.1.292'),
+                              ('echo "2.1.292 (Claude Code)"; echo "--model opus"\n', None),
+                              ('echo "Usage: claude --model opus"\n', None)):
+            with self.subTest(version=version, body=body[-20:]):
+                result = self.inspect(cli=self.cli(body), probe=True, model='opus')
+                self.assertEqual((result['client_version'], result['catalog']), (version, None))
+                self.assertNotIn('allowlisted', result)
+                self.warns(result, 'account-access-unobserved', 'alias-resolution-unknown')
+
+    def test_force_needs_a_recent_client(self):
+        self.agent('pinned', 'model: definition-model\n')
+        env = {'CLAUDE_CODE_SUBAGENT_MODEL': 'sub-model', FORCE: '1'}
+        for version, model in (('2.1.256', 'definition-model'), ('2.1.257', 'sub-model')):
+            with self.subTest(version=version):
+                cli = self.cli(f'echo "{version} (Claude Code)"\n')
+                result = self.spawn(env, agent='pinned', cli=cli, probe=True)
+                self.assertEqual(result['model'], model)
+                self.assertEqual('subagent-force-unsupported' in result['warnings'],
+                                 version == '2.1.256')
+                self.quiet(result, 'subagent-force-version-unknown')
 
     def test_probe_timeout_is_bounded(self):
         with mock.patch.object(self.mc, 'PROBE_TIMEOUT', 0.3):
