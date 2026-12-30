@@ -556,6 +556,20 @@ class EffortTests(ClaudeCase):
                 self.assertEqual((result['adjusted_effort'], result.get('adjusted_effort_basis')),
                                  (adjusted, basis))
 
+    def test_visible_cap_does_not_need_catalog_support(self):
+        self.user({'maxEffortLevel': 'medium'})
+        for name, options in (('no catalog', {'model': 'main-model'}),
+                              ('no row', {'model': 'absent-model', 'catalog': self.CATALOG}),
+                              ('no levels', {'model': 'quiet-model', 'catalog': self.CATALOG}),
+                              ('no model', {'catalog': self.CATALOG})):
+            with self.subTest(name):
+                result = self.inspect(effort='high', **options)
+                self.assertEqual((result['effort'], result.get('adjusted_effort'),
+                                  result.get('adjusted_effort_basis')), ('high', 'medium', 'settings-cap'))
+                self.warns(result, 'effort-capped', 'effort-support-unknown')
+                result = self.inspect(effort='low', **options)
+                self.assertNotIn('adjusted_effort', result)
+
     def test_invalid_effort_is_not_echoed_or_replaced(self):
         self.user({'effortLevel': 'low'})
         result = self.inspect({'CLAUDE_CODE_EFFORT_LEVEL': 'high\x1b[31m'})

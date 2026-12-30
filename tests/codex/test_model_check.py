@@ -248,6 +248,30 @@ class Decision(Base):
                 self.assertEqual(record['result'], 'FAIL')
                 self.assertIn(reason, record['reasons'])
 
+    def test_an_unknown_effort_is_a_gap_and_a_known_override_still_fails(self):
+        gap, failure = 'requested-effort-unknown', 'requested-effort-not-effective'
+        automatic = {'effort': None, 'warnings': ['effort-auto']}
+        cases = {
+            'inspection stopped': ('raise', gap),
+            'report without fields': ({'model': 'model-a'}, gap),
+            'unknown source': (report(effort=None, effort_source='unknown'), gap),
+            'unknown parent': (report(effort=None, effort_source='parent-session-unknown'), gap),
+            'withheld value': (report(effort='Not Plain'), gap),
+            'automatic without a source': (report(**automatic, effort_source='unknown'), gap),
+            'automatic override': (report(**automatic, effort_source='environment'), failure),
+            'request not applied': (report(effort=None, effort_source='model-default'), failure),
+            'another level': (report(effort='low'), failure),
+        }
+        for name, (value, reason) in cases.items():
+            with self.subTest(name):
+                self.report(value)
+                record = self.probed('--effort', 'high')
+                self.assertEqual(record['result'], 'INCOMPLETE' if reason == gap else 'FAIL')
+                self.assertEqual([code for code in record['reasons'] if code in (gap, failure)], [reason])
+                out = self.run_main('check', '--provider', 'codex', '--effort', 'high')[1]
+                self.assertEqual('Another setting wins' in out, reason == failure)
+                self.assertEqual('Effort: unknown' in out, reason == gap)
+
     def test_alias_and_main_model_on_an_agent_surface_are_not_mismatches(self):
         self.report(alias='opus')
         self.assertEqual(self.probed('--model', 'opus')['result'], 'READY')
@@ -462,6 +486,15 @@ class Presentation(Base):
                          '[config-unreadable]', 'sign-in type not verified',
                          'billing were not checked', 'reroute or fall back'):
             self.assertIn(expected, out)
+
+    def test_text_says_whether_an_alias_is_pinned_or_follows_the_parent(self):
+        for warnings, expected in (([], 'opus is pinned to this model'),
+                                   (['alias-follows-parent-model'], 'opus follows the model of the parent session')):
+            with self.subTest(expected):
+                self.report(alias='opus', warnings=warnings)
+                out = self.run_main('check', '--provider', 'claude')[1]
+                self.assertIn(f'Alias: {expected}', out)
+                self.assertEqual('pinned' in out, not warnings)
 
     def test_every_reason_and_note_code_has_text(self):
         self.report('raise')

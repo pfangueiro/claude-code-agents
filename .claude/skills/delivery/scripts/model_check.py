@@ -92,7 +92,8 @@ LABEL = re.compile(r'[A-Za-z0-9][A-Za-z0-9 ._:+-]{0,63}')
 REVIEW_CONFLICT = 'review-model-override-conflict'
 REVIEW_UNVERIFIED = 'review-model-setting-unverified'
 REVIEW_INVALID = 'review-config-value-invalid'
-REVIEW_HOLDS = (REVIEW_CONFLICT, REVIEW_UNVERIFIED, REVIEW_INVALID)
+REVIEW_UNRESOLVED = 'review-model-setting-unresolved'
+REVIEW_HOLDS = (REVIEW_CONFLICT, REVIEW_UNVERIFIED, REVIEW_INVALID, REVIEW_UNRESOLVED)
 # Why an adjusted effort differs. A visible cap is binding without a catalog. A catalog basis is
 # only as current as the catalog, and a version rule holds only for the client version it names.
 CAP_BASES = ('settings-cap', 'settings-cap-and-catalog')
@@ -121,6 +122,8 @@ GAPS = {
     'provider-warnings': 'Something in the configuration could change this result.',
     'model-unknown': 'The visible configuration does not settle the model. Name one with --model, or '
                      '--agent-model for an agent.',
+    'requested-effort-unknown': 'The effort that would apply is unknown, so the effort you asked for is not '
+                                'confirmed.',
     'alias-unresolved': 'This is an alias and its current target is unknown. Pass a full model name to '
                         'check one exact model.',
     'model-control-role-default': 'This surface applies the role default, so an explicit model is not '
@@ -206,6 +209,8 @@ WARNING_HELP = {
     'process-environment-from-active-profile': 'Model variables in this shell belong to another profile. '
                                                'Run from a clean environment.',
     'environment-conflict': 'The shell and the settings disagree about a model variable.',
+    'environment-blank-override': 'A blank env entry in the settings hides a value from a lower layer, so the '
+                                  'result is unknown. Remove the blank entry or give it a value.',
     'custom-endpoint-configured': 'A custom endpoint is configured, so models may differ.',
     'custom-provider': 'A custom provider is configured, so the catalog may not describe it.',
     'effort-cap-configured': 'A maxEffortLevel setting limits the effort.',
@@ -470,6 +475,15 @@ def visibility_limits(report: dict) -> list[str]:
                               if code in VISIBILITY))
 
 
+def is_effort_unknown(effort: str | None, source: str | None, warnings: list) -> bool:
+    """Whether a missing effort is unknown, rather than a known automatic level or model default."""
+    if effort is not None:
+        return False
+    if source in (None, 'unknown'):
+        return True
+    return source != 'model-default' and 'effort-auto' not in warnings
+
+
 def _request_findings(options: dict, requested: dict, report: dict,
                       freshness: str) -> tuple[list, list, list]:
     failures, gaps, notes = [], [], []
@@ -484,7 +498,9 @@ def _request_findings(options: dict, requested: dict, report: dict,
         if report['control'] != 'per-invocation':
             gaps.append(f'model-control-{report["control"]}')
     is_automatic = effort == 'auto' and report['effort'] is None and 'effort-auto' in report['warnings']
-    if effort is not None and effort != report['effort'] and not is_automatic:
+    if effort is not None and is_effort_unknown(report['effort'], report['effort_source'], report['warnings']):
+        gaps.append('requested-effort-unknown')
+    elif effort is not None and effort != report['effort'] and not is_automatic:
         failures.append('requested-effort-not-effective')
     if report['allowlisted'] is False:
         failures.append('model-not-allowlisted')
@@ -641,16 +657,19 @@ def _adjustment_label(record: dict) -> str:
 
 
 def _configuration_lines(record: dict) -> list[str]:
-    effective = record['effective']
+    effective, warnings = record['effective'], record['provider_warnings']
+    is_unknown = is_effort_unknown(effective['effort'], effective['effort_source'], warnings)
     lines = ['Configuration (what the run would request)',
              f'  Run: {record["provider"]} through {record["surface"]}, role {record["role"]}',
              f'  Model: {effective["model"] or "unknown"} (from {effective["model_source"] or "unknown source"})',
-             f'  Effort: {effective["effort"] or "native default"} '
+             f'  Effort: {effective["effort"] or ("unknown" if is_unknown else "native default")} '
              f'(from {effective["effort_source"] or "unknown source"})']
     lines += [f'  You asked for {key}: {record["requested"][key]}' for key in ('model', 'effort')
               if record['requested'][key]]
     if effective['alias'] and not _is_alias_unresolved(effective):
-        lines.append(f'  Alias: {effective["alias"]} is pinned to this model')
+        target = ('follows the model of the parent session' if 'alias-follows-parent-model' in warnings
+                  else 'is pinned to this model')
+        lines.append(f'  Alias: {effective["alias"]} {target}')
     if effective['adjusted_effort'] not in (None, effective['effort']):
         lines.append(f'  Effort after client adjustment: {effective["adjusted_effort"]}{_adjustment_label(record)}')
     if record['fallback']:
@@ -802,14 +821,18 @@ REASON_HELP = {
     REVIEW_INVALID: 'A model setting of this Codex profile or project is not a plain name, so the model that '
                     'native Codex review would use is unknown. Its owner must correct it, then renew the '
                     'evidence file.',
+    REVIEW_UNRESOLVED: 'The model that native Codex review would use could not be settled. The project may not '
+                       'be trusted yet, a setting may be unreadable or withheld, or the provider check did not '
+                       'complete. Use {invocation} check --surface codex-review with the same --config-dir and '
+                       '--cwd to see why. Correct the cause, then renew the evidence file.',
 }
 
 
 def review_override(helper, record: dict, request_path) -> str | None:
     """The reason native Codex review cannot be bound to the selected model, or None. A nonempty
     review_model setting of the requested profile and project that differs is a conflict. One that
-    cannot be compared, or an unusable configured value, is unresolved. Only local settings are
-    read and the client is never run."""
+    cannot be compared, an unusable configured value or an incomplete inspection is unresolved.
+    Only local settings are read and the client is never run, so a missing catalog is expected."""
     request, selected = record.get('request'), record.get('selected')
     is_native_review = (record.get('decision') == 'PLAN_READY' and type(request) is dict
                         and type(selected) is dict and request.get('surface') == 'codex-review')
@@ -821,12 +844,15 @@ def review_override(helper, record: dict, request_path) -> str | None:
     options.update(provider='codex', surface='codex-review', role=declared['role'], home=str(Path.home()),
                    cwd=declared['scope']['cwd'], config_dir=declared['scope']['config_dir'], probe=False,
                    model=selected['model'], effort=selected['effort'])
-    report, _ = inspect_provider(options)
+    report, gaps = inspect_provider(options)
     if report['review_model'] not in (None, selected['model']):
         return REVIEW_CONFLICT
     if 'profile-review-model-unverified' in report['warnings']:
         return REVIEW_UNVERIFIED
-    return REVIEW_INVALID if 'config-value-invalid' in report['warnings'] else None
+    if 'config-value-invalid' in report['warnings']:
+        return REVIEW_INVALID
+    # The plan was passed as the main model, so any other answer is a review setting without a value.
+    return REVIEW_UNRESOLVED if gaps or report['model'] != selected['model'] else None
 
 
 def refuse_selection(record: dict, reason: str) -> dict:
@@ -1050,7 +1076,7 @@ def _run_policy(args, invocation: str) -> int:
         sys.stderr.write('This is a plan to keep. Nothing was run.\n')
         if record.get('mode') == 'preview':
             sys.stderr.write('The request is preview only, so this record cannot bind or verify a run.\n')
-        sys.stderr.write(''.join(f'{REASON_HELP[code]}\n' for code in REVIEW_HOLDS
+        sys.stderr.write(''.join(f'{REASON_HELP[code].format(invocation=invocation)}\n' for code in REVIEW_HOLDS
                                  if code in (record.get('reasons') or [])))
         sys.stderr.write(''.join(f'{line}\n' for line in launch_guidance(record, invocation)))
     if current.get('version') == 1:

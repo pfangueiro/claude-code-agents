@@ -342,6 +342,33 @@ class ClaudeChecks(Integration):
         record = self.check('claude', '--model', MODEL, '--effort', 'high', *known)
         self.assertEqual(record['reasons'], ['requested-effort-not-effective'])
 
+    def test_a_blank_effort_override_is_unknown_and_an_automatic_one_is_a_conflict(self):
+        asked = ('--model', MODEL, '--effort', 'high', *self.supplied(catalog(MODEL)))
+        with patch.dict(os.environ, {'CLAUDE_CODE_EFFORT_LEVEL': 'high'}):
+            self.claude_settings({'env': {'CLAUDE_CODE_EFFORT_LEVEL': ''}})
+            record = self.check('claude', *asked)
+            self.assertEqual((record['result'], record['reasons']),
+                             ('INCOMPLETE', ['requested-effort-unknown', 'provider-warnings']))
+            out = self.main('check', '--provider', 'claude', '--cwd', self.project, *asked)[1]
+            self.assertIn('blank', out)
+            self.assertNotIn('See the provider configuration', out)
+            self.assertNotIn('Another setting wins', out)
+        for value in ('auto', 'unset'):
+            with self.subTest(value):
+                self.claude_settings({'env': {'CLAUDE_CODE_EFFORT_LEVEL': value}})
+                record = self.check('claude', *asked)
+                self.assertEqual((record['result'], record['reasons']), ('FAIL', ['requested-effort-not-effective']))
+
+    def test_a_visible_cap_fails_a_higher_request_without_catalog_support(self):
+        self.claude_settings({'maxEffortLevel': 'low'})
+        for name, known in (('absent', ()), ('unlisted', self.supplied(catalog('other-model')))):
+            with self.subTest(name):
+                record = self.check('claude', '--model', MODEL, '--effort', 'high', *known)
+                self.assertEqual((record['result'], record['effective']['adjusted_effort'],
+                                  record['effective']['adjusted_effort_basis']), ('FAIL', 'low', 'settings-cap'))
+                record = self.check('claude', '--model', MODEL, '--effort', 'low', *known)
+                self.assertEqual(record['result'], 'INCOMPLETE')
+
     def test_an_effort_adjustment_is_certain_from_a_cap_or_a_current_catalog_only(self):
         asked = ('--model', MODEL, '--effort', 'high')
         dated = catalog(MODEL, efforts=['low'])
@@ -714,6 +741,46 @@ class ScopeAndPolicy(Integration):
                     self.assertEqual(code, 3)
                     self.assertIn(reason, out)
         self.assertFalse((self.root / 'ran').exists())
+
+    def expect_unresolved_review(self, argv: tuple) -> None:
+        code, out, err = self.main('select', *argv)
+        record = json.loads(out)
+        self.assertEqual((code, record['decision'], record['reasons']),
+                         (3, 'INCOMPLETE', ['review-model-setting-unresolved']))
+        self.assertEqual((record['selected'], record['digests'], 'binding' in record), (None, None, False))
+        self.assertIn('model_check.py check --surface codex-review', err)
+        self.assertNotIn('To apply this plan', err)
+        code, text, _ = self.main('preview', *argv)
+        self.assertEqual(code, 3)
+        self.assertIn('review-model-setting-unresolved', text)
+        for value in ('review-b', '202612301200', '{invocation}'):
+            self.assertNotIn(value, out + err + text)
+        self.assertFalse((self.root / 'ran').exists())
+
+    def test_native_review_holds_a_project_review_model_until_trust_is_known(self):
+        shared = self.project / '.codex/config.toml'
+        self.write(shared, 'review_model = "review-b"\n')
+        self.expect_unresolved_review(self.review(''))
+        trust = f'[projects."{self.project}"]\ntrust_level = "%s"\n'
+        code, out, _ = self.main('select', *self.review(trust % 'trusted'))
+        self.assertEqual((code, json.loads(out)['reasons']), (3, ['review-model-override-conflict']))
+        self.assertEqual(self.main('select', *self.review(trust % 'untrusted'))[0], 0)
+        # A project of unknown trust that says nothing about review leaves the plan alone.
+        self.write(shared, 'model = "main-b"\n')
+        self.assertEqual(self.main('select', *self.review(''))[0], 0)
+
+    def test_native_review_holds_a_withheld_or_unreadable_review_model_setting(self):
+        for config in ('review_model = "review-202612301200"\n', 'profile = "absent"\n', 'not toml'):
+            with self.subTest(config):
+                self.expect_unresolved_review(self.review(config))
+
+    def test_native_review_holds_when_the_inspection_did_not_complete(self):
+        argv = self.review(None)
+        self.assertEqual(self.main('select', *argv)[0], 0)
+        with patch.object(self.codex, 'inspect', side_effect=RuntimeError(SENTINEL)):
+            self.expect_unresolved_review(argv)
+        with patch.dict(self.module.PROVIDER_MODULES, codex='absent.py'):
+            self.expect_unresolved_review(argv)
 
     def test_native_review_accepts_no_or_the_same_review_model_setting(self):
         for config in (None, f'review_model = "{MODEL}"\n', 'model = "main-b"\n'):

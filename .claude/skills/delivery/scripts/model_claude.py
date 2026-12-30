@@ -866,7 +866,10 @@ def inspect(options: dict) -> dict:
         result['agent_model'] = options['agent_model']
     capped = _capped_effort(effort[0], layers, notes)
     if capped is not None:
-        result.update(_adjusted_effort(capped, model, catalog, notes))
+        adjustment = _adjusted_effort(capped, model, catalog, notes)
+        if not adjustment and capped != effort[0]:
+            adjustment = {'adjusted_effort': capped}  # the cap holds without catalog support
+        result.update(adjustment)
         result.update(_adjustment_basis(effort[0], capped, result.get('adjusted_effort')))
     result.update(_restrictions(model, alias, allowlist, layers, notes))
     if options['surface'] == AGENT_SURFACE and result.get('allowlisted') is False:
