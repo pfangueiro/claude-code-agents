@@ -218,11 +218,11 @@ class Parsing(Base):
 
 
 class Decision(Base):
-    def test_ready_needs_current_support_and_never_claims_execution(self):
+    def test_ready_needs_catalog_support_and_never_claims_execution(self):
         record = self.probed('--model', 'model-a', '--effort', 'high')
         self.assertEqual((record['result'], record['reasons'], record['mode']), ('READY', [], 'requested'))
         self.assertEqual((record['executed'], record['verified']), (False, False))
-        self.assertEqual((record['availability'], record['catalog']['freshness']), ('listed', 'current'))
+        self.assertEqual((record['availability'], record['catalog']['freshness']), ('listed', 'fetched-now'))
 
     def test_inherited_configuration_is_labelled_and_never_verified(self):
         record = self.probed()
@@ -401,12 +401,12 @@ class Presentation(Base):
                     catalog=catalog('cached', default='model-z', **{name: entry(upgrade='model-z')}))
         code, out, _ = self.run_main('check', '--provider', 'codex', '--effort', 'high')
         self.assertEqual(code, 1)
-        for expected in ('Model preflight: FAIL (nothing was run)', f'Model: {name} (from user-config)',
+        for expected in ('Model preflight: FAIL (no model turn was run)', f'Model: {name} (from user-config)',
                          'You asked for effort: high', 'Effort after client adjustment: low', 'freshness not-current',
                          'Catalog default: model-z (not necessarily the latest)', 'Supported efforts: low, high',
                          'Offered upgrade: model-z', 'Configured fallback: model-b', '[effort-adjusted]',
-                         'Provider warnings: config-unreadable', 'sign-in type not verified',
-                         'Nothing was purchased or billed', 'reroute or fall back'):
+                         '[config-unreadable]', 'sign-in type not verified',
+                         'billing were not checked', 'reroute or fall back'):
             self.assertIn(expected, out)
 
     def test_every_reason_and_note_code_has_text(self):
@@ -527,7 +527,7 @@ class EntryPoints(Base):
         fake = self.root / 'fake.py'
         fake.write_text('import json\n\n\ndef main(argv, *, invocation):\n'
                         '    print(json.dumps([argv, invocation]))\n    return 3\n')
-        for command in ('check', 'status', 'preview', 'select', 'verify', 'preferences'):
+        for command in ('check', 'scope', 'status', 'preview', 'select', 'verify', 'preferences'):
             out = io.StringIO()
             with patch.object(control, 'MODEL_CHECK', fake), contextlib.redirect_stdout(out):
                 code = control.main(['models', command, '--unknown=value'])

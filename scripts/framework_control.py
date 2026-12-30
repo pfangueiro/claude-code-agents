@@ -61,8 +61,10 @@ One entry point for this framework source checkout.
             reviewed extras only when you pass a settings option ({INVOCATION} settings --help).
   models    Shows which model a run would request and what is still unknown, without sending
             a model turn, reading credentials or changing settings. Start with
-            `{INVOCATION} models check --provider codex` (or claude). The other commands are
-            status, preview, select, verify and preferences ({INVOCATION} models --help).
+            `{INVOCATION} models check --provider codex` (or claude). READY means the visible
+            configuration and catalog agree, not that a model is available or was used.
+            The other commands are scope, status, preview, select, verify and preferences
+            ({INVOCATION} models --help).
   update    The safe updater for an existing installation: it plans first and changes files
             only on its explicit apply step ({INVOCATION} update --help). After you pull and
             review a trusted commit, `{INVOCATION} update sync` previews the update and

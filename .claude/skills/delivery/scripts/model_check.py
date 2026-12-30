@@ -5,9 +5,11 @@ This read-only command reports the model and effort that the current configurati
 one provider and one way of running it, where each value comes from, and what is still unknown.
 It never sends a model turn, reads credentials, changes a setting or profile, or writes a file.
 A provider CLI is started for metadata only when --probe and an absolute --cli are both given.
+Codex then reports its effective configuration and catalog. Claude reports only its version.
 
 Commands
     check        Preflight for one provider and surface. READY, FAIL or INCOMPLETE.
+    scope        Host digests for the owner's strict version 2 evidence. Runs nothing.
     status       State and version of the owner's optional model policy.
     preview      Explain what the policy would approve for a request. Not a retained record.
     select       Print the selection record to keep. A plan, never an execution.
@@ -15,7 +17,8 @@ Commands
     preferences  Print the portable, inactive preference data. It carries no authority.
 
 READY describes a preflight. It never means that a model was used or verified. Exit status is 0
-for READY, PLAN_READY, INHERIT or PASS, 1 for FAIL, 2 for a usage error and 3 for INCOMPLETE.
+for READY, PLAN_READY, INHERIT, PASS or a known scope, 1 for FAIL, 2 for a usage error and 3 for
+INCOMPLETE.
 Python 3.11+, standard library only.
 """
 from __future__ import annotations
@@ -59,6 +62,7 @@ InputError = inputs.InputError
 CHECK_SCHEMA = 'sdlc-model-preflight/v1'
 STATUS_SCHEMA = 'sdlc-model-routing-summary/v1'
 PREVIEW_SCHEMA = 'sdlc-model-preview/v1'
+SCOPE_SCHEMA = 'sdlc-model-scope-summary/v1'
 PROVIDER_MODULES = {'codex': 'model_codex.py', 'claude': 'model_claude.py'}
 SURFACES = {'codex-review': 'codex', 'codex-cli': 'codex', 'codex-spawn': 'codex',
             'codex-fork': 'codex', 'claude-cli': 'claude', 'claude-agent': 'claude',
@@ -81,7 +85,9 @@ CATALOG_MAX_AGE = _dt.timedelta(hours=24)
 MODEL_ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9._:/@-]{0,127}(?:\[1m\])?')
 # Values that fit the identifier shape but can carry an endpoint or an account number.
 PRIVATE_MODEL = re.compile(r'://|^arn:|@.*\.|\d{12}', re.IGNORECASE)
+OPAQUE_KEY = re.compile(r'[0-9a-f]{32}', re.IGNORECASE)  # API keys are often long hex text
 TOKEN = re.compile(r'[a-z0-9][a-z0-9._-]{0,63}')
+COMPONENT = re.compile(r'[a-z][a-z0-9_]{0,63}')
 LABEL = re.compile(r'[A-Za-z0-9][A-Za-z0-9 ._:+-]{0,63}')
 EXIT = {'READY': 0, 'PLAN_READY': 0, 'INHERIT': 0, 'PASS': 0, 'FAIL': 1, 'INCOMPLETE': 3}
 
@@ -92,8 +98,10 @@ FAILURES = {
                                       'effort source above.',
     'effort-adjusted': 'The client would change the effort you asked for. Choose an effort that the '
                        'model supports.',
-    'effort-unsupported': 'The current catalog does not list this effort for this model. Choose one '
-                          'of the listed efforts.',
+    'effort-unsupported': 'The catalog does not list this effort for this model. Choose one of the '
+                          'listed efforts.',
+    'model-not-allowlisted': 'The availableModels setting excludes this model. Choose an allowed model '
+                             'or ask the owner of that setting.',
 }
 GAPS = {
     'provider-module-unavailable': 'The provider check is missing from this copy. Update the '
@@ -101,9 +109,11 @@ GAPS = {
     'provider-inspection-failed': 'The provider check stopped with an error. No conclusion was drawn.',
     'provider-report-invalid': 'The provider check returned unusable or unsafe values, which were '
                                'withheld.',
-    'provider-warnings': 'The provider check reported warnings that need a look. They are listed below.',
-    'model-unknown': 'No configured model could be identified, so the provider default would apply. '
-                     'Name one with --model to check it.',
+    'provider-warnings': 'Something in the configuration could change this result.',
+    'model-unknown': 'The visible configuration does not settle the model. Name one with --model, or '
+                     '--agent-model for an agent.',
+    'alias-unresolved': 'This is an alias and its current target is unknown. Pass a full model name to '
+                        'check one exact model.',
     'model-control-role-default': 'This surface applies the role default, so an explicit model is not '
                                   'guaranteed to win.',
     'model-control-inherit-only': 'This surface inherits the parent model and ignores an explicit one.',
@@ -112,15 +122,21 @@ GAPS = {
                            'with --cli, or --catalog.',
     'catalog-not-current': 'The catalog is stored or dated and may be stale. Refresh it before relying '
                            'on it.',
-    'catalog-age-unknown': 'The age of the catalog is unknown. Add observed_at to a supplied catalog, '
-                           'or use --probe with --cli.',
+    'catalog-age-unknown': 'The age of the catalog is unknown. Add observed_at to a supplied catalog.',
     'model-unlisted': 'The catalog does not list this model. It may still be accepted, so this is '
                       'unknown rather than unsupported.',
     'model-hidden': 'The catalog lists this model as hidden from the picker. Access for this account '
                     'was not shown.',
+    'model-visibility-unknown': 'The catalog names this model without saying whether it is offered, so '
+                                'support is unknown.',
     'effort-unsupported-unconfirmed': 'The catalog does not list this effort, but the catalog is not '
                                       'known to be current.',
     'effort-support-unknown': 'The catalog does not say which efforts this model supports.',
+}
+# A Claude --probe reports the client version only, so it is never offered as a catalog source.
+CLAUDE_GAPS = {
+    'catalog-unavailable': 'No model catalog was available, so support was not checked. Supply Agent SDK '
+                           'model metadata with --catalog.',
 }
 NOTES = {
     'inherited': 'This is inherited configuration, not a verified choice.',
@@ -129,28 +145,77 @@ NOTES = {
     'not-catalog-default': 'The configured model differs from the catalog default. That alone does not '
                            'make it outdated.',
     'main-model-not-agent': 'The --model value sets the main session. Use --agent-model for the agent.',
+    'main-effort-not-agent': 'The --effort value sets the main session and was not used here. Use '
+                             '--agent-effort for the agent.',
+    'review-model-not-used': 'The --review-model value was not used. It applies only to native Codex '
+                             'review (--surface codex-review). Use --model for this surface.',
     'session-model-differs': 'The active session model differs from the model this run would request.',
     'fallback-configured': 'A fallback is configured, so another model may answer.',
     'client-adjusts-effort': 'The client would adjust the configured effort.',
     'controller-policy-separate': 'The persistent controller applies a model policy only after a '
                                   'separate owner opt-in. This check does not read or change it.',
 }
+# Provider warnings that name a fixed visibility limit, or that another finding already covers.
+# Any code that is not known here blocks READY.
+INFORMATIONAL = frozenset((
+    'managed-settings-unobserved', 'launch-flags-unobserved', 'account-access-unobserved',
+    'automatic-fallback-possible', 'access-fallback-possible', 'fallback-chain-configured',
+    'fallback-scope-conflict', 'fallback-invalid', 'fallback-entry-dropped', 'client-version-unknown',
+    'ancestor-settings-not-applied', 'session-model-not-inherited', 'controller-flags-checked-separately',
+    'alias-resolution-unknown', 'default-model-account-dependent', 'catalog-missing', 'catalog-rows-skipped',
+    'effort-support-unknown', 'effort-adjusted', 'effort-unsupported', 'effort-setting-may-not-persist', 'effort-auto',
+    'effort-request-overridden', 'model-not-in-allowlist', 'subagent-model-forced', 'fork-ignores-model',
+    'fork-ignores-effort', 'fork-ignores-request', 'review-model-overrides-main-model',
+    'review-model-not-used-by-exec', 'project-provider-settings-ignored', 'project-config-untrusted-ignored',
+    'effort-adjustment-inferred', 'agent-model-overrides-request', 'agent-effort-overrides-request'))
+# These concern an agent definition or parent session that a complete per-call choice replaces.
+PER_CALL_COVERED = frozenset(('session-model-unobserved', 'agent-not-named',
+                              'agent-flag-and-plugin-layers-unobserved'))
+WARNING_HELP = {
+    'config-dir-missing': 'The configuration folder does not exist. Check --config-dir.',
+    'cwd-missing': 'The project folder does not exist. Check --cwd.',
+    'config-value-invalid': 'A configured value is not a plain name and was withheld. Correct it.',
+    'model-value-withheld': 'A configured model is not a plain name and was withheld. Correct it.',
+    'user-config-unreadable': 'The user configuration could not be read. Repair the file.',
+    'settings-user-unreadable': 'The user settings could not be read. Repair the file.',
+    'project-config-trust-unknown': 'Project settings apply only after you trust the project.',
+    'workspace-trust-unobserved': 'Project settings apply only after you trust the workspace.',
+    'system-config-not-read': 'System configuration exists. Use --probe with --cli to include it.',
+    'probe-request-rejected': 'The client refused the metadata request. Check its version and sign-in.',
+    'probe-timeout': 'The client did not answer in time.',
+    'probe-failed': 'The client did not report a usable version. Check --cli.',
+    'parent-session-unknown': 'The parent model is unknown. Name it with --session-model.',
+    'session-model-unobserved': 'The parent model is unknown. Name it with --session-model.',
+    'session-effort-unknown': 'The effort of the active session is unknown.',
+    'per-call-effort-version-unknown': 'Older clients ignore a per-call effort. Use --probe with --cli.',
+    'per-call-model-needs-alias': 'A Claude agent call accepts a family alias such as opus.',
+    'process-environment-from-active-profile': 'Model variables in this shell belong to another profile. '
+                                               'Run from a clean environment.',
+    'environment-conflict': 'The shell and the settings disagree about a model variable.',
+    'custom-endpoint-configured': 'A custom endpoint is configured, so models may differ.',
+    'custom-provider': 'A custom provider is configured, so the catalog may not describe it.',
+}
 LIMITATIONS = (
     'No model turn was run. This result is not evidence of which model answers.',
     'A provider can reroute or fall back during a run. Check the finished run with verify.',
     'Catalog order, defaults and upgrades are provider data, not a ranking or proof of the latest model.',
+    'A catalog fetched in this call can still come from the client cache.',
     'A supplied catalog is not proven to belong to this account.',
-    'Price, quota and account access were not checked. Nothing was purchased or billed.',
+    'READY is not an approved selection and binds no launch. Use select with an owner policy.',
+    'Price, quota, billing and account access were not checked.',
 )
-# Dated provider notices are data. They never change the result or rank a model. No retirement date
-# is stored because none has been confirmed against the source.
+TEXT_LIMITS = ('Limits: a provider can reroute or fall back, so check the finished run with verify. Account '
+               'access, price, quota and billing were not checked.')
+# Dated provider notices are data. They never change the result or rank a model.
 ADVISORIES = (
     {'code': 'chatgpt-retirement-notice', 'provider': 'codex', 'provider_id': 'openai',
-     'auth_class': 'chatgpt', 'models': ('gpt-5.6-sol', 'gpt-5.6-terra'),
-     'source': 'https://developers.openai.com/codex/models',
-     'text': 'Retirement has been flagged for this model when Codex is used with a ChatGPT sign-in. '
-             'Confirm the date and any plan exceptions at the source. API key access follows a '
-             'separate schedule.'},
+     'auth_class': 'chatgpt', 'models': {'gpt-5.6-sol': 'GPT-6.2 Sol', 'gpt-5.6-terra': 'GPT-6.1 Terra'},
+     'retired_for_most_on': '2026-12-02', 'switching_from': '2026-12-23',
+     'source': 'https://learn.chatgpt.com/docs/models#GPT-56-sol-and-terra-retirement',
+     'text': 'With a ChatGPT sign-in, the provider lists this model as retired for most users on '
+             '2026-12-02 and switches affected threads from 2026-12-23. Exceptions include Daybreak Blue '
+             'and UAE residency. {candidate} is the named replacement to consider. This does not show '
+             'that your setting or thread changed, or that a request would be rejected.'},
 )
 APPLICABILITY = {'applies': 'applies to this sign-in type',
                  'unverified': 'sign-in type not verified, so this may not apply'}
@@ -161,7 +226,7 @@ APPLICABILITY = {'applies': 'applies to this sign-in type',
 def _safe_model(value) -> str:
     inputs._match(value, MODEL_ID, 'model')
     inputs._no_credentials(value, 'model')
-    if PRIVATE_MODEL.search(value):
+    if PRIVATE_MODEL.search(value) or OPAQUE_KEY.search(value):
         raise InputError('schema', 'model has a private or endpoint form')
     return value
 
@@ -173,7 +238,11 @@ def _safe_label(value) -> str:
 
 
 def _token(value) -> str:
-    return inputs._match(value, TOKEN, 'token')
+    inputs._match(value, TOKEN, 'token')
+    inputs._no_credentials(value, 'token')
+    if OPAQUE_KEY.search(value):
+        raise InputError('schema', 'token has a private form')
+    return value
 
 
 def _optional(validator, value):
@@ -254,6 +323,7 @@ REPORT_FIELDS = {
     'warnings': lambda value: _items(_token, value), 'fallback': lambda value: _items(_safe_model, value),
     'configured_model': _safe_model, 'review_model': _safe_model, 'alias': _safe_model,
     'agent_model': _safe_model, 'adjusted_effort': _token, 'provider_id': _safe_label, 'auth_class': _token,
+    'allowlisted': lambda value: inputs._bool(value, 'allowlisted'),
 }
 NON_NULL = ('model_source', 'effort_source', 'warnings', 'fallback', 'config_digest', 'control')
 
@@ -276,6 +346,15 @@ def clean_report(raw) -> tuple[dict, bool]:
 
 # ---- preflight decision -----------------------------------------------------------
 
+def provider_options(options: dict) -> dict:
+    """Options in the terms of the provider module. For a Codex child its `model` is the spawn request,
+    which competes with the agent definition, and the main model is what the child inherits."""
+    if options['provider'] != 'codex' or options['surface'] not in AGENT_SURFACES:
+        return dict(options)
+    return dict(options, model=options['agent_model'], effort=options['agent_effort'], agent_model=None,
+                agent_effort=None, session_model=options['session_model'] or options['model'])
+
+
 def inspect_provider(options: dict) -> tuple[dict, list[str]]:
     """(clean report, gaps). A missing or failing provider module is reported, never hidden."""
     provider = options['provider']
@@ -283,10 +362,13 @@ def inspect_provider(options: dict) -> tuple[dict, list[str]]:
     if not (RUNTIME_DIR / filename).is_file():
         return clean_report(None)[0], ['provider-module-unavailable']
     try:
-        raw = _load_sibling(f'sdlc_model_check_{provider}', filename).inspect(dict(options))
+        raw = _load_sibling(f'sdlc_model_check_{provider}', filename).inspect(provider_options(options))
     except Exception:  # the message may hold private data, so only the fixed code is reported
         return clean_report(None)[0], ['provider-inspection-failed']
     report, is_valid = clean_report(raw)
+    for key, code in (('config_dir', 'config-dir-missing'), ('cwd', 'cwd-missing')):
+        if options[key] and not os.path.isdir(options[key]) and code not in report['warnings']:
+            report['warnings'].append(code)
     return report, [] if is_valid else ['provider-report-invalid']
 
 
@@ -294,7 +376,36 @@ def requested_target(options: dict) -> dict:
     """The explicit model and effort that govern this surface, or None where inherited."""
     if options['surface'] in AGENT_SURFACES:
         return {'model': options['agent_model'], 'effort': options['agent_effort']}
-    return {'model': options['review_model'] or options['model'], 'effort': options['effort']}
+    review_model = options['review_model'] if options['surface'] == 'codex-review' else None
+    return {'model': review_model or options['model'], 'effort': options['effort']}
+
+
+def _is_alias_unresolved(report: dict) -> bool:
+    model = report['model']
+    return None not in (model, report['alias']) and model.lower().removesuffix('[1m]') == report['alias']
+
+
+def _is_requested_model(requested: str, report: dict) -> bool:
+    """Whether the effective model is the requested one, directly or through its alias."""
+    if requested == report['model']:
+        return True
+    is_long = requested.lower().endswith('[1m]')
+    return (requested.lower().removesuffix('[1m]') == report['alias']
+            and (not is_long or report['model'].endswith('[1m]')))
+
+
+def is_informational(code: str, report: dict, is_fetched: bool) -> bool:
+    """Whether a provider warning leaves this choice settled. An unknown code never does."""
+    if code == 'system-config-not-read':
+        return is_fetched  # the client merged its system layers into the answer
+    if code == 'provider-alias-may-differ':
+        return report['alias'] is None
+    if code == 'workspace-trust-unobserved':
+        sources = f'{report["model_source"]} {report["effort_source"]}'
+        return report['alias'] is None and 'project' not in sources and 'local' not in sources
+    if code in PER_CALL_COVERED:
+        return report['model_source'] == report['effort_source'] == 'per-call'
+    return code in INFORMATIONAL
 
 
 def catalog_freshness(catalog: dict | None, *, is_probed: bool, is_supplied: bool,
@@ -307,7 +418,7 @@ def catalog_freshness(catalog: dict | None, *, is_probed: bool, is_supplied: boo
         if observed_at is None or observed_at > now + inputs.CLOCK_SKEW:
             return 'unknown'
         return 'current' if now - observed_at <= CATALOG_MAX_AGE else 'not-current'
-    return 'current' if is_probed and catalog['source'] in CATALOG_OWNER else 'unknown'
+    return 'fetched-now' if is_probed and catalog['source'] in CATALOG_OWNER else 'unknown'
 
 
 def availability_of(model: str | None, catalog: dict | None) -> str:
@@ -316,7 +427,7 @@ def availability_of(model: str | None, catalog: dict | None) -> str:
     entry = catalog['models'].get(model)
     if entry is None:
         return 'unlisted'
-    return 'hidden' if entry['hidden'] else 'listed'
+    return {True: 'hidden', False: 'listed', None: 'visibility-unknown'}[entry['hidden']]
 
 
 def _request_findings(options: dict, requested: dict, report: dict) -> tuple[list, list, list]:
@@ -327,12 +438,21 @@ def _request_findings(options: dict, requested: dict, report: dict) -> tuple[lis
         if options['surface'] in AGENT_SURFACES and options['model']:
             notes.append('main-model-not-agent')
     else:
-        if report['model'] is not None and model not in (report['model'], report['alias']):
+        if report['model'] is not None and not _is_requested_model(model, report):
             failures.append('requested-model-not-effective')
         if report['control'] != 'per-invocation':
             gaps.append(f'model-control-{report["control"]}')
-    if effort is not None and effort != report['effort']:
+    is_automatic = effort == 'auto' and report['effort'] is None and 'effort-auto' in report['warnings']
+    if effort is not None and effort != report['effort'] and not is_automatic:
         failures.append('requested-effort-not-effective')
+    if report['allowlisted'] is False:
+        failures.append('model-not-allowlisted')
+    if _is_alias_unresolved(report):
+        gaps.append('alias-unresolved')
+    if options['effort'] and options['provider'] == 'codex' and options['surface'] in AGENT_SURFACES:
+        notes.append('main-effort-not-agent')
+    if options['review_model'] and options['surface'] != 'codex-review':
+        notes.append('review-model-not-used')
     if report['adjusted_effort'] not in (None, report['effort']):
         if effort is None:
             notes.append('client-adjusts-effort')
@@ -357,7 +477,7 @@ def _catalog_findings(report: dict, freshness: str) -> tuple[list, list, list]:
     if model is None:
         return failures, ['model-unknown', *gaps], notes
     availability = availability_of(model, catalog)
-    if availability in ('unlisted', 'hidden'):
+    if availability in ('unlisted', 'hidden', 'visibility-unknown'):
         gaps.append(f'model-{availability}')
     if availability in ('unknown', 'unlisted'):
         return failures, gaps, notes
@@ -366,11 +486,12 @@ def _catalog_findings(report: dict, freshness: str) -> tuple[list, list, list]:
         notes.append('upgrade-offered')
     elif catalog['default'] not in (None, model):
         notes.append('not-catalog-default')
-    if report['effort'] is not None:
+    effort = report['adjusted_effort'] or report['effort']  # an adjustment is reported on its own
+    if effort is not None:
         if entry['efforts'] is None:
             gaps.append('effort-support-unknown')
-        elif report['effort'] not in entry['efforts']:
-            if freshness == 'current':
+        elif effort not in entry['efforts']:
+            if freshness in ('current', 'fetched-now'):
                 failures.append('effort-unsupported')
             else:
                 gaps.append('effort-unsupported-unconfirmed')
@@ -388,7 +509,11 @@ def advisories_for(provider: str, report: dict) -> list[dict]:
             continue
         is_confirmed = (report['auth_class'] == notice['auth_class']
                         and report['provider_id'] == notice['provider_id'])
-        found.append({'code': notice['code'], 'source': notice['source'], 'text': notice['text'],
+        candidate = notice['models'][report['model']]
+        found.append({'code': notice['code'], 'source': notice['source'], 'candidate': candidate,
+                      'text': notice['text'].format(candidate=candidate),
+                      'retired_for_most_on': notice['retired_for_most_on'],
+                      'switching_from': notice['switching_from'],
                       'applicability': 'applies' if is_confirmed else 'unverified'})
     return found
 
@@ -406,7 +531,9 @@ def build_check(options: dict, *, observed_at=None, now=None) -> dict:
     catalog_failures, catalog_gaps, catalog_notes = _catalog_findings(report, freshness)
     failures += catalog_failures
     gaps += more_gaps + catalog_gaps
-    if report['warnings']:
+    is_fetched = freshness == 'fetched-now'
+    blocking = [code for code in report['warnings'] if not is_informational(code, report, is_fetched)]
+    if blocking:
         gaps.append('provider-warnings')
     effective_keys = ('model', 'model_source', 'effort', 'effort_source', 'adjusted_effort', 'alias',
                       'configured_model', 'review_model', 'agent_model', 'control')
@@ -419,10 +546,11 @@ def build_check(options: dict, *, observed_at=None, now=None) -> dict:
         'requested': dict(requested, session_model=options['session_model']),
         'effective': {key: report[key] for key in effective_keys},
         'availability': availability_of(report['model'], catalog),
-        'catalog': None if catalog is None else dict(catalog, freshness=freshness),
+        'catalog': None if catalog is None else dict(catalog, freshness=freshness, may_be_cached=is_fetched),
         'fallback': report['fallback'], 'advisories': advisories_for(options['provider'], report),
-        'provider_warnings': report['warnings'], 'provider_id': report['provider_id'],
-        'auth_class': report['auth_class'], 'client_version': report['client_version'],
+        'provider_warnings': report['warnings'], 'blocking_warnings': blocking,
+        'provider_id': report['provider_id'], 'auth_class': report['auth_class'],
+        'client_version': report['client_version'],
         'config_digest': report['config_digest'], 'limitations': list(LIMITATIONS)}
 
 
@@ -430,8 +558,9 @@ def _catalog_lines(record: dict) -> list[str]:
     catalog = record['catalog']
     if catalog is None:
         return ['  Catalog: not available']
-    lines = [f'  Catalog: {catalog["source"]}, freshness {catalog["freshness"]}, '
-             f'this model is {record["availability"]}']
+    cache = ' (the client may answer from its own cache)' if catalog['may_be_cached'] else ''
+    lines = [f'  Catalog: {catalog["source"]}, freshness {catalog["freshness"]}{cache}',
+             f'  This model in the catalog: {record["availability"]}']
     if catalog['default']:
         lines.append(f'  Catalog default: {catalog["default"]} (not necessarily the latest)')
     entry = catalog['models'].get(record['effective']['model'])
@@ -442,33 +571,48 @@ def _catalog_lines(record: dict) -> list[str]:
     return lines
 
 
-def render_check(record: dict) -> str:
+def _reason_lines(record: dict) -> list[str]:
+    texts = {**FAILURES, **GAPS, **(CLAUDE_GAPS if record['provider'] == 'claude' else {})}
+    lines = [f'  - {texts[code]} [{code}]' for code in record['reasons']]
+    return lines + [f'    - {WARNING_HELP.get(code, "See the provider configuration.")} [{code}]'
+                    for code in record['blocking_warnings']]
+
+
+def _configuration_lines(record: dict) -> list[str]:
     effective = record['effective']
-    lines = [f'Model preflight: {record["result"]} (nothing was run)',
+    lines = ['Configuration (what the run would request)',
              f'  Run: {record["provider"]} through {record["surface"]}, role {record["role"]}',
              f'  Model: {effective["model"] or "unknown"} (from {effective["model_source"] or "unknown source"})',
              f'  Effort: {effective["effort"] or "native default"} '
              f'(from {effective["effort_source"] or "unknown source"})']
-    for label, key in (('model', 'model'), ('effort', 'effort')):
-        if record['requested'][key]:
-            lines.append(f'  You asked for {label}: {record["requested"][key]}')
+    lines += [f'  You asked for {key}: {record["requested"][key]}' for key in ('model', 'effort')
+              if record['requested'][key]]
+    if effective['alias'] and not _is_alias_unresolved(effective):
+        lines.append(f'  Alias: {effective["alias"]} is pinned to this model')
     if effective['adjusted_effort'] not in (None, effective['effort']):
         lines.append(f'  Effort after client adjustment: {effective["adjusted_effort"]}')
-    lines += _catalog_lines(record)
     if record['fallback']:
         lines.append(f'  Configured fallback: {", ".join(record["fallback"])}')
+    else:
+        lines.append('  Fallback: none seen in the configuration, which does not rule one out')
+    return lines
+
+
+def render_check(record: dict) -> str:
+    lines = [f'Model preflight: {record["result"]} (no model turn was run)']
+    if record['result'] == 'READY':
+        lines.append('  The visible configuration and catalog agree. This is not proof of access or use.')
+    lines += _configuration_lines(record)
+    lines += ['Evidence (what was checked)', f'  Client version: {record["client_version"] or "not known"}',
+              *_catalog_lines(record)]
     if record['reasons']:
-        lines.append('Needs attention:')
-        lines += [f'  - {FAILURES.get(code) or GAPS[code]} [{code}]' for code in record['reasons']]
-    if record['provider_warnings']:
-        lines.append(f'  Provider warnings: {", ".join(record["provider_warnings"])}')
+        lines += ['Needs attention:', *_reason_lines(record)]
     if record['notes'] or record['advisories']:
         lines.append('Good to know:')
         lines += [f'  - {NOTES[code]}' for code in record['notes']]
         lines += [f'  - {notice["text"]} ({APPLICABILITY[notice["applicability"]]}) {notice["source"]}'
                   for notice in record['advisories']]
-    lines.append('Limits:')
-    lines += [f'  - {text}' for text in record['limitations']]
+    lines.append(TEXT_LIMITS)
     return '\n'.join(lines)
 
 
@@ -512,6 +656,39 @@ def render_policy_status(record: dict) -> str:
     return '\n'.join(lines)
 
 
+def build_scope(raw) -> dict:
+    """Validated digests only. Anything else from the router is reported as unknown."""
+    unknown = {'schema': SCOPE_SCHEMA, 'state': 'unknown', 'scope_sha256': None, 'components': None,
+               'executed': False, 'limitations': [
+                   'These digests describe local files and this host. They prove no account, billing or model.']}
+    components = raw.get('components') if type(raw) is dict and raw.get('state') == 'ok' else None
+    if type(components) is not dict:
+        return unknown
+    try:
+        return dict(unknown, state='ok', scope_sha256=_digest(raw.get('scope_sha256')), components={
+            inputs._match(name, COMPONENT, 'component'): _digest(value) for name, value in components.items()})
+    except InputError:
+        return unknown
+
+
+def render_scope(record: dict) -> str:
+    if record['state'] != 'ok':
+        return ('Model scope: unknown (the client was not run)\n'
+                '  A digest could not be computed. Check that --cwd is a folder and that the client and '
+                'settings files are readable.')
+    lines = ['Model scope: ok (the client was not run)', f'  scope_sha256: {record["scope_sha256"]}',
+             *(f'  {name}: {value}' for name, value in record['components'].items()),
+             '  Next, check the profile yourself and copy scope_sha256 into its version 2 evidence file. A '
+             'changed client, setting, profile or host needs a new one.',
+             *(f'  {text}' for text in record['limitations'])]
+    return '\n'.join(lines)
+
+
+def _candidate_reasons(selection: dict) -> list[str]:
+    """Distinct reason codes of the candidates that were passed over, without owner labels."""
+    return sorted({reason for item in selection.get('considered') or [] for reason in item['reasons']})
+
+
 def build_preview(selection: dict, current: dict) -> dict:
     selected = selection.get('selected')
     decision = selection.get('decision')
@@ -519,13 +696,14 @@ def build_preview(selection: dict, current: dict) -> dict:
         decision = 'INCOMPLETE'
     summary = summarize_status(current)
     return {'schema': PREVIEW_SCHEMA, 'decision': decision, 'reasons': list(selection.get('reasons') or []),
+            'candidate_reasons': _candidate_reasons(selection),
             'selected': {key: selected.get(key) for key in ('provider', 'model', 'effort', 'fallback')}
             if decision == 'PLAN_READY' else None,
             'policy_state': summary['state'], 'policy_version': summary['version'],
             'handled_by': summary['handled_by'], 'executed': False}
 
 
-def render_preview(record: dict) -> str:
+def render_preview(record: dict, invocation: str) -> str:
     lines = [f'Model plan preview: {record["decision"]} (nothing was run)']
     if record['decision'] == 'INHERIT':
         lines.append('  No active policy applies. The run would inherit the native configuration.')
@@ -539,6 +717,11 @@ def render_preview(record: dict) -> str:
                   '  Use select to create the record to keep, then verify after the run.']
     if record['reasons']:
         lines.append(f'  Reasons: {", ".join(record["reasons"])}')
+    if record['candidate_reasons']:
+        lines.append(f'  Candidates passed over because: {", ".join(record["candidate_reasons"])}')
+    if 'evidence-scope-mismatch' in record['reasons']:
+        lines.append(f'  The client, settings, profile or host changed. Use {invocation} scope, then renew '
+                     'the evidence file.')
     if record['policy_version'] == 1:
         lines.append('  This is a version 1 policy, handled by model_policy.py.')
     return '\n'.join(lines)
@@ -550,6 +733,8 @@ class Parser(argparse.ArgumentParser):
     def error(self, message):
         if message.startswith('unrecognized arguments'):  # the values could be private
             message = 'an option or value is not recognized here and is not repeated in this message'
+        message = re.sub(r'invalid choice: .*?(?= \(choose from|$)', 'invalid choice', message, flags=re.DOTALL)
+        message = re.sub(r'ignored explicit argument .*', 'this option takes no value', message, flags=re.DOTALL)
         super().error(f'{message}\nNothing was run.')
 
 
@@ -565,6 +750,8 @@ def _argument(validator, description: str):
 MODEL_ARGUMENT = _argument(_safe_model, 'a plain model name, not a URL, ARN or account path')
 EFFORT_ARGUMENT = _argument(_token, 'a lowercase effort name such as low or high')
 AGENT_ARGUMENT = _argument(lambda value: inputs._match(value, inputs.SAFE_ID, 'agent'), 'a plain agent name')
+PROFILE_ARGUMENT = _argument(lambda value: inputs._match(value, inputs.SAFE_ID, 'profile'),
+                             'a plain profile name')
 PATH_ARGUMENT = _argument(lambda value: inputs._abs_path(os.path.abspath(value), 'path'), 'a plain path')
 CLI_ARGUMENT = _argument(lambda value: inputs._executable(value, 'cli'),
                          'the absolute path of an existing executable')
@@ -585,7 +772,7 @@ def _add_check(commands) -> None:
     check.add_argument('--model', type=MODEL_ARGUMENT, help='main model you plan to pass')
     check.add_argument('--effort', type=EFFORT_ARGUMENT, help='main effort you plan to pass')
     check.add_argument('--session-model', type=MODEL_ARGUMENT, help='model active in the parent session')
-    check.add_argument('--review-model', type=MODEL_ARGUMENT, help='explicit model for native Codex review')
+    check.add_argument('--review-model', type=MODEL_ARGUMENT, help='explicit model for native Codex review only')
     check.add_argument('--agent', type=AGENT_ARGUMENT, help='agent name')
     check.add_argument('--agent-model', type=MODEL_ARGUMENT, help='explicit model for the agent')
     check.add_argument('--agent-effort', type=EFFORT_ARGUMENT, help='explicit effort for the agent')
@@ -594,10 +781,26 @@ def _add_check(commands) -> None:
     check.add_argument('--catalog', type=PATH_ARGUMENT, metavar='FILE',
                        help='private JSON model catalog (mode 0600), optionally with observed_at')
     check.add_argument('--probe', action='store_true',
-                       help='also ask the CLI named by --cli for metadata, without a model turn')
+                       help='also ask the CLI named by --cli for metadata, without a model turn. Codex '
+                            'returns its configuration and catalog, Claude only its version')
     check.add_argument('--cli', type=CLI_ARGUMENT, metavar='ABSOLUTE_PATH',
                        help='trusted provider CLI for --probe (PATH is never searched)')
     check.add_argument('--json', action='store_true', help='print stable JSON')
+
+
+def _add_scope(commands) -> None:
+    scope = commands.add_parser(
+        'scope', allow_abbrev=False, help='show host digests for strict version 2 evidence',
+        description='Show the digests that tie version 2 evidence to one client, profile, project and host. '
+                    'The client is hashed and never run. Every input is required, so no profile is assumed '
+                    'from the environment. No path or setting is printed.')
+    scope.add_argument('--provider', required=True, choices=tuple(PROVIDER_MODULES))
+    scope.add_argument('--profile-id', required=True, type=PROFILE_ARGUMENT, help='your plain name for the profile')
+    scope.add_argument('--config-dir', required=True, type=PATH_ARGUMENT, help='configuration folder of the profile')
+    scope.add_argument('--cli', required=True, type=CLI_ARGUMENT, metavar='ABSOLUTE_PATH',
+                       help='provider client to hash')
+    scope.add_argument('--cwd', required=True, type=PATH_ARGUMENT, help='project folder of the run')
+    scope.add_argument('--json', action='store_true', help='print stable JSON')
 
 
 def build_parser(invocation: str = 'model_check.py') -> argparse.ArgumentParser:
@@ -605,6 +808,7 @@ def build_parser(invocation: str = 'model_check.py') -> argparse.ArgumentParser:
                     formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest='command')
     _add_check(commands)
+    _add_scope(commands)
     status = commands.add_parser('status', allow_abbrev=False, help='show the state of the owner policy')
     status.add_argument('--json', action='store_true', help='print stable JSON')
     for name, text in (('preview', 'explain the approved request without creating a record'),
@@ -634,10 +838,12 @@ def check_options(args, parser) -> tuple[dict, _dt.datetime | None]:
         parser.error('--surface belongs to the other provider')
     if args.probe != (args.cli is not None):
         parser.error('--probe and --cli are used together. PATH is never searched')
+    if provider == 'codex' and args.probe and args.catalog:
+        parser.error('choose one catalog source for Codex, either --probe or --catalog')
     role = args.role or ('review' if args.surface == 'codex-review' else DEFAULT_ROLE[provider])
     is_codex_review = provider == 'codex' and (role == 'review' or args.review_model is not None)
     surface = args.surface or ('codex-review' if is_codex_review else f'{provider}-cli')
-    if args.review_model and surface != 'codex-review':
+    if args.review_model and provider != 'codex':
         parser.error('--review-model applies only to --surface codex-review')
     if (args.agent_model or args.agent_effort) and surface not in AGENT_SURFACES:
         parser.error('--agent-model and --agent-effort apply only to an agent, spawn or fork surface')
@@ -660,7 +866,14 @@ def _print_json(record: dict) -> None:
     print(json.dumps(record, indent=2, sort_keys=True))
 
 
-def _run_policy(args) -> int:
+def _run_scope(args) -> int:
+    record = build_scope(_routing().scope(provider=args.provider, profile_id=args.profile_id,
+                                          config_dir=args.config_dir, executable=args.cli, cwd=args.cwd))
+    _print_json(record) if args.json else print(render_scope(record))
+    return 0 if record['state'] == 'ok' else EXIT['INCOMPLETE']
+
+
+def _run_policy(args, invocation: str) -> int:
     if args.command == 'preferences':
         _print_json(_routing().preferences())
         return 0
@@ -677,10 +890,12 @@ def _run_policy(args) -> int:
         record = helper.select(args.request, args.capabilities)
         if args.command == 'preview':
             preview = build_preview(record, current)
-            _print_json(preview) if args.json else print(render_preview(preview))
+            _print_json(preview) if args.json else print(render_preview(preview, invocation))
             return EXIT[preview['decision']]
         code = EXIT.get(record.get('decision'), EXIT['INCOMPLETE'])
         sys.stderr.write('This is a plan to keep. Nothing was run.\n')
+        if record.get('mode') == 'preview':
+            sys.stderr.write('The request is preview only, so this record cannot bind or verify a run.\n')
     if current.get('version') == 1:
         sys.stderr.write('A version 1 policy is in use, so model_policy.py handled this command.\n')
     _print_json(record)
@@ -699,13 +914,12 @@ def main(argv=None, *, invocation: str = 'model_check.py') -> int:
             record = build_check(options, observed_at=observed_at)
             _print_json(record) if args.json else print(render_check(record))
             return EXIT[record['result']]
+        return _run_scope(args) if args.command == 'scope' else _run_policy(args, invocation)
     except SystemExit as exc:
         return exc.code if isinstance(exc.code, int) else 2
-    try:
-        return _run_policy(args)
     except Exception as exc:  # the message may hold a private path, so only its type is shown
-        sys.stderr.write(f'The model policy helper could not complete ({type(exc).__name__}). '
-                         'The result is INCOMPLETE and nothing was run.\n')
+        sys.stderr.write(f'The models command could not complete ({type(exc).__name__}). '
+                         'The result is INCOMPLETE and no model turn was run.\n')
         return EXIT['INCOMPLETE']
 
 
