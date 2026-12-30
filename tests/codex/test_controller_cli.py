@@ -27,6 +27,8 @@ ENGINE_FILE = 'controller_engine.py'
 # relative place of the disposable bundle (Claude layout: delivery + verified-handoff).
 BUNDLE_RESOURCES = ('delivery/SKILL.md', 'delivery/references/acceptance-by-task.md',
                     'delivery/references/task-contract.md',
+                    'delivery/scripts/model_policy.py', 'delivery/scripts/model_routing.py',
+                    'delivery/scripts/model_claude.py',
                     'verified-handoff/scripts/evidence.py')
 GIT = shutil.which('git')
 SH = shutil.which('sh') or '/bin/sh'
