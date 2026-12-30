@@ -183,6 +183,32 @@ class CodexChecks(Integration):
         self.assertEqual((record['result'], record['effective']['adjusted_effort']), ('READY', 'low'))
         self.assertIn('client-adjusts-effort', record['notes'])
 
+    def test_the_adjustment_rule_is_certain_only_for_the_client_version_it_was_seen_in(self):
+        rows = [row(MODEL, ('xhigh',)), row('review-b')]
+        config = {'model': MODEL, 'review_model': 'review-b', 'model_reasoning_effort': 'xhigh'}
+        other = {'initialize': {'userAgent': 'sdlc_model_check/0.181.0 (Test)'}}
+        record = self.probe('--surface', 'codex-review', rows=rows, config=config, **other)
+        self.assertEqual((record['result'], record['effective']['adjusted_effort_basis']),
+                         ('READY', 'codex-0.180.0-rule'))
+        self.assertIn('client-may-adjust-effort', record['notes'])
+        self.assertNotIn('client-adjusts-effort', record['notes'])
+        out = self.main('check', '--provider', 'codex', '--cwd', self.project, '--surface', 'codex-review',
+                        '--probe', '--cli', self.codex_cli(*rows, config=config, **other))[1]
+        self.assertIn('rule seen in Codex 0.180.0, not confirmed for this client', out)
+        asked = ('--surface', 'codex-review', '--effort', 'xhigh')
+        record = self.probe(*asked, rows=rows, config=config, **other)
+        self.assertEqual((record['result'], record['reasons']), ('INCOMPLETE', ['effort-adjusted-unconfirmed']))
+        record = self.probe(*asked, rows=rows, config=config)
+        self.assertEqual(record['result'], 'FAIL')
+        self.assertIn('effort-adjusted', record['reasons'])
+
+    def test_files_alone_name_the_managed_layer_they_cannot_see(self):
+        self.codex_config(f'model = "{MODEL}"\n')
+        self.assertEqual(self.check('codex')['visibility_limits'], ['managed-settings-unobserved'])
+        out = self.main('check', '--provider', 'codex', '--cwd', self.project)[1]
+        self.assertIn('Not visible from here: managed device settings', out)
+        self.assertEqual(self.probe()['visibility_limits'], [])
+
     def test_spawn_request_competes_with_the_agent_definition(self):
         argv = ('--surface', 'codex-spawn', '--agent', 'helper', '--agent-model', MODEL, '--agent-effort', 'high')
         definition = self.write(self.home / '.codex/agents/helper.toml', 'name = "helper"\n')
@@ -315,6 +341,38 @@ class ClaudeChecks(Integration):
         self.claude_settings({'env': {'CLAUDE_CODE_EFFORT_LEVEL': 'low'}})
         record = self.check('claude', '--model', MODEL, '--effort', 'high', *known)
         self.assertEqual(record['reasons'], ['requested-effort-not-effective'])
+
+    def test_an_effort_adjustment_is_certain_from_a_cap_or_a_current_catalog_only(self):
+        asked = ('--model', MODEL, '--effort', 'high')
+        dated = catalog(MODEL, efforts=['low'])
+        undated = {key: value for key, value in dated.items() if key != 'observed_at'}
+        record = self.check('claude', *asked, *self.supplied(undated))
+        self.assertEqual(record['result'], 'INCOMPLETE')
+        self.assertIn('effort-adjusted-unconfirmed', record['reasons'])
+        self.assertNotIn('effort-adjusted', record['reasons'])
+        self.assertEqual(record['effective']['adjusted_effort_basis'], 'catalog')
+        out = self.main('check', '--provider', 'claude', '--cwd', self.project, *asked, *self.supplied(undated))[1]
+        self.assertIn('Effort after client adjustment: low (not confirmed', out)
+        self.assertNotIn('would change the effort', out)
+        record = self.check('claude', *asked, *self.supplied(dated))
+        self.assertEqual((record['result'], record['reasons']), ('FAIL', ['effort-adjusted']))
+        # A visible cap does not depend on the catalog, so it stays a failure with a stale one.
+        self.claude_settings({'maxEffortLevel': 'low'})
+        listed = {key: value for key, value in catalog(MODEL).items() if key != 'observed_at'}
+        record = self.check('claude', *asked, *self.supplied(listed))
+        self.assertEqual((record['result'], record['effective']['adjusted_effort_basis']), ('FAIL', 'settings-cap'))
+        self.assertIn('effort-adjusted', record['reasons'])
+        out = self.main('check', '--provider', 'claude', '--cwd', self.project, *asked, *self.supplied(listed))[1]
+        self.assertIn('capped by maxEffortLevel', out)
+        self.assertNotIn('See the provider configuration', out)
+
+    def test_layers_that_files_cannot_show_are_named_in_text(self):
+        known = self.supplied(catalog(MODEL))
+        record = self.check('claude', '--model', MODEL, *known)
+        self.assertEqual(record['result'], 'READY')
+        self.assertIn('managed-settings-unobserved', record['visibility_limits'])
+        out = self.main('check', '--provider', 'claude', '--cwd', self.project, '--model', MODEL, *known)[1]
+        self.assertIn('Not visible from here: managed device settings, launch flags, account access', out)
 
     def test_automatic_effort_is_an_accepted_request(self):
         argv = ('--model', MODEL, '--effort', 'auto', *self.supplied(catalog(MODEL)))
@@ -636,6 +694,25 @@ class ScopeAndPolicy(Integration):
         kept = self.write(self.root / 'selection.json', json.dumps(record))
         seen = self.write(self.root / 'observation.json', {})
         self.assertEqual(self.main('verify', '--selection', kept, *argv, '--observation', seen)[0], 3)
+        self.assertFalse((self.root / 'ran').exists())
+
+    def test_native_review_holds_an_unresolved_or_invalid_review_model_setting(self):
+        cases = {'review-model-setting-unverified': 'profile = "named"\n[profiles.named]\nreview_model = "review-b"\n',
+                 'review-config-value-invalid': 'review_model = "not a plain name"\n'}
+        for reason, config in cases.items():
+            with self.subTest(reason):
+                argv = self.review(config)
+                code, out, err = self.main('select', *argv)
+                record = json.loads(out)
+                self.assertEqual((code, record['decision'], record['reasons']), (3, 'INCOMPLETE', [reason]))
+                self.assertEqual((record['selected'], record['digests'], 'binding' in record), (None, None, False))
+                self.assertIn('owner must', err)
+                self.assertNotIn('To apply this plan', err)
+                self.assertNotIn('review-b', out + err)
+                for flags in ((), ('--json',)):
+                    code, out, _ = self.main('preview', *argv, *flags)
+                    self.assertEqual(code, 3)
+                    self.assertIn(reason, out)
         self.assertFalse((self.root / 'ran').exists())
 
     def test_native_review_accepts_no_or_the_same_review_model_setting(self):

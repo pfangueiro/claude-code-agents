@@ -90,6 +90,14 @@ TOKEN = re.compile(r'[a-z0-9][a-z0-9._-]{0,63}')
 COMPONENT = re.compile(r'[a-z][a-z0-9_]{0,63}')
 LABEL = re.compile(r'[A-Za-z0-9][A-Za-z0-9 ._:+-]{0,63}')
 REVIEW_CONFLICT = 'review-model-override-conflict'
+REVIEW_UNVERIFIED = 'review-model-setting-unverified'
+REVIEW_INVALID = 'review-config-value-invalid'
+REVIEW_HOLDS = (REVIEW_CONFLICT, REVIEW_UNVERIFIED, REVIEW_INVALID)
+# Why an adjusted effort differs. A visible cap is binding without a catalog. A catalog basis is
+# only as current as the catalog, and a version rule holds only for the client version it names.
+CAP_BASES = ('settings-cap', 'settings-cap-and-catalog')
+VERSION_RULE = re.compile(r'codex-(\d+\.\d+\.\d+)-rule')
+CURRENT = ('current', 'fetched-now')
 EXIT = {'READY': 0, 'PLAN_READY': 0, 'INHERIT': 0, 'PASS': 0, 'FAIL': 1, 'INCOMPLETE': 3}
 
 FAILURES = {
@@ -132,6 +140,9 @@ GAPS = {
                                 'support is unknown.',
     'effort-unsupported-unconfirmed': 'The catalog does not list this effort, but the catalog is not '
                                       'known to be current.',
+    'effort-adjusted-unconfirmed': 'The client may change the effort you asked for. That rests on a '
+                                   'catalog that is not known to be current, or on a rule seen in '
+                                   'another client version. Refresh the catalog or choose a listed effort.',
     'effort-support-unknown': 'The catalog does not say which efforts this model supports.',
 }
 # A Claude --probe reports the client version only, so it is never offered as a catalog source.
@@ -153,6 +164,8 @@ NOTES = {
     'session-model-differs': 'The active session model differs from the model this run would request.',
     'fallback-configured': 'A fallback is configured, so another model may answer.',
     'client-adjusts-effort': 'The client would adjust the configured effort.',
+    'client-may-adjust-effort': 'The client may adjust the configured effort. This is inferred and was '
+                                'not confirmed for this client version or catalog.',
     'controller-policy-separate': 'The persistent controller applies a model policy only after a '
                                   'separate owner opt-in. This check does not read or change it.',
 }
@@ -195,7 +208,15 @@ WARNING_HELP = {
     'environment-conflict': 'The shell and the settings disagree about a model variable.',
     'custom-endpoint-configured': 'A custom endpoint is configured, so models may differ.',
     'custom-provider': 'A custom provider is configured, so the catalog may not describe it.',
+    'effort-cap-configured': 'A maxEffortLevel setting limits the effort.',
+    'effort-capped': 'The maxEffortLevel setting lowers this effort.',
+    'effort-cap-uncertain': 'The maxEffortLevel settings disagree or name an unknown level, so the '
+                            'effort is not settled.',
 }
+# Layers that this method cannot see. They are named in text and never block READY on their own.
+VISIBILITY = {'managed-settings-unobserved': 'managed device settings',
+              'launch-flags-unobserved': 'launch flags',
+              'account-access-unobserved': 'account access'}
 LIMITATIONS = (
     'No model turn was run. This result is not evidence of which model answers.',
     'A provider can reroute or fall back during a run. Check the finished run with verify.',
@@ -325,6 +346,7 @@ REPORT_FIELDS = {
     'configured_model': _safe_model, 'review_model': _safe_model, 'alias': _safe_model,
     'agent_model': _safe_model, 'adjusted_effort': _token, 'provider_id': _safe_label, 'auth_class': _token,
     'allowlisted': lambda value: inputs._bool(value, 'allowlisted'),
+    'adjusted_effort_basis': _token, 'visibility_limits': lambda value: _items(_token, value),
 }
 NON_NULL = ('model_source', 'effort_source', 'warnings', 'fallback', 'config_digest', 'control')
 
@@ -342,6 +364,7 @@ def clean_report(raw) -> tuple[dict, bool]:
     report['control'] = report['control'] or 'unknown'
     report['warnings'] = report['warnings'] or []
     report['fallback'] = report['fallback'] or []
+    report['visibility_limits'] = report['visibility_limits'] or []
     return report, is_valid
 
 
@@ -431,7 +454,24 @@ def availability_of(model: str | None, catalog: dict | None) -> str:
     return {True: 'hidden', False: 'listed', None: 'visibility-unknown'}[entry['hidden']]
 
 
-def _request_findings(options: dict, requested: dict, report: dict) -> tuple[list, list, list]:
+def is_adjustment_confirmed(report: dict, freshness: str) -> bool:
+    """Whether the adjusted effort is certain for this client. A visible cap always is. Anything
+    inferred needs a current catalog, and a version rule also needs that exact client version."""
+    basis = report['adjusted_effort_basis']
+    if basis in CAP_BASES:
+        return True
+    rule = VERSION_RULE.fullmatch(basis or '')
+    return freshness in CURRENT and (rule is None or rule[1] == report['client_version'])
+
+
+def visibility_limits(report: dict) -> list[str]:
+    """Codes of the layers this result could not see, from either provider, without repeats."""
+    return list(dict.fromkeys(code for code in report['visibility_limits'] + report['warnings']
+                              if code in VISIBILITY))
+
+
+def _request_findings(options: dict, requested: dict, report: dict,
+                      freshness: str) -> tuple[list, list, list]:
     failures, gaps, notes = [], [], []
     model, effort = requested['model'], requested['effort']
     if model is None:
@@ -455,10 +495,13 @@ def _request_findings(options: dict, requested: dict, report: dict) -> tuple[lis
     if options['review_model'] and options['surface'] != 'codex-review':
         notes.append('review-model-not-used')
     if report['adjusted_effort'] not in (None, report['effort']):
+        is_confirmed = is_adjustment_confirmed(report, freshness)
         if effort is None:
-            notes.append('client-adjusts-effort')
-        else:
+            notes.append('client-adjusts-effort' if is_confirmed else 'client-may-adjust-effort')
+        elif is_confirmed:
             failures.append('effort-adjusted')
+        else:
+            gaps.append('effort-adjusted-unconfirmed')
     if options['session_model'] and report['model'] and options['session_model'] != report['model']:
         notes.append('session-model-differs')
     if options['surface'] == 'delivery-controller':
@@ -492,7 +535,7 @@ def _catalog_findings(report: dict, freshness: str) -> tuple[list, list, list]:
         if entry['efforts'] is None:
             gaps.append('effort-support-unknown')
         elif effort not in entry['efforts']:
-            if freshness in ('current', 'fetched-now'):
+            if freshness in CURRENT:
                 failures.append('effort-unsupported')
             else:
                 gaps.append('effort-unsupported-unconfirmed')
@@ -528,7 +571,7 @@ def build_check(options: dict, *, observed_at=None, now=None) -> dict:
     freshness = catalog_freshness(catalog, is_probed=options['probe'],
                                   is_supplied=options['catalog'] is not None,
                                   observed_at=observed_at, now=now)
-    failures, more_gaps, notes = _request_findings(options, requested, report)
+    failures, more_gaps, notes = _request_findings(options, requested, report, freshness)
     catalog_failures, catalog_gaps, catalog_notes = _catalog_findings(report, freshness)
     failures += catalog_failures
     gaps += more_gaps + catalog_gaps
@@ -536,8 +579,10 @@ def build_check(options: dict, *, observed_at=None, now=None) -> dict:
     blocking = [code for code in report['warnings'] if not is_informational(code, report, is_fetched)]
     if blocking:
         gaps.append('provider-warnings')
-    effective_keys = ('model', 'model_source', 'effort', 'effort_source', 'adjusted_effort', 'alias',
-                      'configured_model', 'review_model', 'agent_model', 'control')
+    effective_keys = ('model', 'model_source', 'effort', 'effort_source', 'adjusted_effort',
+                      'adjusted_effort_basis', 'alias', 'configured_model', 'review_model', 'agent_model',
+                      'control')
+    is_adjusted = report['adjusted_effort'] not in (None, report['effort'])
     return {
         'schema': CHECK_SCHEMA, 'result': 'FAIL' if failures else 'INCOMPLETE' if gaps else 'READY',
         'reasons': failures + gaps, 'notes': notes + catalog_notes,
@@ -549,7 +594,9 @@ def build_check(options: dict, *, observed_at=None, now=None) -> dict:
         'availability': availability_of(report['model'], catalog),
         'catalog': None if catalog is None else dict(catalog, freshness=freshness, may_be_cached=is_fetched),
         'fallback': report['fallback'], 'advisories': advisories_for(options['provider'], report),
+        'adjustment_confirmed': is_adjustment_confirmed(report, freshness) if is_adjusted else None,
         'provider_warnings': report['warnings'], 'blocking_warnings': blocking,
+        'visibility_limits': visibility_limits(report),
         'provider_id': report['provider_id'], 'auth_class': report['auth_class'],
         'client_version': report['client_version'],
         'config_digest': report['config_digest'], 'limitations': list(LIMITATIONS)}
@@ -579,6 +626,20 @@ def _reason_lines(record: dict) -> list[str]:
                     for code in record['blocking_warnings']]
 
 
+def _adjustment_label(record: dict) -> str:
+    """Why the effort would change and whether that is certain here. Only fixed text and a version."""
+    basis = record['effective']['adjusted_effort_basis']
+    rule = VERSION_RULE.fullmatch(basis or '')
+    if basis in CAP_BASES:
+        return ' (capped by maxEffortLevel)'
+    if rule:
+        seen = f'rule seen in Codex {rule[1]}'
+        return f' ({seen})' if record['adjustment_confirmed'] else f' ({seen}, not confirmed for this client)'
+    if record['adjustment_confirmed']:
+        return ' (inferred from the catalog)'
+    return ' (not confirmed, inferred from a catalog that is not known to be current)'
+
+
 def _configuration_lines(record: dict) -> list[str]:
     effective = record['effective']
     lines = ['Configuration (what the run would request)',
@@ -591,7 +652,7 @@ def _configuration_lines(record: dict) -> list[str]:
     if effective['alias'] and not _is_alias_unresolved(effective):
         lines.append(f'  Alias: {effective["alias"]} is pinned to this model')
     if effective['adjusted_effort'] not in (None, effective['effort']):
-        lines.append(f'  Effort after client adjustment: {effective["adjusted_effort"]}')
+        lines.append(f'  Effort after client adjustment: {effective["adjusted_effort"]}{_adjustment_label(record)}')
     if record['fallback']:
         lines.append(f'  Configured fallback: {", ".join(record["fallback"])}')
     else:
@@ -606,6 +667,9 @@ def render_check(record: dict) -> str:
     lines += _configuration_lines(record)
     lines += ['Evidence (what was checked)', f'  Client version: {record["client_version"] or "not known"}',
               *_catalog_lines(record)]
+    if record['visibility_limits']:
+        unseen = ', '.join(VISIBILITY[code] for code in record['visibility_limits'])
+        lines.append(f'  Not visible from here: {unseen}')
     if record['reasons']:
         lines += ['Needs attention:', *_reason_lines(record)]
     if record['notes'] or record['advisories']:
@@ -732,13 +796,20 @@ REASON_HELP = {
                             'for this host. {invocation} status shows the machine_sha256 to name.',
     REVIEW_CONFLICT: 'This profile sets another review_model, which native Codex review uses first. Its owner '
                      'must remove or align that setting, then renew the evidence file.',
+    REVIEW_UNVERIFIED: 'A named Codex profile sets review_model, and this check cannot compare it with the '
+                       'plan. Native Codex review would use that setting first. Its owner must remove or '
+                       'align it, then renew the evidence file.',
+    REVIEW_INVALID: 'A model setting of this Codex profile or project is not a plain name, so the model that '
+                    'native Codex review would use is unknown. Its owner must correct it, then renew the '
+                    'evidence file.',
 }
 
 
 def review_override(helper, record: dict, request_path) -> str | None:
-    """'conflict' when a nonempty review_model setting of the requested profile and project wins
-    over the selected model in native Codex review, 'unverified' when one exists and cannot be
-    compared, otherwise None. Only local settings are read and the client is never run."""
+    """The reason native Codex review cannot be bound to the selected model, or None. A nonempty
+    review_model setting of the requested profile and project that differs is a conflict. One that
+    cannot be compared, or an unusable configured value, is unresolved. Only local settings are
+    read and the client is never run."""
     request, selected = record.get('request'), record.get('selected')
     is_native_review = (record.get('decision') == 'PLAN_READY' and type(request) is dict
                         and type(selected) is dict and request.get('surface') == 'codex-review')
@@ -752,8 +823,10 @@ def review_override(helper, record: dict, request_path) -> str | None:
                    model=selected['model'], effort=selected['effort'])
     report, _ = inspect_provider(options)
     if report['review_model'] not in (None, selected['model']):
-        return 'conflict'
-    return 'unverified' if 'profile-review-model-unverified' in report['warnings'] else None
+        return REVIEW_CONFLICT
+    if 'profile-review-model-unverified' in report['warnings']:
+        return REVIEW_UNVERIFIED
+    return REVIEW_INVALID if 'config-value-invalid' in report['warnings'] else None
 
 
 def refuse_selection(record: dict, reason: str) -> dict:
@@ -967,11 +1040,8 @@ def _run_policy(args, invocation: str) -> int:
     else:
         record = helper.select(args.request, args.capabilities)
         override = None if current.get('version') == 1 else review_override(helper, record, args.request)
-        if override == 'conflict':
-            record = refuse_selection(record, REVIEW_CONFLICT)
-        elif override == 'unverified':
-            sys.stderr.write('A named Codex profile sets review_model and could not be compared with this '
-                             'plan. Check it before a native review.\n')
+        if override is not None:
+            record = refuse_selection(record, override)
         if args.command == 'preview':
             preview = build_preview(record, current)
             _print_json(preview) if args.json else print(render_preview(preview, invocation))
@@ -980,8 +1050,8 @@ def _run_policy(args, invocation: str) -> int:
         sys.stderr.write('This is a plan to keep. Nothing was run.\n')
         if record.get('mode') == 'preview':
             sys.stderr.write('The request is preview only, so this record cannot bind or verify a run.\n')
-        if REVIEW_CONFLICT in (record.get('reasons') or []):
-            sys.stderr.write(REASON_HELP[REVIEW_CONFLICT] + '\n')
+        sys.stderr.write(''.join(f'{REASON_HELP[code]}\n' for code in REVIEW_HOLDS
+                                 if code in (record.get('reasons') or [])))
         sys.stderr.write(''.join(f'{line}\n' for line in launch_guidance(record, invocation)))
     if current.get('version') == 1:
         sys.stderr.write('A version 1 policy is in use, so model_policy.py handled this command.\n')

@@ -297,6 +297,58 @@ class Decision(Base):
         self.report(catalog=catalog(**{'model-a': entry(efforts=None)}))
         self.assertEqual(self.probed()['reasons'], ['effort-support-unknown'])
 
+    def test_an_adjusted_effort_fails_only_when_its_basis_is_certain(self):
+        stale, rule = catalog('cached'), 'codex-0.180.0-rule'
+        cases = {
+            'current catalog': ({'adjusted_effort_basis': 'catalog'}, 'FAIL'),
+            'stale catalog': ({'adjusted_effort_basis': 'catalog', 'catalog': stale}, 'INCOMPLETE'),
+            'unlabelled and stale': ({'catalog': stale}, 'INCOMPLETE'),
+            'cap': ({'adjusted_effort_basis': 'settings-cap', 'catalog': stale}, 'FAIL'),
+            'cap then catalog': ({'adjusted_effort_basis': 'settings-cap-and-catalog', 'catalog': stale}, 'FAIL'),
+            'rule of this version': ({'adjusted_effort_basis': rule, 'client_version': '0.180.0'}, 'FAIL'),
+            'rule of another version': ({'adjusted_effort_basis': rule, 'client_version': '0.181.0'}, 'INCOMPLETE'),
+            'rule without a version': ({'adjusted_effort_basis': rule, 'client_version': None}, 'INCOMPLETE'),
+        }
+        for name, (changes, result) in cases.items():
+            with self.subTest(name):
+                self.report(adjusted_effort='low', **changes)
+                record = self.probed('--effort', 'high')
+                self.assertEqual(record['result'], result)
+                reason = 'effort-adjusted' if result == 'FAIL' else 'effort-adjusted-unconfirmed'
+                self.assertIn(reason, record['reasons'])
+                self.assertEqual('effort-adjusted' in record['reasons'], result == 'FAIL')
+                self.assertEqual(record['effective']['adjusted_effort_basis'], changes.get('adjusted_effort_basis'))
+
+    def test_an_inherited_adjustment_is_stated_as_fact_only_for_the_version_of_its_rule(self):
+        for version, note in (('0.180.0', 'client-adjusts-effort'), ('0.181.0', 'client-may-adjust-effort'),
+                              (None, 'client-may-adjust-effort')):
+            with self.subTest(version):
+                self.report(adjusted_effort='low', adjusted_effort_basis='codex-0.180.0-rule', client_version=version)
+                record = self.probed()
+                self.assertEqual((record['result'], record['notes']), ('READY', ['inherited', note]))
+                out = self.run_main('check', '--provider', 'codex', '--probe', '--cli', self.cli)[1]
+                self.assertIn('rule seen in Codex 0.180.0', out)
+                self.assertEqual('not confirmed' in out, version != '0.180.0')
+
+    def test_a_settled_alias_and_fixed_visibility_limits_do_not_block_ready(self):
+        limits = ['managed-settings-unobserved', 'launch-flags-unobserved', 'account-access-unobserved']
+        self.report(warnings=['alias-follows-parent-model', *limits])
+        record = self.probed()
+        self.assertEqual((record['result'], record['blocking_warnings']), ('READY', []))
+        self.assertEqual(record['visibility_limits'], limits)
+        self.report(visibility_limits=limits[:1], warnings=limits[:2])
+        self.assertEqual(self.probed()['visibility_limits'], limits[:2])
+        out = self.run_main('check', '--provider', 'codex', '--probe', '--cli', self.cli)[1]
+        self.assertIn('Not visible from here: managed device settings, launch flags', out)
+        self.report()
+        self.assertEqual(self.probed()['visibility_limits'], [])
+        self.assertNotIn('Not visible', self.run_main('check', '--provider', 'codex', '--probe', '--cli', self.cli)[1])
+        self.report(adjusted_effort='low', adjusted_effort_basis=SENTINEL.upper(), visibility_limits=['Bad Value'])
+        code, out, err = self.run_main('check', '--provider', 'codex', '--json')
+        self.assertEqual((code, json.loads(out)['visibility_limits']), (3, []))
+        self.assertIn('provider-report-invalid', json.loads(out)['reasons'])
+        self.assertNotIn(SENTINEL.upper(), out + err)
+
     def test_provider_problems_are_incomplete_and_withhold_private_text(self):
         cases = {
             'raises': ('raise', 'provider-inspection-failed'),
@@ -400,11 +452,13 @@ class Presentation(Base):
         self.report(model=name, adjusted_effort='low', fallback=['model-b'], warnings=['config-unreadable'],
                     catalog=catalog('cached', default='model-z', **{name: entry(upgrade='model-z')}))
         code, out, _ = self.run_main('check', '--provider', 'codex', '--effort', 'high')
-        self.assertEqual(code, 1)
-        for expected in ('Model preflight: FAIL (no model turn was run)', f'Model: {name} (from user-config)',
-                         'You asked for effort: high', 'Effort after client adjustment: low', 'freshness not-current',
+        self.assertEqual(code, 3)  # a stored catalog cannot make the adjustment certain
+        self.assertNotIn('[effort-adjusted]', out)
+        for expected in ('Model preflight: INCOMPLETE (no model turn was run)', f'Model: {name} (from user-config)',
+                         'You asked for effort: high', 'Effort after client adjustment: low (not confirmed',
+                         'freshness not-current',
                          'Catalog default: model-z (not necessarily the latest)', 'Supported efforts: low, high',
-                         'Offered upgrade: model-z', 'Configured fallback: model-b', '[effort-adjusted]',
+                         'Offered upgrade: model-z', 'Configured fallback: model-b', '[effort-adjusted-unconfirmed]',
                          '[config-unreadable]', 'sign-in type not verified',
                          'billing were not checked', 'reroute or fall back'):
             self.assertIn(expected, out)
@@ -423,6 +477,12 @@ class Presentation(Base):
         self.assertEqual(code, 3)
         self.assertIn('separate owner opt-in', out)
         self.assertIn('active session model differs', out)
+        texts = {**self.module.FAILURES, **self.module.GAPS, **self.module.NOTES, **self.module.WARNING_HELP,
+                 **self.module.REASON_HELP, **self.module.VISIBILITY}
+        for code in ('effort-adjusted-unconfirmed', 'client-may-adjust-effort', 'effort-capped',
+                     'effort-cap-configured', 'effort-cap-uncertain', 'managed-settings-unobserved',
+                     'review-model-setting-unverified', 'review-config-value-invalid'):
+            self.assertIn(code, texts)
 
 
 class Policy(Base):
