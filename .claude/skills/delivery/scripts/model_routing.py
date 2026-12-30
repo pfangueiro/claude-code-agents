@@ -311,9 +311,9 @@ def _executable_digests(path: str) -> dict:
                                            str(info.st_ino), str(info.st_size))}
 
 
-def _settings_digest(label: str, directory: str, names) -> str:
-    """One digest over the resolved directory and its named settings files. A missing file
-    is recorded as absent. A symlinked, unreadable or irregular one is refused."""
+def _settings_states(directory: str, names) -> tuple[str, list]:
+    """(resolved directory, one state per named settings file). A missing file is recorded
+    as absent. A symlinked, unreadable or irregular one is refused."""
     resolved = os.path.realpath(directory)
     if not os.path.isdir(resolved):
         raise InputError('path', 'settings directory is not a directory')
@@ -327,7 +327,25 @@ def _settings_digest(label: str, directory: str, names) -> str:
             raise InputError('file', 'settings must not be reached through a symlink')
         raw = inputs._read_regular(path, 'settings', MAX_SETTINGS_BYTES)
         states.append(hashlib.sha256(raw).hexdigest())
+    return resolved, states
+
+
+def _settings_digest(label: str, directory: str, names) -> str:
+    """One digest over the resolved directory and its named settings files."""
+    resolved, states = _settings_states(directory, names)
     return _text_digest(label, resolved, *names, *states)
+
+
+def _shares_workspace_settings(provider: str, cwd: str, repo: str) -> bool:
+    """Whether a controller worktree holds exactly the workspace model settings of the stable
+    repository checkout. Each named file must be absent on both sides or a regular file with
+    the same bytes. A symlink, an unreadable file or a missing directory is a difference."""
+    try:
+        names = WORKSPACE_SETTINGS[provider]
+        return (_settings_states(inputs._abs_path(cwd, 'cwd'), names)[1]
+                == _settings_states(inputs._abs_path(repo, 'repo'), names)[1])
+    except (InputError, OSError):
+        return False
 
 
 def _environment_digest(provider: str) -> str:
@@ -865,10 +883,21 @@ def _record(now, state: dict) -> dict:
 
 
 def _plan(record: dict, state: dict, request: dict, request_sha: str, evidence,
-          evidence_sha, now) -> dict:
-    """Fill one record from validated inputs. The scope is recomputed here on every call."""
+          evidence_sha, now, repo=None) -> dict:
+    """Fill one record from validated inputs. The scope is recomputed here on every call.
+
+    ``repo`` is given by the controller alone. Evidence that does not match the exact
+    working directory may then match the scope of that stable repository checkout, but only
+    while the worktree holds the same workspace model settings. Everything else in the scope
+    is recomputed either way, so the proof requirements are unchanged."""
+    paths = request['scope']
     current = scope(provider=request['provider'], profile_id=request['profile_id'],
-                    home=state['home'], **request['scope'])
+                    home=state['home'], **paths)
+    if (repo is not None and evidence is not None
+            and evidence['scope_sha256'] != current['scope_sha256']
+            and _shares_workspace_settings(request['provider'], paths['cwd'], repo)):
+        current = scope(provider=request['provider'], profile_id=request['profile_id'],
+                        home=state['home'], **dict(paths, cwd=repo))
     scope_sha = current['scope_sha256']
     summary = {key: request[key] for key in REQUEST_SUMMARY}
     record.update(mode=request['mode'],
@@ -918,7 +947,7 @@ def select(request_path, evidence_path=None, *, home=None, now=None) -> dict:
 
 
 def controller_plan(*, provider, role, profile_id, config_dir, executable, cwd, task_id,
-                    source, home=None, now=None) -> dict:
+                    source, repo=None, home=None, now=None) -> dict:
     """Plan for one controller dispatch. INHERIT unless the owner policy is an active version
     2 policy that opts this provider and role in. Then the plan is strict for every profile
     of that pair, at the opted-in risk class, and PLAN_READY carries the launch binding.
@@ -929,7 +958,13 @@ def controller_plan(*, provider, role, profile_id, config_dir, executable, cwd, 
     owner-ordered candidate is tried. So is one whose model or effort the provider adapter
     would reject. Only approved candidates of the same route are tried. An owner HOME that
     is a provider configuration directory is refused (home-unsafe) instead of being read as
-    an absent policy."""
+    an absent policy.
+
+    ``repo`` is the stable repository checkout the engine is bound to, or None for exact
+    per-directory matching. The owner can record evidence for that checkout before any
+    worktree exists. It then covers each worktree whose workspace model settings are the same
+    bytes, and no other. The request digest binds both paths, and controller_recheck repeats
+    the comparison before release."""
     now = now or legacy._now()
     try:
         unsafe = _home_conflict(home, config_dir)
@@ -957,9 +992,11 @@ def controller_plan(*, provider, role, profile_id, config_dir, executable, cwd, 
     try:
         inputs._fields(request, REQUEST_KEYS, 'request')
         _validate_core(request, 'request', controller=True)
-        request_sha = inputs.canonical_digest(request)
+        declared = request if repo is None else dict(
+            request, repository=inputs._abs_path(repo, 'request.repository'))
+        request_sha = inputs.canonical_digest(declared)
         target = evidence_path(provider, profile_id, home=home)
-    except InputError:
+    except (InputError, TypeError):
         return dict(record, mode='enforce', reasons=['request-invalid'])
     evidence = evidence_sha = None
     if os.path.lexists(target):
@@ -968,7 +1005,7 @@ def controller_plan(*, provider, role, profile_id, config_dir, executable, cwd, 
                                                                validate_evidence)
         except InputError:
             return dict(record, mode='enforce', reasons=['capabilities-invalid'])
-    return _plan(record, state, request, request_sha, evidence, evidence_sha, now)
+    return _plan(record, state, request, request_sha, evidence, evidence_sha, now, repo)
 
 
 # ---- verification -------------------------------------------------------------------

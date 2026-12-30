@@ -65,15 +65,19 @@ sys.exit(fake.main(['--fake-provider', 'claude', '--fake-home', home, *args]))
 class OwnerOptIn(harness.ControllerHarness):
     """The whole path from an owner policy to an accepted or held task."""
 
-    def start_plan(self, **behavior):
+    RECIPES = {'A': {'alpha.py': harness.ALPHA}, 'B': {'beta.py': harness.BETA},
+               'A2': {'alpha.py': harness.ALPHA}}
+
+    def start_plan(self, tasks=None, **behavior):
         self.routing = fixtures.load_module()
-        self.entry = self.profile('solo', 'claude', {'recipes': {'A': {'alpha.py': harness.ALPHA}}, **behavior})
+        self.entry = self.profile('solo', 'claude', {'recipes': self.RECIPES, **behavior})
         shim = self.root / 'bin' / 'model-shim.py'
         shim.write_text(SHIM)
         Path(self.entry['executable']).write_text('#!/bin/sh\nexec ' + ' '.join(shlex.quote(part) for part in (
             sys.executable, '-I', '-B', str(shim), str(harness.FAKE_CLI), self.entry['config_dir'])) + ' "$@"\n')
-        self.setup_controller({'alpha': self.check_argv('module', 'alpha', '2')})
-        self.submit('single', [harness.task('A', ['alpha.py'], ['alpha'])])
+        self.setup_controller({'alpha': self.check_argv('module', 'alpha', '2'),
+                               'beta': self.check_argv('module', 'beta', '3')})
+        self.submit('single', tasks or [harness.task('A', ['alpha.py'], ['alpha'])])
 
     def owner_policy(self, *, proof='request', effort='high', active=True):
         home = self.root / 'home'
@@ -88,10 +92,11 @@ class OwnerOptIn(harness.ControllerHarness):
                                               'capabilities': [fixtures.TAG]}]}}
         return fixtures.write_private(home / '.config' / 'sdlc' / 'model-policy.json', policy)
 
-    def owner_evidence(self):
-        """What the owner records for the task worktree the controller already created."""
+    def owner_evidence(self, cwd=None):
+        """What the owner records for the task worktree the controller already created, or
+        for ``cwd`` (the repository checkout, before any worktree exists)."""
         home = self.root / 'home'
-        cwd = self.ledger(lambda ledger: ledger.task('A'))['binding']['workspace']['path']
+        cwd = str(cwd or self.ledger(lambda ledger: ledger.task('A'))['binding']['workspace']['path'])
         scope = {'provider': 'claude', 'profile_id': 'solo', 'config_dir': self.entry['config_dir'],
                  'executable': self.entry['executable'], 'cwd': cwd}
         with mock.patch.dict(os.environ, self.env, clear=True):
@@ -211,6 +216,67 @@ class OwnerOptIn(harness.ControllerHarness):
         self.assertEqual(self.status()['status']['control'], 'stopped')
         self.expect_cli(0, 'resume')
         self.assert_not_repeated()
+        self.documented_exit_in_an_unchanged_context()
+
+    def documented_exit_in_an_unchanged_context(self):
+        """Reconcile and readmit give no exit while nothing changed. A new plan with new ids does."""
+        self.owner_policy()
+        held = self.run_once()
+        for words in ('plan_current', 'new plan id and new task ids', 'not overridden'):
+            self.assertIn(words, held.stderr)
+        self.assertNotIn('until the owner readmits', held.stderr)
+        epoch = self.status()['status']['epoch']
+        self.expect_cli(0, 'stop')
+        self.cli('reconcile', '--actor', 'fixture-owner')
+        refused = self.cli('readmit', '--plan-id', 'single', '--authority',
+                           str(self.root / 'authority-single.json'), '--actor', 'fixture-owner')
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn('plan_current', refused.stderr)
+        self.assertEqual(self.status()['status']['epoch'], epoch, 'an unchanged context gained an epoch')
+        self.expect_cli(0, 'resume')
+        self.owner_evidence(self.repo)  # stable evidence: the new worktree does not exist yet
+        self.submit('again', [harness.task('A2', ['alpha.py'], ['alpha'])])
+        self.run_once()
+        bound = [row for row in self.sessions() if '--model' in row['argv']]
+        self.assertEqual(len(bound), 2, 'the new plan did not launch under the owner policy')
+        by_task = {row['task_id']: row for row in self.attempts()}
+        self.assertEqual(by_task['A2']['outcome'], 'success')
+        self.assertEqual(len([row for row in self.attempts() if row['task_id'] == 'A']), 1,
+                         'the held task was launched again')
+
+    def test_repository_evidence_covers_every_worktree_of_one_profile(self):
+        self.start_plan([harness.task('A', ['alpha.py'], ['alpha']), harness.task('B', ['beta.py'], ['beta'])])
+        self.owner_policy()
+        self.owner_evidence(self.repo)  # recorded once, before any worktree exists
+        codes = [self.run_once().returncode for _ in range(2)]
+        self.assertEqual(codes[-1], 0, self.run_log[-1]['stderr'])
+        self.assertNotIn(REFUSED, ''.join(row['stderr'] for row in self.run_log))
+        rows = self.attempts()
+        self.assertEqual(sorted(row['task_id'] for row in rows), ['A', 'B'])
+        paths = {self.ledger(lambda ledger, name=name: ledger.task(name))['binding']['workspace']['path']
+                 for name in ('A', 'B')}
+        self.assertEqual(len(paths), 2)
+        bindings = [row['launch']['model_binding'] for row in rows]
+        self.assertEqual({binding['model'] for binding in bindings}, {MODEL})
+        self.assertEqual(len({binding['capabilities_sha256'] for binding in bindings}), 1)
+        self.assertEqual(len({binding['request_sha256'] for binding in bindings}), 2)
+
+    def test_worktree_settings_that_differ_from_the_repository_start_nothing(self):
+        """The base policy guard already holds stray worktree settings before the model layer.
+        StableRepositoryEvidence covers the scope refusal itself."""
+        self.start_plan()
+        self.owner_policy()
+        refused = self.run_once()
+        self.assertEqual(refused.returncode, 2)  # the refused run that creates the worktree
+        self.assertIn(f'the repository checkout {self.repo}', refused.stderr)
+        tree = Path(self.ledger(lambda ledger: ledger.task('A'))['binding']['workspace']['path'])
+        (tree / '.claude').mkdir(exist_ok=True)
+        (tree / '.claude' / 'settings.local.json').write_text('{"model": "other"}')
+        self.owner_evidence(self.repo)
+        done = self.run_once()
+        self.assertEqual(done.returncode, 2, done.stderr)
+        self.assertNotIn('owner model policy selects', done.stderr)
+        self.assertEqual((self.attempts(), self.sessions()), ([], []))
 
 
 engine = inert.engine
@@ -268,6 +334,9 @@ class EngineSeams(unittest.TestCase):
         eng = engine.Engine.__new__(engine.Engine)
         eng.ledger, eng.holds, eng.task_holds, eng.said, eng.jobs = ledger, {}, {}, set(), {}
         eng.dirs, eng.limits = {'attempts': str(self.root)}, {'attempt_seconds': 60}
+        eng.dirs[engine.WORKSPACE_DIR] = str(self.root.parent)
+        eng.repo, eng.common = '/stable/repo', str(self.root / 'common')
+        eng.queries = SimpleNamespace(text=mock.Mock(return_value=eng.common))
         eng.stop_event = threading.Event()
         eng.pool = SimpleNamespace(submit=mock.Mock(return_value='future'))
         return eng
@@ -276,7 +345,7 @@ class EngineSeams(unittest.TestCase):
         """Run _launch_native with scripted controller plans and a held synthetic bootstrap."""
         self.pending = mock.Mock(identity={'pid': 4000})
         self.invocations = []
-        self.patch(engine.models.routing, 'controller_plan', mock.Mock(side_effect=plans))
+        self.planned = self.patch(engine.models.routing, 'controller_plan', mock.Mock(side_effect=plans))
 
         def create(_root, invocation, **_options):
             self.invocations.append(invocation)
@@ -305,6 +374,39 @@ class EngineSeams(unittest.TestCase):
         self.assertEqual(ledger.names(), ['claim', 'launch', 'release'])
         self.pending.release.assert_called_once_with()
         self.assertEqual(dict(self.invocations[0].model_binding), BINDING)
+
+    def test_selection_and_release_name_the_engine_repository_and_the_worktree(self):
+        eng = self.launch(LaunchLedger(), [self.ready(), self.ready()])
+        self.assertEqual(self.planned.call_count, 2, 'the plan was not recomputed before release')
+        for call in self.planned.call_args_list:
+            self.assertEqual((call.kwargs['repo'], call.kwargs['cwd']), ('/stable/repo', str(self.root)))
+        eng.queries.text.assert_called_with(str(self.root), 'rev-parse', '--path-format=absolute',
+                                            '--git-common-dir')
+
+    def test_only_a_managed_worktree_of_this_repository_gets_the_stable_scope(self):
+        eng = self.engine_for(LaunchLedger())
+        tree = str(self.root)
+        self.assertEqual(eng._model_repo(tree), '/stable/repo')
+        link = self.root.parent / f'{self.root.name}-link'
+        link.symlink_to(self.root)
+        self.addCleanup(link.unlink)
+        self.assertIsNone(eng._model_repo(str(link)), 'a symlinked worktree was trusted')
+        self.assertIsNone(eng._model_repo(str(self.root.parent)), 'the workspace root itself was trusted')
+        eng.dirs[engine.WORKSPACE_DIR] = self.locator
+        self.assertIsNone(eng._model_repo(tree), 'a directory outside the managed workspaces was trusted')
+        eng.dirs[engine.WORKSPACE_DIR] = str(self.root.parent)
+        for answer in (str(self.root / 'other-common'), '', engine.EngineError('query_failed')):
+            eng.queries.text = mock.Mock(side_effect=[answer])
+            self.assertIsNone(eng._model_repo(tree), 'a worktree of another repository was trusted')
+
+    def test_refusal_names_where_evidence_is_read(self):
+        self.launch(LaunchLedger(), [self.DENIED])
+        self.assertIn('the repository checkout /stable/repo', ' '.join(self.said))
+        self.said.clear()
+        self.patch(engine.Engine, '_model_repo', lambda _self, _path: None)
+        self.launch(LaunchLedger(), [self.DENIED])
+        self.assertNotIn('/stable/repo', ' '.join(self.said))
+        self.assertIsNone(self.planned.call_args.kwargs['repo'])
 
     def test_refusal_reaches_no_claim_and_names_candidate_reasons(self):
         ledger = LaunchLedger()
@@ -408,6 +510,10 @@ class EngineSeams(unittest.TestCase):
                 self.assertEqual(eng._model_repeat_held(view, 'implement'), held)
                 self.assertFalse(eng._model_repeat_held(view, 'review'))
                 self.assertEqual(eng.task_holds, {'T': UNRESOLVED} if held else {})
+        said = ' '.join(self.said)
+        for words in ('plan_current', 'new plan id and new task ids', 'not overridden', 'never after a change'):
+            self.assertIn(words, said)
+        self.assertNotIn('until the owner readmits', said)
 
     def test_mismatch_stops_before_either_acceptance_path(self):
         self.patch(engine, '_lifecycle_gap', lambda _kind, _locator: None)

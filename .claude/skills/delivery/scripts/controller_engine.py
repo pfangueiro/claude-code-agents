@@ -75,7 +75,13 @@ A finished run passes the identity gate before its commit or verdict is accepted
 recovery (``model_identity_unverified``). A released strict attempt that was lost or is not
 proven blocks another session of that task and role in the same context epoch
 (``model_attempt_unresolved``). That hold is derived from the attempt row itself, so no crash
-falls between closing and holding. Only an explicit reconcile plus readmit, or a new plan, ends it.
+falls between closing and holding. Nothing releases it in an unchanged context, STOP and resume
+included, so an opted-in pair gives up the inherited retry after a STOP, timeout, quota or
+authentication failure. The exit there is to resolve the open effects, resume and submit a new
+approved plan with new plan and task ids. Reconcile plus readmit ends it only when the policy or
+identity really changed and left the plan stale. Changing settings to get past it is not an exit.
+Capability evidence may be recorded for the repository checkout itself. It covers a managed
+worktree of this repository whose workspace model settings are the same bytes (_model_repo).
 Limits: same-user trust; no OS sandbox, distributed lock or exactly-once; native quota
 and cost are only observed, as is the model without an opt-in; worktrees are kept: recover, STOP and idle never remove
 one, only the explicit operator cleanup_workspaces entrypoint removes the clean managed
@@ -2238,9 +2244,27 @@ class Engine:
             return False
         self._hold_task(view['id'], models.UNRESOLVED)
         self.say(f"INCOMPLETE: task {view['id']}: attempt {earlier} was launched under the owner model policy "
-                 f'without a proven result; no new {role} session until the owner readmits the plan under a '
-                 'reconciled context or submits a new one')
+                 f'without a proven result, so no new {role} session starts for this task in this plan and '
+                 'stop, resume or a new run does not change that. With the policy and identity unchanged, '
+                 'reconcile and readmit refuse (plan_current). Resolve the open effects, resume if stopped, '
+                 'then submit a new approved plan with a new plan id and new task ids. The current plan is '
+                 'not overridden and its accepted results are not carried over. Readmit applies only after '
+                 'a real policy or identity change left this plan stale, never after a change made to pass '
+                 'this hold')
         return True
+
+    def _model_repo(self, workspace):
+        """The stable repository checkout whose capability evidence may cover ``workspace``, or
+        None for exact per-directory evidence. Only a symlink-free directory inside the managed
+        workspace root that Git reports as a worktree of this repository qualifies."""
+        root = os.path.realpath(self.dirs[WORKSPACE_DIR])
+        if os.path.realpath(workspace) != workspace or not workspace.startswith(root + os.sep):
+            return None
+        try:
+            common = self.queries.text(workspace, 'rev-parse', '--path-format=absolute', '--git-common-dir')
+        except (EngineError, process.ProcessError, OSError):
+            return None
+        return self.repo if common and os.path.realpath(common) == os.path.realpath(self.common) else None
 
     def _model_selection(self, view, role, profile, request):
         """(allowed, selection or None to inherit) for the profile already chosen, before any
@@ -2249,9 +2273,12 @@ class Engine:
             selection = models.select(request)
         except models.ModelRefused as err:
             self._hold_task(view['id'], models.REFUSED)
+            scope = (f"the repository checkout {request['repo']}, which covers every worktree with the same "
+                     f"workspace model settings, or for {request['cwd']} alone" if request['repo']
+                     else f"{request['cwd']} alone")
             self.say(f"INCOMPLETE: {role} of {view['id']}: the owner model policy gives no selection for "
                      f"profile {profile['id']} in {request['cwd']} ({', '.join(err.reasons)}); no attempt was "
-                     'used, and a new run reads the policy and evidence again')
+                     f'used, and a new run reads the policy and evidence again. Evidence is read for {scope}')
             return False, None
         if selection is not None:
             binding = selection['binding']
@@ -2266,7 +2293,8 @@ class Engine:
         only waits. A refused selection claims nothing; any later refusal closes the attempt."""
         if self._model_repeat_held(view, role):
             return False
-        request = models.request_for(profile, role, view)
+        request = models.request_for(profile, role, view,
+                                     self._model_repo(view['binding']['workspace']['path']))
         allowed, selection = self._model_selection(view, role, profile, request)
         if not allowed:
             return False

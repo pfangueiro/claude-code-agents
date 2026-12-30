@@ -927,6 +927,112 @@ class ControllerPlanning(RoutingFixture):
             self.assertNotIn('binding', plan)
 
 
+class StableRepositoryEvidence(RoutingFixture):
+    """Evidence recorded for the stable repository checkout before any worktree exists."""
+    proof = 'request'
+    SETTINGS = '.claude/settings.json'
+
+    def setUp(self):
+        super().setUp()
+        self.settings(self.cwd, '{"model": "repo"}')
+        self.ready()
+        self.trees = [self.worktree(name) for name in ('tree-one', 'tree-two')]
+
+    def settings(self, directory: Path, text, name=SETTINGS) -> Path:
+        path = directory / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(text)
+        return path
+
+    def worktree(self, name) -> Path:
+        tree = self.private_dir(self.root / name)
+        self.settings(tree, '{"model": "repo"}')
+        return tree
+
+    def stable(self, tree, **changes) -> dict:
+        return self.plan(cwd=str(tree), repo=str(self.cwd), **changes)
+
+    def assert_mismatch(self, plan):
+        self.assertEqual((plan['decision'], plan['reasons']),
+                         ('INCOMPLETE', ['evidence-scope-mismatch']))
+
+    def test_one_evidence_file_covers_two_worktrees_with_the_same_settings(self):
+        plans = [self.stable(tree) for tree in self.trees]
+        self.assertEqual([plan['decision'] for plan in plans], ['PLAN_READY', 'PLAN_READY'])
+        first, second = (plan['binding'] for plan in plans)
+        self.assertNotEqual(first['request_sha256'], second['request_sha256'])
+        self.assertEqual(first['capabilities_sha256'], second['capabilities_sha256'])
+        for tree, plan in zip(self.trees, plans):
+            check = self.routing.controller_recheck(
+                plan['binding'], home=self.home, **self.dispatch(cwd=str(tree), repo=str(self.cwd)))
+            self.assertEqual((check['outcome'], check['reasons']), ('PASS', []))
+
+    def test_without_the_engine_repository_the_directory_stays_exact(self):
+        self.assert_mismatch(self.plan(cwd=str(self.trees[0])))
+        exact = self.plan()
+        self.assertEqual(exact['decision'], 'PLAN_READY')
+        self.assertNotEqual(exact['binding']['request_sha256'],
+                            self.plan(repo=str(self.cwd))['binding']['request_sha256'],
+                            'the request digest does not bind the stable repository')
+
+    def test_attended_request_cannot_name_a_repository(self):
+        request = self.request()
+        request['scope']['repo'] = str(self.cwd)
+        self.attended_evidence()
+        record = self.routing.select(self.write_request(request), self.work / 'evidence.json',
+                                     home=self.home)
+        self.assertEqual((record['decision'], record['reasons']), ('INCOMPLETE', ['request-invalid']))
+
+    def test_differing_missing_or_symlinked_settings_are_never_covered(self):
+        tree, local = self.trees[0], '.claude/settings.local.json'
+        cases = {'content differs': lambda: self.settings(tree, '{"model": "other"}'),
+                 'missing in the worktree': lambda: (tree / self.SETTINGS).unlink(),
+                 'only in the worktree': lambda: self.settings(tree, '{}', local),
+                 'symlink to equal bytes': lambda: (tree / local).symlink_to(tree / self.SETTINGS),
+                 'worktree absent': lambda: shutil.rmtree(tree)}
+        for label, change in cases.items():
+            with self.subTest(label):
+                shutil.rmtree(tree, ignore_errors=True)
+                self.trees[0] = tree = self.worktree('tree-one')
+                self.assertEqual(self.stable(tree)['decision'], 'PLAN_READY')
+                change()
+                self.assertNotEqual(self.stable(tree)['decision'], 'PLAN_READY')
+        self.assertEqual(self.stable(self.trees[1])['decision'], 'PLAN_READY')
+
+    def test_symlinked_repository_settings_cover_nothing(self):
+        (self.cwd / '.claude/settings.local.json').symlink_to(self.cwd / self.SETTINGS)
+        for tree in self.trees:
+            (tree / '.claude/settings.local.json').symlink_to(tree / self.SETTINGS)
+            self.assertEqual(self.stable(tree)['reasons'], ['scope-unknown'])
+
+    def test_drift_between_selection_and_release_is_not_released(self):
+        tree = self.trees[0]
+        dispatch = self.dispatch(cwd=str(tree), repo=str(self.cwd))
+        binding = self.stable(tree)['binding']
+        self.settings(tree, '{"model": "other"}')
+        check = self.routing.controller_recheck(binding, home=self.home, **dispatch)
+        self.assertEqual((check['outcome'], check['reasons']),
+                         ('INCOMPLETE', ['plan-not-reproducible', 'evidence-scope-mismatch']))
+        self.settings(self.cwd, '{"model": "other"}')  # both sides changed alike: still not the evidence
+        check = self.routing.controller_recheck(binding, home=self.home, **dispatch)
+        self.assertEqual(check['reasons'], ['plan-not-reproducible', 'evidence-scope-mismatch'])
+        other = self.routing.controller_recheck(
+            binding, home=self.home, **self.dispatch(cwd=str(self.trees[1]), repo=str(self.cwd)))
+        self.assertNotEqual(other['outcome'], 'PASS', 'a binding was reused for another worktree')
+
+    def test_another_repository_with_equal_settings_is_refused(self):
+        elsewhere = self.worktree('other-repo')
+        self.assert_mismatch(self.plan(cwd=str(self.trees[0]), repo=str(elsewhere)))
+        self.assertEqual(self.plan(cwd=str(self.trees[0]), repo='relative')['reasons'], ['request-invalid'])
+
+    def test_exact_worktree_evidence_still_holds_when_the_settings_differ(self):
+        tree = self.trees[0]
+        self.settings(tree, '{"model": "other"}')
+        self.write_evidence(evidence_fixture(self.routing, self.home, self.scope_args(cwd=str(tree))))
+        self.assertEqual(self.stable(tree)['decision'], 'PLAN_READY')
+        self.assert_mismatch(self.stable(self.trees[1]))
+
+
 class ControllerRecheckAndVerify(RoutingFixture):
     proof = 'request'
 

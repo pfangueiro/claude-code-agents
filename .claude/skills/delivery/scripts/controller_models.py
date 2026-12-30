@@ -18,7 +18,18 @@ Contract
                             "request" claims "requested" only, never a served model or effort.
     needs_owner(row)        whether a closed strict attempt forbids another launch. A released
                             attempt that is lost, or whose identity is unproven, might have run
-                            on another model, so it is never repeated blindly.
+                            on another model, so it is never repeated blindly. An opted-in
+                            pair therefore gives up the inherited retry: a STOP, timeout, quota
+                            or authentication failure of a released attempt ends that task and
+                            role in its plan. Reconcile plus readmit applies only when the
+                            policy or identity really changed and left the plan stale. In an
+                            unchanged context the owner resolves the open effects, resumes and
+                            submits a new approved plan with new plan and task ids.
+
+Evidence scope. The engine passes the stable repository checkout it is bound to (never a
+value from a plan, a task or a worker). Evidence recorded for that checkout covers a managed
+worktree only while its workspace model settings are the same bytes. Evidence recorded for one
+exact worktree keeps working, and differing settings need it.
 
 The binding is kept in the ledger launch record under LAUNCH_KEY, so a strict attempt stays
 recognizable when its files are damaged. The two JSON files in the attempt directory are
@@ -57,12 +68,13 @@ class ModelRefused(Exception):
         self.reasons = reasons
 
 
-def request_for(profile, role, view) -> dict:
-    """The controller_plan arguments of one dispatch on the profile the engine already chose."""
+def request_for(profile, role, view, repo=None) -> dict:
+    """The controller_plan arguments of one dispatch on the profile the engine already chose.
+    ``repo`` is the engine's own repository checkout once it confirmed the worktree, else None."""
     binding = view['binding']
     return {'provider': profile['provider'], 'role': role, 'profile_id': profile['id'],
             'config_dir': profile['config_dir'], 'executable': profile['executable'],
-            'cwd': binding['workspace']['path'], 'task_id': view['id'],
+            'cwd': binding['workspace']['path'], 'repo': repo, 'task_id': view['id'],
             'source': view['result'] if role == 'review' else binding['execution_base']}
 
 
