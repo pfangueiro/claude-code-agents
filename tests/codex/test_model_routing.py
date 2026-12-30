@@ -1,0 +1,537 @@
+"""Executable tests for strict v2 model routing (delivery scripts/model_routing.py).
+
+Disposable HOME and files only. No provider, network, account, controller or real
+configuration is used. Model names are neutral placeholders and nothing ranks them by name.
+Evaluation artifacts are hand-written fixtures for decision testing, not efficacy evidence.
+
+Set MODEL_ROUTING_SCRIPT to test a staged copy that sits beside its sibling scripts. By
+default the repository source is used.
+"""
+from __future__ import annotations
+
+import datetime as dt
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+REPO = Path(__file__).resolve().parents[2]
+SCRIPT = Path(os.environ.get('MODEL_ROUTING_SCRIPT')
+              or REPO / '.claude/skills/delivery/scripts/model_routing.py')
+EXAMPLE = SCRIPT.parent.parent / 'references' / 'model-routing.example.json'
+EVAL_SCHEMA = 'verified-handoff/agent-eval-result/v2'
+GIT_SHA = 'a' * 40
+MODEL_A, MODEL_B = 'vendor-model-a-2026-01', 'vendor-model-b-2026-01'
+HEX64 = re.compile(r'[0-9a-f]{64}')
+BINDING_KEYS = {'model', 'effort', 'policy_sha256', 'request_sha256', 'capabilities_sha256',
+                'selection_sha256', 'proof'}
+
+
+def stamp(offset_seconds: float = 0) -> str:
+    moment = dt.datetime.now(dt.timezone.utc) + dt.timedelta(seconds=offset_seconds)
+    return moment.strftime('%Y-%m-%dT%H:%M:%S.%fZ')
+
+
+def load_module():
+    previous = sys.dont_write_bytecode
+    sys.dont_write_bytecode = True
+    try:
+        spec = importlib.util.spec_from_file_location('model_routing_under_test', SCRIPT)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    finally:
+        sys.dont_write_bytecode = previous
+    return module
+
+
+class RoutingFixture(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.routing = load_module()
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp(prefix='model-routing-')).resolve()
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+        os.chmod(self.root, 0o700)
+        self.home = self.private_dir(self.root / 'home')
+        self.work = self.private_dir(self.root / 'work')
+        self.cwd = self.private_dir(self.root / 'repo')
+        self.config = self.private_dir(self.root / 'profile-one')
+        (self.config / 'settings.json').write_text('{"theme": "dark"}')
+        self.executable = self.root / 'bin' / 'client'
+        self.private_dir(self.executable.parent)
+        self.executable.write_bytes(b'#!/bin/sh\nexit 0\n')
+        os.chmod(self.executable, 0o700)
+        self.policy_file = self.home / '.config' / 'sdlc' / 'model-policy.json'
+
+    @staticmethod
+    def private_dir(path: Path) -> Path:
+        path.mkdir(mode=0o700, parents=True, exist_ok=True)
+        os.chmod(path, 0o700)
+        return path
+
+    def write_private(self, path: Path, data) -> Path:
+        self.private_dir(path.parent)
+        raw = data if isinstance(data, bytes) else json.dumps(data).encode()
+        if path.exists():
+            path.unlink()
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, 'wb') as handle:
+            handle.write(raw)
+        return path
+
+    def evaluation(self, name, model, *, role='implement', effort='high', age=3600) -> dict:
+        raw = json.dumps({'schema': EVAL_SCHEMA, 'outcome': 'PASS', 'reasons': [], 'results': [
+            {'arm': arm, 'task': 'feature-clamp', 'outcome': 'PASS', 'observed_model': model}
+            for arm in ('baseline', 'candidate')]}).encode()
+        path = self.private_dir(self.work / 'evaluations' / name) / 'result.json'
+        path.write_bytes(raw)
+        return {'path': str(path), 'sha256': hashlib.sha256(raw).hexdigest(),
+                'suite': 'delivery-core', 'role': role, 'effort': effort,
+                'evaluated_at': stamp(-age)}
+
+    def candidate(self, name, model, *, provider='claude', effort='high', proof='served',
+                  status='approved', role='implement', age=3600) -> dict:
+        return {'provider': provider, 'model': model, 'effort': effort, 'proof': proof,
+                'status': status,
+                'evaluation': self.evaluation(name, model, role=role, effort=effort, age=age),
+                'approval': ({'by': 'owner', 'at': stamp(-1800), 'cost_reviewed': True}
+                             if status != 'candidate' else None)}
+
+    def policy(self, **changes) -> dict:
+        policy = {'version': 2, 'active': True, 'evidence_max_age_seconds': 3600,
+                  'evaluation_max_age_seconds': 30 * 86400,
+                  'candidates': {'first': self.candidate('first', MODEL_A),
+                                 'second': self.candidate('second', MODEL_B)},
+                  'routes': {'claude': {'implement': {'critical': ['first', 'second']}}},
+                  'controller': {'enforce': [{'provider': 'claude', 'role': 'implement',
+                                              'risk': None}]}}
+        policy.update(changes)
+        return policy
+
+    def write_policy(self, policy=None) -> Path:
+        return self.write_private(self.policy_file,
+                                  self.policy() if policy is None else policy)
+
+    def scope_args(self, **changes) -> dict:
+        args = {'provider': 'claude', 'profile_id': 'profile-one',
+                'config_dir': str(self.config), 'executable': str(self.executable),
+                'cwd': str(self.cwd)}
+        args.update(changes)
+        return args
+
+    def evidence(self, **changes) -> dict:
+        scope = self.routing.scope(home=self.home, **self.scope_args())
+        self.assertEqual(scope['state'], 'ok', scope)
+        models = {name: {'available': True, 'resolves_to': name, 'efforts': ['high']}
+                  for name in (MODEL_A, MODEL_B)}
+        evidence = {'version': 2, 'provider': 'claude', 'profile_id': 'profile-one',
+                    'observed_at': stamp(-60), 'observed_by': 'owner',
+                    'client_version': '9.9.9', 'scope_sha256': scope['scope_sha256'],
+                    'account': 'owner-confirmed', 'billing': 'owner-confirmed',
+                    'model_control': 'per-invocation', 'effort_control': 'per-invocation',
+                    'models': models}
+        evidence.update(changes)
+        return evidence
+
+    def write_evidence(self, evidence=None, profile='profile-one') -> Path:
+        path = self.home / '.config' / 'sdlc' / 'model-evidence' / f'claude.{profile}.json'
+        return self.write_private(path, self.evidence() if evidence is None else evidence)
+
+    def request(self, **changes) -> dict:
+        request = {'version': 2, 'task_id': 'task-1',
+                   'source': {'kind': 'git-sha', 'value': GIT_SHA}, 'declared_by': 'coordinator',
+                   'provider': 'claude', 'role': 'implement', 'risk': 'critical',
+                   'mode': 'enforce', 'profile_id': 'profile-one',
+                   'scope': {'config_dir': str(self.config),
+                             'executable': str(self.executable), 'cwd': str(self.cwd)}}
+        request.update(changes)
+        return request
+
+    def write_request(self, request=None) -> Path:
+        return self.write_private(self.work / 'request.json',
+                                  self.request() if request is None else request)
+
+    def plan(self, **changes) -> dict:
+        args = dict(self.scope_args(), role='implement', task_id='task-1', source=GIT_SHA)
+        args.update(changes)
+        return self.routing.controller_plan(home=self.home, **args)
+
+    def ready(self):
+        self.write_policy()
+        self.write_evidence()
+
+    def observation(self, selection, **changes) -> Path:
+        selected = selection['selected']
+        data = {'version': 2, 'selection_sha256': selection['digests']['selection_sha256'],
+                'provider': 'claude', 'observed_by': 'host',
+                'requested_model': selected['model'], 'requested_effort': selected['effort'],
+                'adjusted_effort': selected['effort'], 'observed_model': selected['model'],
+                'observed_effort': selected['effort'], 'rerouted': False, 'terminal': 'success'}
+        data.update(changes)
+        return self.write_private(self.work / 'observation.json', data)
+
+    def selected_run(self, policy=None):
+        self.write_policy(policy)
+        evidence = self.write_evidence()
+        request = self.write_request()
+        selection = self.routing.select(request, evidence, home=self.home)
+        self.assertEqual(selection['decision'], 'PLAN_READY', selection)
+        path = self.write_private(self.work / 'selection.json', selection)
+        return selection, path, request, evidence
+
+    def check(self, run, observation):
+        _, path, request, evidence = run
+        return self.routing.verify(path, request, evidence, observation_path=observation,
+                                   home=self.home)
+
+
+class StatusAndInheritance(RoutingFixture):
+    def test_missing_policy_inherits(self):
+        self.assertEqual(self.routing.status(home=self.home)['state'], 'missing')
+        self.assertIsNone(self.routing.status(home=self.home)['version'])
+        self.assertEqual(self.plan()['decision'], 'INHERIT')
+        self.assertEqual(self.routing.select(self.write_request(), home=self.home)['decision'],
+                         'INHERIT')
+
+    def test_inactive_v2_inherits(self):
+        self.write_policy(self.policy(active=False))
+        status = self.routing.status(home=self.home)
+        self.assertEqual((status['state'], status['version']), ('inactive', 2))
+        self.assertEqual(self.plan()['decision'], 'INHERIT')
+
+    def test_valid_legacy_policy_inherits_in_the_controller(self):
+        self.write_policy({'version': 1, 'active': True, 'evidence_max_age_seconds': 3600,
+                           'bindings': {}, 'routes': {}})
+        status = self.routing.status(home=self.home)
+        self.assertEqual((status['state'], status['version']), ('active', 1))
+        plan = self.plan()
+        self.assertEqual((plan['decision'], plan['reasons']), ('INHERIT', ['policy-legacy']))
+
+    def test_unknown_field_is_invalid_and_never_inherited(self):
+        self.write_policy(self.policy(extra=True))
+        self.assertEqual(self.routing.status(home=self.home)['state'], 'invalid')
+        plan = self.plan()
+        self.assertEqual((plan['decision'], plan['reasons']), ('INCOMPLETE', ['policy-invalid']))
+        self.assertNotIn('binding', plan)
+
+    def test_unsafe_policy_mode_is_invalid(self):
+        os.chmod(self.write_policy(), 0o644)
+        self.assertEqual(self.plan()['decision'], 'INCOMPLETE')
+
+    def test_approved_candidate_needs_cost_review_and_evaluation(self):
+        policy = self.policy()
+        policy['candidates']['first']['approval']['cost_reviewed'] = False
+        self.write_policy(policy)
+        self.assertEqual(self.routing.status(home=self.home)['state'], 'invalid')
+        policy = self.policy()
+        policy['candidates']['first']['evaluation'] = None
+        self.write_policy(policy)
+        self.assertEqual(self.routing.status(home=self.home)['state'], 'invalid')
+
+    def test_role_without_controller_opt_in_inherits(self):
+        self.ready()
+        plan = self.plan(role='review')
+        self.assertEqual((plan['decision'], plan['reasons']),
+                         ('INHERIT', ['controller-not-opted-in']))
+
+    def test_results_carry_no_paths(self):
+        self.ready()
+        for result in (self.plan(), self.routing.status(home=self.home),
+                       self.routing.scope(home=self.home, **self.scope_args())):
+            self.assertNotIn(str(self.root), json.dumps(result))
+
+
+class ControllerPlanning(RoutingFixture):
+    def test_plan_ready_emits_the_exact_binding(self):
+        self.ready()
+        plan = self.plan()
+        self.assertEqual(plan['decision'], 'PLAN_READY', plan)
+        binding = plan['binding']
+        self.assertEqual(set(binding), BINDING_KEYS)
+        self.assertEqual((binding['model'], binding['effort'], binding['proof']),
+                         (MODEL_A, 'high', 'served'))
+        for key in BINDING_KEYS - {'model', 'effort', 'proof'}:
+            self.assertRegex(binding[key], HEX64)
+        self.assertEqual(plan['selected']['fallback'], False)
+        self.assertEqual(plan['selected']['provider'], 'claude')
+
+    def test_binding_digest_binds_task_role_and_proof(self):
+        self.ready()
+        moment = dt.datetime.now(dt.timezone.utc)
+        first = self.plan(now=moment)['binding']
+        self.assertEqual(first, self.plan(now=moment)['binding'])
+        other = self.plan(now=moment, task_id='task-2')['binding']
+        self.assertNotEqual(first['selection_sha256'], other['selection_sha256'])
+        policy = self.policy()
+        policy['candidates']['first']['proof'] = 'request'
+        self.write_policy(policy)
+        request_only = self.plan(now=moment)['binding']
+        self.assertEqual(request_only['proof'], 'request')
+        self.assertNotEqual(first['selection_sha256'], request_only['selection_sha256'])
+
+    def test_effort_unknown_still_pins_the_model(self):
+        policy = self.policy()
+        policy['candidates']['first'] = self.candidate('first', MODEL_A, effort=None)
+        self.write_policy(policy)
+        self.write_evidence(self.evidence(effort_control='unsupported'))
+        binding = self.plan()['binding']
+        self.assertEqual((binding['model'], binding['effort']), (MODEL_A, None))
+
+    def test_other_profile_without_evidence_is_denied_not_inherited(self):
+        self.ready()
+        plan = self.plan(profile_id='profile-two')
+        self.assertEqual((plan['decision'], plan['reasons']),
+                         ('INCOMPLETE', ['capabilities-missing']))
+
+    def test_evidence_of_one_profile_is_not_reused_for_another(self):
+        self.write_policy()
+        self.write_evidence(profile='profile-two')
+        plan = self.plan(profile_id='profile-two')
+        self.assertEqual((plan['decision'], plan['reasons']),
+                         ('INCOMPLETE', ['evidence-profile-mismatch']))
+
+    def test_cross_machine_drift_is_denied(self):
+        self.ready()
+        with mock.patch.object(self.routing, '_machine_parts',
+                               return_value=('other-laptop', 'arm64', 'Darwin', '501')):
+            plan = self.plan()
+        self.assertEqual((plan['decision'], plan['reasons']),
+                         ('INCOMPLETE', ['evidence-scope-mismatch']))
+
+    def test_executable_and_settings_changes_are_denied(self):
+        self.ready()
+        self.executable.write_bytes(b'#!/bin/sh\nexit 1\n')
+        self.assertEqual(self.plan()['reasons'], ['evidence-scope-mismatch'])
+        self.write_evidence()
+        self.assertEqual(self.plan()['decision'], 'PLAN_READY')
+        (self.config / 'settings.json').write_text('{"model": "other"}')
+        self.assertEqual(self.plan()['reasons'], ['evidence-scope-mismatch'])
+
+    def test_stale_and_future_evidence_are_denied(self):
+        self.write_policy()
+        self.write_evidence(self.evidence(observed_at=stamp(-7200)))
+        self.assertEqual(self.plan()['reasons'], ['evidence-stale'])
+        self.write_evidence(self.evidence(observed_at=stamp(7200)))
+        self.assertEqual(self.plan()['reasons'], ['evidence-future'])
+
+    def test_unknown_account_billing_or_client_version_is_denied(self):
+        self.write_policy()
+        for change, reason in (({'billing': 'unknown'}, 'billing-unknown'),
+                               ({'account': 'unknown'}, 'account-unknown'),
+                               ({'client_version': None}, 'client-version-unknown')):
+            self.write_evidence(self.evidence(**change))
+            plan = self.plan()
+            self.assertEqual((plan['decision'], plan['reasons']), ('INCOMPLETE', [reason]))
+
+    def test_alias_and_unsupported_effort_fall_through_in_owner_order(self):
+        self.write_policy()
+        evidence = self.evidence()
+        evidence['models'][MODEL_A]['resolves_to'] = MODEL_B
+        self.write_evidence(evidence)
+        plan = self.plan()
+        self.assertEqual(plan['decision'], 'PLAN_READY')
+        self.assertEqual((plan['selected']['model'], plan['selected']['fallback']),
+                         (MODEL_B, True))
+        self.assertEqual(plan['reasons'], ['fallback-candidate'])
+        self.assertEqual(plan['considered'][0]['reasons'], ['model-alias-mismatch'])
+        evidence['models'][MODEL_B]['efforts'] = ['low']
+        self.write_evidence(evidence)
+        plan = self.plan()
+        self.assertEqual((plan['decision'], plan['reasons']),
+                         ('INCOMPLETE', ['no-eligible-candidate']))
+
+    def test_revocation_takes_effect_on_the_next_plan(self):
+        self.ready()
+        self.assertEqual(self.plan()['selected']['model'], MODEL_A)
+        policy = self.policy()
+        for name in ('first', 'second'):
+            policy['candidates'][name]['status'] = 'revoked'
+        self.write_policy(policy)
+        plan = self.plan()
+        self.assertEqual((plan['decision'], plan['reasons']),
+                         ('INCOMPLETE', ['no-eligible-candidate']))
+        self.assertEqual(plan['considered'][0]['reasons'], ['candidate-revoked'])
+
+    def test_evaluation_must_be_fresh_and_bound_to_role_and_effort(self):
+        policy = self.policy()
+        policy['candidates'] = {
+            'first': self.candidate('first', MODEL_A, age=40 * 86400),
+            'second': self.candidate('second', MODEL_B, role='review')}
+        self.write_policy(policy)
+        self.write_evidence()
+        plan = self.plan()
+        self.assertEqual(plan['decision'], 'INCOMPLETE')
+        self.assertEqual([item['reasons'] for item in plan['considered']],
+                         [['evaluation-stale'], ['evaluation-role-mismatch']])
+        policy = self.policy()
+        policy['candidates']['first']['evaluation']['effort'] = 'low'
+        self.write_policy(policy)
+        self.assertEqual(self.routing.status(home=self.home)['state'], 'invalid')
+
+    def test_evaluation_digest_change_is_denied(self):
+        self.ready()
+        artifact = self.work / 'evaluations' / 'first' / 'result.json'
+        artifact.write_bytes(artifact.read_bytes() + b'\n')
+        self.assertEqual(self.plan()['considered'][0]['reasons'], ['evaluation-digest-mismatch'])
+
+    def test_invalid_arguments_are_incomplete(self):
+        self.ready()
+        for change in ({'source': 'main'}, {'executable': 'client'}, {'task_id': '../x'},
+                       {'cwd': str(self.cwd) + '/missing'}):
+            plan = self.plan(**change)
+            self.assertEqual(plan['decision'], 'INCOMPLETE', change)
+            self.assertNotIn('binding', plan)
+
+
+class PreviewSelectAndVerify(RoutingFixture):
+    def test_preview_plans_without_a_binding_and_is_not_proof(self):
+        self.write_policy()
+        evidence = self.write_evidence()
+        request = self.write_request(self.request(mode='preview'))
+        selection = self.routing.select(request, evidence, home=self.home)
+        self.assertEqual((selection['decision'], selection['mode']), ('PLAN_READY', 'preview'))
+        self.assertNotIn('binding', selection)
+        path = self.write_private(self.work / 'selection.json', selection)
+        result = self.routing.verify(path, request, evidence, home=self.home,
+                                     observation_path=self.observation(selection))
+        self.assertEqual((result['outcome'], result['reasons']),
+                         ('INCOMPLETE', ['selection-preview-only']))
+
+    def test_invalid_request_is_incomplete(self):
+        self.write_policy()
+        evidence = self.write_evidence()
+        for change in ({'unknown': 1}, {'version': 1}, {'mode': 'launch'}):
+            request = self.write_request(self.request(**change))
+            selection = self.routing.select(request, evidence, home=self.home)
+            self.assertEqual((selection['decision'], selection['reasons']),
+                             ('INCOMPLETE', ['request-invalid']))
+
+    def test_served_proof_passes_only_with_observed_model_and_effort(self):
+        run = self.selected_run()
+        result = self.check(run, self.observation(run[0]))
+        self.assertEqual((result['outcome'], result['claim']), ('PASS', 'served'), result)
+        result = self.check(run, self.observation(run[0], observed_model=None))
+        self.assertEqual((result['outcome'], result['claim']), ('INCOMPLETE', None))
+        self.assertIn('observed-model-unknown', result['reasons'])
+        result = self.check(run, self.observation(run[0], observed_effort=None))
+        self.assertEqual(result['outcome'], 'INCOMPLETE')
+        self.assertIn('observed-effort-unknown', result['reasons'])
+
+    def test_request_proof_never_claims_served(self):
+        policy = self.policy()
+        policy['candidates']['first']['proof'] = 'request'
+        run = self.selected_run(policy)
+        result = self.check(run, self.observation(run[0], observed_model=None,
+                                                  observed_effort=None, adjusted_effort=None,
+                                                  rerouted=None))
+        self.assertEqual((result['outcome'], result['claim']), ('PASS', 'requested'), result)
+        self.assertEqual(result['client_adjusted']['effort'], 'unknown')
+        self.assertEqual(result['served_verified'], False)
+        result = self.check(run, self.observation(run[0], observed_model=MODEL_B))
+        self.assertEqual(result['outcome'], 'FAIL')
+        result = self.check(run, self.observation(run[0], terminal='failed'))
+        self.assertEqual(result['outcome'], 'INCOMPLETE')
+
+    def test_contradictions_fail(self):
+        run = self.selected_run()
+        for change, reason in (({'observed_model': MODEL_B}, 'observed-model-mismatch'),
+                               ({'requested_model': MODEL_B}, 'requested-model-mismatch'),
+                               ({'requested_effort': 'low'}, 'requested-effort-mismatch'),
+                               ({'adjusted_effort': 'low'}, 'effort-client-adjusted'),
+                               ({'observed_effort': 'low'}, 'observed-effort-mismatch'),
+                               ({'rerouted': True}, 'reroute-reported')):
+            result = self.check(run, self.observation(run[0], **change))
+            self.assertEqual(result['outcome'], 'FAIL', change)
+            self.assertIn(reason, result['reasons'])
+
+    def test_observation_of_another_selection_is_not_reused(self):
+        run = self.selected_run()
+        result = self.check(run, self.observation(run[0], selection_sha256='0' * 64))
+        self.assertEqual(result['outcome'], 'INCOMPLETE')
+        self.assertIn('observation-not-bound', result['reasons'])
+
+    def test_policy_revocation_after_selection_blocks_proof(self):
+        run = self.selected_run()
+        policy = self.policy()
+        policy['candidates']['first']['status'] = 'revoked'
+        self.write_policy(policy)
+        result = self.check(run, self.observation(run[0]))
+        self.assertEqual((result['outcome'], result['reasons']), ('INCOMPLETE', ['policy-drift']))
+
+    def test_scope_drift_after_selection_blocks_proof(self):
+        run = self.selected_run()
+        observation = self.observation(run[0])
+        self.executable.write_bytes(b'#!/bin/sh\nexit 2\n')
+        result = self.check(run, observation)
+        self.assertEqual(result['outcome'], 'INCOMPLETE')
+        self.assertIn('selection-not-reproducible', result['reasons'])
+
+    def test_forged_route_upgrade_or_proof_fails(self):
+        selection, path, request, evidence = self.selected_run()
+        observation = self.observation(selection)
+        for forge in ({'model': MODEL_B}, {'proof': 'request'}):
+            forged = json.loads(json.dumps(selection))
+            forged['selected'].update(forge)
+            self.write_private(path, forged)
+            result = self.routing.verify(path, request, evidence, home=self.home,
+                                         observation_path=observation)
+            self.assertEqual((result['outcome'], result['reasons']),
+                             ('FAIL', ['selection-record-mismatch']), forge)
+
+    def test_native_stream_proves_model_but_not_effort(self):
+        selection, path, request, evidence = self.selected_run()
+        events = [{'type': 'system', 'subtype': 'init', 'session_id': 's', 'model': MODEL_A},
+                  {'type': 'assistant', 'session_id': 's',
+                   'message': {'model': MODEL_A, 'content': [{'type': 'text', 'text': 'ok'}]}},
+                  {'type': 'result', 'subtype': 'success', 'is_error': False, 'session_id': 's',
+                   'permission_denials': [], 'result': 'ok',
+                   'modelUsage': {MODEL_A: {'inputTokens': 1, 'outputTokens': 1}}}]
+        stream = self.work / 'stream.jsonl'
+        stream.write_text(''.join(json.dumps(event) + '\n' for event in events))
+        result = self.routing.verify(path, request, evidence, stream_path=stream,
+                                     home=self.home)
+        self.assertEqual(result['outcome'], 'INCOMPLETE', result)
+        self.assertEqual(result['observed']['model'], MODEL_A)
+        self.assertIn('observed-effort-unknown', result['reasons'])
+
+
+class PortablePreferences(RoutingFixture):
+    def test_preferences_are_inactive_and_carry_no_authority(self):
+        self.ready()
+        preferences = self.routing.preferences(home=self.home)
+        self.assertEqual(preferences['active'], False)
+        self.assertEqual(preferences['preferences']['claude']['implement']['critical'],
+                         [{'model': MODEL_A, 'effort': 'high'},
+                          {'model': MODEL_B, 'effort': 'high'}])
+        text = json.dumps(preferences)
+        self.assertNotIn(str(self.root), text)
+        self.assertIsNone(re.search(r'[0-9a-f]{64}', text))
+        for word in ('approval', 'owner', 'first', 'sha256', 'evaluation'):
+            self.assertNotIn(word, text)
+
+    def test_preferences_cannot_serve_as_a_policy(self):
+        self.ready()
+        self.write_policy(self.routing.preferences(home=self.home))
+        self.assertEqual(self.routing.status(home=self.home)['state'], 'invalid')
+        self.assertEqual(self.plan()['decision'], 'INCOMPLETE')
+
+    def test_example_is_valid_and_inactive(self):
+        example = json.loads(EXAMPLE.read_text())
+        self.assertIs(example['active'], False)
+        self.assertEqual(example['controller']['enforce'], [])
+        self.write_policy(example)
+        status = self.routing.status(home=self.home)
+        self.assertEqual((status['state'], status['version']), ('inactive', 2))
+        self.assertEqual(self.plan()['decision'], 'INHERIT')
+
+
+if __name__ == '__main__':
+    unittest.main()
