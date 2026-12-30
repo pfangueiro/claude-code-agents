@@ -93,7 +93,8 @@ REVIEW_CONFLICT = 'review-model-override-conflict'
 REVIEW_UNVERIFIED = 'review-model-setting-unverified'
 REVIEW_INVALID = 'review-config-value-invalid'
 REVIEW_UNRESOLVED = 'review-model-setting-unresolved'
-REVIEW_HOLDS = (REVIEW_CONFLICT, REVIEW_UNVERIFIED, REVIEW_INVALID, REVIEW_UNRESOLVED)
+REVIEW_SYSTEM = 'review-system-config-not-read'
+REVIEW_HOLDS = (REVIEW_CONFLICT, REVIEW_UNVERIFIED, REVIEW_INVALID, REVIEW_UNRESOLVED, REVIEW_SYSTEM)
 # Why an adjusted effort differs. A visible cap is binding without a catalog. A catalog basis is
 # only as current as the catalog, and a version rule holds only for the client version it names.
 CAP_BASES = ('settings-cap', 'settings-cap-and-catalog')
@@ -825,6 +826,11 @@ REASON_HELP = {
                        'be trusted yet, a setting may be unreadable or withheld, or the provider check did not '
                        'complete. Use {invocation} check --surface codex-review with the same --config-dir and '
                        '--cwd to see why. Correct the cause, then renew the evidence file.',
+    REVIEW_SYSTEM: 'System Codex configuration exists on this host and was not read. It may set another '
+                   'review_model, so this selection stays on hold while that file is present. Use {invocation} '
+                   'check --surface codex-review --probe --cli with the absolute client path and the same '
+                   '--config-dir and --cwd to see the effective review model. That check does not release the '
+                   'hold. Take the result to the administrator of this host.',
 }
 
 
@@ -832,6 +838,7 @@ def review_override(helper, record: dict, request_path) -> str | None:
     """The reason native Codex review cannot be bound to the selected model, or None. A nonempty
     review_model setting of the requested profile and project that differs is a conflict. One that
     cannot be compared, an unusable configured value or an incomplete inspection is unresolved.
+    So is a system file, which is noticed but never read and can set review_model on its own.
     Only local settings are read and the client is never run, so a missing catalog is expected."""
     request, selected = record.get('request'), record.get('selected')
     is_native_review = (record.get('decision') == 'PLAN_READY' and type(request) is dict
@@ -852,7 +859,9 @@ def review_override(helper, record: dict, request_path) -> str | None:
     if 'config-value-invalid' in report['warnings']:
         return REVIEW_INVALID
     # The plan was passed as the main model, so any other answer is a review setting without a value.
-    return REVIEW_UNRESOLVED if gaps or report['model'] != selected['model'] else None
+    if gaps or report['model'] != selected['model']:
+        return REVIEW_UNRESOLVED
+    return REVIEW_SYSTEM if 'system-config-not-read' in report['warnings'] else None
 
 
 def refuse_selection(record: dict, reason: str) -> dict:

@@ -782,6 +782,54 @@ class ScopeAndPolicy(Integration):
         with patch.dict(self.module.PROVIDER_MODULES, codex='absent.py'):
             self.expect_unresolved_review(argv)
 
+    def test_native_review_holds_when_a_system_file_was_not_read(self):
+        system = self.write(self.root / 'system.toml', f'review_model = "{SENTINEL}"\n')
+        dangling = self.root / 'dangling.toml'
+        dangling.symlink_to(self.root / 'absent-target.toml')
+        for present in (system, dangling):
+            for config in (None, f'review_model = "{MODEL}"\n'):
+                with self.subTest(present=present.name, config=config):
+                    argv = self.review(config)
+                    with patch.object(self.codex, 'SYSTEM_FILES', (str(self.root / 'absent.toml'), str(present))):
+                        code, out, err = self.main('select', *argv)
+                        record = json.loads(out)
+                        self.assertEqual((code, record['decision'], record['reasons']),
+                                         (3, 'INCOMPLETE', ['review-system-config-not-read']))
+                        self.assertEqual((record['selected'], record['digests'], 'binding' in record),
+                                         (None, None, False))
+                        self.assertIn('model_check.py check --surface codex-review --probe --cli', err)
+                        self.assertNotIn('To apply this plan', err)
+                        code, text, _ = self.main('preview', *argv)
+                        self.assertEqual(code, 3)
+                        self.assertIn('System Codex configuration exists', text)
+                        self.assertNotIn('{invocation}', err + text)
+        # A visible conflict keeps its own reason, because its owner can act on it directly.
+        argv = self.review('review_model = "review-b"\n')
+        with patch.object(self.codex, 'SYSTEM_FILES', (str(system),)):
+            self.assertEqual(json.loads(self.main('select', *argv)[1])['reasons'], ['review-model-override-conflict'])
+        self.assertFalse((self.root / 'ran').exists())
+
+    def test_a_system_file_holds_only_native_review_selections(self):
+        system = self.write(self.root / 'system.toml', 'review_model = "review-b"\n')
+        argv = self.review(None)
+        with patch.object(self.codex, 'SYSTEM_FILES', (str(self.root / 'absent.toml'),)):
+            self.assertEqual(self.main('select', *argv)[0], 0)
+        with patch.object(self.codex, 'SYSTEM_FILES', (str(system),)):
+            for provider, surface in (('codex', 'codex-cli'), ('claude', 'claude-cli')):
+                with self.subTest(surface):
+                    request, evidence = self.version_two(provider=provider, surface=surface)
+                    self.assertEqual(self.main('select', '--request', request, '--capabilities', evidence)[0], 0)
+            request, evidence = self.version_one()
+            self.assertEqual(self.main('select', '--request', request, '--capabilities', evidence)[0], 0)
+            (self.home / '.config/sdlc/model-policy.json').unlink()
+            code, out, _ = self.main('select', *argv)
+            self.assertEqual((code, json.loads(out)['decision']), (0, 'INHERIT'))
+
+    def test_native_review_holds_an_unreadable_project_file(self):
+        trust = f'[projects."{self.project}"]\ntrust_level = "trusted"\n'
+        self.write(self.project / '.codex/config.toml', 'not toml')
+        self.expect_unresolved_review(self.review(trust))
+
     def test_native_review_accepts_no_or_the_same_review_model_setting(self):
         for config in (None, f'review_model = "{MODEL}"\n', 'model = "main-b"\n'):
             with self.subTest(config):

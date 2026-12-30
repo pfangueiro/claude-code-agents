@@ -514,7 +514,8 @@ class Presentation(Base):
                  **self.module.REASON_HELP, **self.module.VISIBILITY}
         for code in ('effort-adjusted-unconfirmed', 'client-may-adjust-effort', 'effort-capped',
                      'effort-cap-configured', 'effort-cap-uncertain', 'managed-settings-unobserved',
-                     'review-model-setting-unverified', 'review-config-value-invalid'):
+                     'review-model-setting-unverified', 'review-config-value-invalid',
+                     'review-system-config-not-read'):
             self.assertIn(code, texts)
 
 
