@@ -61,6 +61,20 @@ def load_module():
     return module
 
 
+def load_providers():
+    """The provider adapter beside the module under test, loaded by exact path."""
+    path = SCRIPT.parent / 'controller_providers.py'
+    name = 'model_routing_test_providers'
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module  # its dataclasses resolve their own module during execution
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.modules.pop(name, None)
+    return module
+
+
 def private_dir(path: Path) -> Path:
     path.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(path, 0o700)
@@ -570,6 +584,115 @@ class ControllerPlanning(RoutingFixture):
         plan = self.plan(provider='codex', role='review')
         self.assertEqual((plan['decision'], plan['reasons']),
                          ('INCOMPLETE', ['no-eligible-candidate']))
+
+    def codex_review(self, route, **efforts) -> dict:
+        """Write a Codex review policy of request-proof candidates named by ``efforts`` and
+        evidence whose catalog lists every one of those levels. Returns the policy."""
+        models = dict(zip(efforts, (MODEL_A, MODEL_B)))
+        policy = self.policy(
+            candidates={name: self.candidate(name, models[name], provider='codex',
+                                             role='review', effort=effort)
+                        for name, effort in efforts.items()},
+            routes={'codex': {'review': {'critical': list(route)}}},
+            controller={'enforce': [{'provider': 'codex', 'role': 'review', 'risk': None,
+                                     'capabilities': []}]})
+        self.write_policy(policy)
+        evidence = self.evidence(provider='codex')
+        for entry in evidence['models'].values():
+            entry['efforts'] = sorted(set(efforts.values()))
+        self.write_evidence(evidence, provider='codex')
+        return policy
+
+    def test_effort_the_provider_rejects_is_skipped_although_the_catalog_lists_it(self):
+        self.codex_review(('top', 'next'), top='ultra', next='max')
+        plan = self.plan(provider='codex', role='review')
+        self.assertEqual(plan['decision'], 'PLAN_READY', plan)
+        self.assertEqual(plan['considered'][0],
+                         {'candidate': 'top', 'eligible': False,
+                          'reasons': ['model-effort-unsupported']})
+        self.assertEqual((plan['selected']['candidate'], plan['selected']['fallback'],
+                          plan['binding']['model'], plan['binding']['effort']),
+                         ('next', True, MODEL_B, 'max'))
+        self.codex_review(('top',), top='ultra', next='max')
+        plan = self.plan(provider='codex', role='review')
+        self.assertEqual((plan['decision'], plan['reasons']),
+                         ('INCOMPLETE', ['no-eligible-candidate']))
+        self.assertNotIn('binding', plan)
+
+    def test_model_alias_is_skipped_and_no_unapproved_candidate_replaces_it(self):
+        for alias in ('sonnet', 'vendor-model-latest-4'):
+            policy = self.policy()
+            policy['candidates']['first'] = self.candidate('first', alias)
+            self.write_policy(policy)
+            evidence = self.evidence()
+            evidence['models'][alias] = {'available': True, 'resolves_to': alias,
+                                         'efforts': ['high']}
+            self.write_evidence(evidence)
+            plan = self.plan()
+            self.assertEqual(plan['decision'], 'PLAN_READY', plan)
+            self.assertEqual(plan['considered'][0]['reasons'], ['model-id-not-concrete'], alias)
+            self.assertEqual((plan['binding']['model'], plan['selected']['fallback']),
+                             (MODEL_B, True))
+            policy['candidates']['second'] = self.candidate('second', MODEL_B,
+                                                            status='candidate')
+            policy['candidates']['spare'] = self.candidate('spare', MODEL_B)
+            policy['routes']['claude']['implement']['routine'] = ['spare']
+            self.write_policy(policy)
+            plan = self.plan()
+            self.assertEqual((plan['decision'], plan['reasons']),
+                             ('INCOMPLETE', ['no-eligible-candidate']), alias)
+            self.assertEqual([item['reasons'] for item in plan['considered']],
+                             [['model-id-not-concrete'], ['candidate-candidate']])
+            self.assertNotIn('binding', plan)
+
+    def test_planned_binding_is_one_the_provider_accepts(self):
+        providers = load_providers()
+        cases = [('claude', 'implement', effort) for effort in (None, 'low', 'xhigh', 'max')]
+        cases += [('codex', 'review', effort) for effort in (None, 'minimal', 'xhigh', 'max')]
+        for index, (provider, role, effort) in enumerate(cases):
+            with self.subTest(provider=provider, effort=effort):
+                fixture = controller_fixture(
+                    self.routing, self.private_dir(self.root / f'case-{index}'),
+                    provider=provider, role=role, effort=effort)
+                if effort is not None:
+                    evidence = json.loads(fixture['evidence_path'].read_text())
+                    evidence['models'][MODEL_A]['efforts'] = [effort]
+                    write_private(fixture['evidence_path'], evidence)
+                plan = self.routing.controller_plan(home=fixture['home'],
+                                                    **fixture['dispatch'])
+                self.assertEqual(plan['decision'], 'PLAN_READY', plan)
+                self.assertEqual(plan['considered'][0]['reasons'], [])
+                self.assertEqual((plan['binding']['model'], plan['binding']['effort']),
+                                 (MODEL_A, effort))
+                self.assertIsNone(providers._model_binding_problem(provider, plan['binding']))
+
+    def test_missing_provider_constraints_refuse_every_candidate(self):
+        self.ready()
+        legacy = self.routing.legacy
+        for broken in (mock.Mock(side_effect=ImportError('absent')),
+                       mock.Mock(return_value=types.SimpleNamespace())):
+            with mock.patch.object(legacy, '_load_sibling', broken):
+                plan = self.plan()
+            self.assertEqual((plan['decision'], plan['reasons']),
+                             ('INCOMPLETE', ['no-eligible-candidate']))
+            self.assertEqual([item['reasons'] for item in plan['considered']],
+                             [['provider-constraints-unavailable']] * 2)
+            self.assertNotIn('binding', plan)
+            self.assertNotIn('absent', json.dumps(plan))
+        self.assertEqual(self.plan()['decision'], 'PLAN_READY')
+
+    def test_attended_selection_does_not_apply_controller_launch_constraints(self):
+        policy = self.policy()
+        policy['candidates']['first'] = self.candidate('first', MODEL_A, effort='ultra')
+        self.write_policy(policy)
+        evidence = self.evidence(surface='claude-cli')
+        evidence['models'][MODEL_A]['efforts'] = ['ultra']
+        selection = self.routing.select(
+            self.write_request(), self.write_private(self.work / 'evidence.json', evidence),
+            home=self.home)
+        self.assertEqual(selection['decision'], 'PLAN_READY', selection)
+        self.assertEqual((selection['selected']['candidate'], selection['binding']['effort']),
+                         ('first', 'ultra'))
 
     def test_attended_surface_evidence_is_not_reused_by_the_controller(self):
         self.write_policy()

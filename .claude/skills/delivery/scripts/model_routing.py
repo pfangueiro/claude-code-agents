@@ -83,6 +83,10 @@ API
     controller_plan refuses proof "served" for Codex and for any explicit effort before
     launch, because a native stream proves neither, and then tries the next owner-ordered
     candidate. A fixed model and effort for those cases is the explicit proof "request".
+    It also refuses a model or effort that controller_providers.py would reject at launch
+    (model-id-not-concrete for an alias, model-effort-unsupported for a level the client does
+    not send as named), whatever the catalog lists, and
+    provider-constraints-unavailable when that file cannot be read.
     selection_sha256 covers decided_at, so a later plan has another one. Before release call
     controller_recheck(binding, ...), which recomputes the plan now and compares
     STABLE_BINDING (model, effort, proof and the policy, request and capabilities digests).
@@ -735,12 +739,31 @@ def _proof_reasons(candidate: dict, request: dict) -> list[str]:
     return reasons + (['served-effort-unprovable'] if candidate['effort'] is not None else [])
 
 
+def _launch_reasons(candidate: dict, request: dict) -> list[str]:
+    """Why controller_providers.py would refuse to launch this candidate's model or effort.
+    Its own rules are read from the co-located file by exact path. A catalog entry is no
+    substitute for them, and a file that cannot be read refuses the candidate."""
+    if request['surface'] != CONTROLLER_SURFACE:
+        return []
+    try:
+        providers = legacy._load_sibling('sdlc_model_policy_providers',
+                                         'controller_providers.py')
+        is_concrete = providers._is_concrete_model(candidate['model'])
+        efforts = providers.MODEL_EFFORTS[candidate['provider']]
+    except Exception:  # any load or lookup failure denies, and no detail is echoed
+        return ['provider-constraints-unavailable']
+    reasons = [] if is_concrete is True else ['model-id-not-concrete']
+    if candidate['effort'] is not None and candidate['effort'] not in efforts:
+        reasons.append('model-effort-unsupported')
+    return reasons
+
+
 def candidate_reasons(candidate: dict, request: dict, evidence: dict, policy: dict,
                       now) -> list:
     """Every reason one candidate is not eligible now (empty when eligible)."""
     if candidate['status'] != 'approved':
         return [f'candidate-{candidate["status"]}']
-    reasons = _proof_reasons(candidate, request)
+    reasons = _proof_reasons(candidate, request) + _launch_reasons(candidate, request)
     reasons += _evaluation_reasons(candidate, request, policy, now)
     if set(request['capabilities']) - set(candidate['capabilities']):
         reasons.append('capability-missing')
@@ -903,8 +926,10 @@ def controller_plan(*, provider, role, profile_id, config_dir, executable, cwd, 
     The request is declared here with the delivery-controller surface and the capability
     tags of the opt-in entry. A candidate whose proof "served" a native stream cannot show
     (any Codex model, any explicit effort) is refused before launch and the next
-    owner-ordered candidate is tried. An owner HOME that is a provider configuration
-    directory is refused (home-unsafe) instead of being read as an absent policy."""
+    owner-ordered candidate is tried. So is one whose model or effort the provider adapter
+    would reject. Only approved candidates of the same route are tried. An owner HOME that
+    is a provider configuration directory is refused (home-unsafe) instead of being read as
+    an absent policy."""
     now = now or legacy._now()
     try:
         unsafe = _home_conflict(home, config_dir)
