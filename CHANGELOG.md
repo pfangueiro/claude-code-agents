@@ -29,8 +29,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   model and effort flags to those launches and reads the served model from the verified stream
   (`06b0f34`). The engine selects before it claims an attempt, checks again before release and
   accepts no commit or review verdict from a session whose model is contradicted or unproven
-  (`143ffbe`). A lost or unproven session is not repeated in the same context. Codex streams name
-  no served model, so a Codex pair can claim only the request. A missing or inactive policy, a
+  (`143ffbe`). A lost or unproven session is not repeated in the same context. Evidence
+  recorded once for the repository checkout covers its managed worktrees with identical workspace
+  model settings, and the hold message names a new plan as the exit when the context is unchanged
+  (`e3f0573`). Codex streams name no served model, so a Codex pair can claim only the request. A missing or inactive policy, a
   valid version 1 policy and an unlisted pair inherit. An invalid, unreadable or host-mismatched
   policy holds every controller model launch. STOP, permissions and independent review are
   unchanged. The runtime digest changes, so an existing controller holds until an explicit

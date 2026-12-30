@@ -84,9 +84,12 @@ AGENTS.md and relevant source before relying on these notes.
   client and account label, and accepts proof `served` or `request`. It reaches the controller
   only for pairs in `controller.enforce` (`controller_models.py`). A missing, inactive or valid
   version 1 policy and an unlisted pair inherit. An invalid, unreadable or host-mismatched policy
-  holds every controller model launch. Controller evidence is one file per profile and matches
-  one worktree. A released strict session that is lost or unproven is not repeated in the same
-  context. See section 8 of the operator guide.
+  holds every controller model launch. Controller evidence is one file per profile. Evidence
+  for the engine's repository checkout covers its managed worktrees with byte-identical workspace
+  model settings, and differing settings need exact worktree evidence. A released strict session
+  that is lost or unproven is not repeated in the same context. Unchanged `reconcile` is a no-op
+  and `readmit` refuses `plan_current`, so the exit is a new plan with new ids while the old plan
+  stays active. See section 8 of the operator guide.
 - Opt-in model policy, version 1 (attended runs only): `delivery/scripts/model_policy.py` (stdlib, read-only JSON, exported by
   both installers inside the existing skill; skill counts unchanged, managed-file lists grow by
   the new resources) with `references/model-policy.md`

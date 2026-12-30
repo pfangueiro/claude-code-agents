@@ -730,10 +730,16 @@ provider and role you never listed, until you repair it or activate it for this 
 - A model alias (`model-id-not-concrete`) or an effort the adapter does not send as named
   (`model-effort-unsupported`) is refused before launch, whatever the evidence lists.
   `provider-constraints-unavailable` means the installed adapter file could not be read.
-- The evidence matches one task worktree. The controller creates that worktree first and names it
-  when it refuses the launch, so record the evidence then and run again.
+- Record the evidence once with `scope --cwd` set to the repository checkout that the controller
+  policy names. It covers each managed worktree of that repository whose workspace model settings
+  are the same bytes. Different settings need evidence for that exact worktree, which replaces the
+  one file of the profile. Attended runs still match their exact working directory.
 - A released session that was lost, or whose model is contradicted or unproven, is not repeated in
-  the same controller context. Renewing evidence or deactivating the policy does not clear that.
+  the same controller context. That normally includes a session ended by STOP, a timeout, a quota
+  limit or a sign-in failure. Renewing evidence or deactivating the policy does not clear it. In an
+  unchanged context `reconcile` is a no-op and `readmit` refuses with `plan_current`. The exit is a
+  new approved plan with new plan and task IDs. The earlier plan stays active, so do not copy work
+  it can still run.
 
 An `enforce` entry is a request to the controller, not proof that it was applied. Describe a
 controller run as model-selected only when its own retained record shows the binding. The operator

@@ -693,9 +693,9 @@ role and risk class. An attended approval alone never reaches the controller.
 
 ### Prepare and run
 
-The approval must match the exact worktree, which exists only after the controller creates it.
-The first strict launch is therefore normally refused. That refusal starts no session and uses no
-attempt.
+Record the evidence once for the repository checkout your controller policy names. You can do this
+before the controller creates any worktree. A launch without matching evidence is refused. That
+refusal starts no session and uses no attempt.
 
 1. Check that the client help lists the needed options. This starts no session.
 
@@ -706,36 +706,43 @@ attempt.
    The model options were checked in help text at Claude Code 2.1.355 and Codex 0.180.0. A PASS
    does not show that a session accepts, applies or serves a model. Only a live run that you
    authorize can test that, and this guide records none.
-2. Activate the policy with the `controller.enforce` entry, submit the plan as in section 3 and
-   run one pass.
-
-   ```bash
-   python3 "$CTL" run --state <dir> --once
-   ```
-
-3. Read the `model_selection_refused` message. It names the task, the profile, the worktree and
-   the reasons. `capabilities-missing` is expected the first time.
-4. Compute the digests for that worktree. Use the same user, `HOME` and model environment
+2. Activate the policy with the `controller.enforce` entry.
+3. Compute the digests for the repository checkout. Use the same user, `HOME` and model environment
    variables as the run, and copy `id`, `config_dir` and `executable` exactly from the controller
    policy.
 
    ```bash
    CHECK="$(dirname "$CTL")/model_check.py"
    python3 "$CHECK" scope --provider claude --profile-id <profile-id> \
-     --config-dir <config_dir> --cli <executable> --cwd <worktree from the message> --json
+     --config-dir <config_dir> --cli <executable> --cwd <repository checkout> --json
    ```
 
-5. Check the client version, model, sign-in and billing yourself. Then write the evidence file
+4. Check the client version, model, sign-in and billing yourself. Then write the evidence file
    `~/.config/sdlc/model-evidence/PROVIDER.PROFILE_ID.json` with mode 0600, in a folder that only
    you can write. Its format is in `references/model-policy.md`, with `surface` set to
    `delivery-controller`.
-6. Run the same `run --once` command again. The output names the selected model, effort and proof.
+5. Submit the plan as in section 3 and run one pass. The output names the selected model, effort
+   and proof.
 
-**One evidence file describes one worktree.** A profile has one file, so two strict tasks cannot
-be ready on the same profile at once. The others are held with `evidence-scope-mismatch` and use
-no attempt. Work through them one at a time. A task keeps its worktree from implementation to
-review, so its evidence can serve both roles while it stays fresh. The whole candidate is reviewed
-in the integration worktree, and a readmitted task gets a new worktree. Both need new evidence.
+   ```bash
+   python3 "$CTL" run --state <dir> --once
+   ```
+
+6. If the launch is refused, read the `model_selection_refused` message. It names the task, the
+   profile, the worktree, the reasons and where evidence is read. Correct the reason and run again.
+
+**One evidence file can serve every worktree of one profile.** Repository evidence covers a managed
+worktree of the same repository while its workspace model settings match the checkout byte for byte.
+For Claude these are `.claude/settings.json` and `.claude/settings.local.json`. For Codex it is
+`.codex/config.toml`. A file that is missing on both sides matches. A file on one side only, a
+symlink or an unreadable file does not. Parallel tasks, a readmitted task and the whole-candidate
+review can then share the evidence while it stays fresh.
+
+If only the settings differ, the refusal names `evidence-scope-mismatch`. First look for an
+unintended change, such as an uncommitted edit in the checkout. For an intended difference, repeat
+step 3 with the worktree from the message as `--cwd`. A profile has only one evidence file, so exact
+worktree evidence replaces the repository evidence and covers that worktree alone. Launches of that
+pair in other worktrees on the same profile are refused until matching evidence is back.
 
 The controller chooses the profile first and never tries another one after a refusal. With
 `auto_route` on, every profile that could be chosen needs its own evidence.
@@ -762,10 +769,10 @@ shows the binding in the attempt's `launch` record.
 
 ### When something changes
 
-Evidence stops matching when the client file or path, profile, profile settings, worktree, project
-settings, listed model variables, host name or user changes. It also expires at the age your
-policy sets. Repeat steps 4 to 6 and really check again. Changing only the date or digest defeats
-the purpose. A changed machine, user or host name also needs a new activation in the policy.
+Evidence stops matching when the client file or path, profile, profile settings, repository path,
+project settings, listed model variables, host name or user changes. It also expires at the age your
+policy sets. Repeat steps 3 and 4, really check again and then run. Changing only the date or
+digest defeats the purpose. A changed machine, user or host name also needs a new activation in the policy.
 
 **A changed sign-in is not detected.** The controller reads no credential. `account`, `billing` and
 `account_ref` are your own statement. After signing in elsewhere, confirm the account and billing,
@@ -787,24 +794,40 @@ again.
 | `model_identity_unverified` | The session ran, but its model was contradicted or not proven. Nothing from it was committed or accepted | Do not repeat it. Continue below |
 | `model_attempt_unresolved` | An earlier released session was lost, stopped or not proven | Continue below |
 
-Rerunning, renewing evidence or making the policy inactive does not clear the last two holds. The
-earlier session may have used quota, changed files in its worktree or acted outside it, and the
-controller undoes none of that. A STOP or crash during a strict session normally leads here. So
-does a session that was re-attached and ended without a recorded commit, even when it looks
-finished.
+**Opting in gives up the inherited retry.** If a released strict session ends through STOP, a crash,
+a timeout, a quota limit or a sign-in failure, that role of the task normally cannot run again in
+this plan. The same applies to a session that was re-attached and ended without a recorded commit,
+even when it looks finished. Resuming, rerunning, renewing evidence or making the policy inactive
+does not clear the last two holds. The earlier session may have used quota, changed files in its
+worktree or acted outside it, and the controller undoes none of that.
 
 1. Run `stop`, then `recover`. Read the message, the attempt's `model-verification.json` if it
    exists, and the worktree. Settle any outside effect yourself.
 2. Correct the cause. If the model was rejected or replaced, approve another candidate.
-3. Choose one way to allow new work.
-   - Submit a **new plan** with a new plan ID, new task IDs and its own authority. This is the only
-     way when the controller context has not changed. The old plan stays unfinished, so `run`
-     cannot end PASS while it is current.
-   - If the runtime, committed rules or controller policy really changed, use the section 5
-     sequence with `reconcile`, `cleanup-workspaces`, a new authority and `readmit`. Changing only
-     the model policy creates no new context, and `readmit` then refuses with `plan_current`.
-     Cleanup keeps a worktree with uncommitted changes, and `readmit` waits until you resolve it.
-4. Run `resume`, then `run`. Expect a new worktree and new evidence.
+3. Choose the exit that fits the controller context.
+
+**The context has not changed.** This is the usual case. `reconcile` is then a no-op that records no
+new context, and `readmit` refuses with `plan_current`. A change to the model policy or its evidence
+does not count as a new context. Continue with a new plan.
+
+1. Read `status` and note what the old plan has finished, what it can still run and what is held.
+2. Write a **new plan** with a new plan ID, new task IDs and its own authority. Cover the held work
+   and the unfinished tasks that depend on it. Accepted results of the old plan are not carried over.
+3. Run `resume`, then `submit`, then `run`. A request submitted under STOP only waits.
+
+**The old plan stays active.** The new plan does not replace or cancel it, and no command retires it.
+After `resume`, `run` also continues every old task that is ready and not held. Do not copy those
+unfinished tasks into the new plan, or the same work can run twice. The old plan stays unfinished,
+so `run` cannot end PASS while it is current, even when the new plan has passed.
+
+**The context really changed.** The runtime, the committed rules or the controller policy changed
+for its own reason and left the plan stale. Use the section 5 sequence with `reconcile`,
+`cleanup-workspaces`, a new authority and `readmit`, then `resume` and `run`. Every earlier plan
+becomes stale, not only the held one. Cleanup keeps a worktree with uncommitted changes, and
+`readmit` waits until you resolve it. Never change a setting only to get past a hold.
+
+Either way the task gets a new worktree. It needs no new evidence while the repository evidence is
+fresh and still matches.
 
 STOP always wins. A strict selection never releases a session under STOP, and no model setting
 clears it.
