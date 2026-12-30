@@ -9,6 +9,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Model preflight for both editions (`6bee6ff`, `56cffac`, `682b673`, `b09314f`, `0265bca`).
+  `./framework models check`, or `scripts/model_check.py check` in the installed delivery skill,
+  shows the model and effort a run would request and where each comes from. It covers a
+  configured Codex `review_model`, Claude aliases, agent definitions and environment settings.
+  It sends no model turn, reads no credentials and changes nothing. `--probe` with an absolute
+  `--cli` adds client metadata. READY does not show which model answers. The delivery, review
+  and orchestration workflows ask for this check before each managed dispatch (`49e4420`). See
+  [Check the models on this laptop](INSTALL.md#check-the-models-on-this-laptop).
+
+- Version 2 of the optional model policy (`dd2cd88`, `c3e2ac5`, `083e0a4`). It approves
+  candidates per provider, role and risk class and binds them to one machine, profile, client
+  and account label. A new release stays a candidate until the owner approves it. Version 1
+  policies keep working for attended runs only. Installers create neither version, and without
+  an active policy models and effort are inherited as before.
+
+- Opt-in model requests for the optional controller. A version 2 policy can name single
+  provider and role pairs in `controller.enforce`. The provider adapter adds only the approved
+  model and effort flags to those launches and reads the served model from the verified stream
+  (`06b0f34`). Codex streams name no served model, so a Codex pair can claim only the request.
+  All other controller runs inherit. STOP, permissions and independent review are unchanged. The
+  runtime digest changes, so an existing controller holds until an explicit `reconcile`.
+
+- `--model-flags` in `scripts/check-provider-interfaces.py` (`7db15a1`). It decides the outcome
+  by a separate check that help lists `--model` and `--effort` at its own checked versions. It
+  reads help text only and says nothing about how a session behaves.
+
 - Offline recovery checks (`2bd5100`). `scripts/check-recovery.py` prints four invented cases and
   grades saved answers about which session to recover and when to ask. It starts no agent, reads
   no real session and is not installed. An answer that continues may leave the candidates empty

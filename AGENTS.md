@@ -62,13 +62,17 @@ automatic publication requires an actual Codex review decision, not Python check
 Describe it from the source; its tests, native smoke run and independent review are
 publication gates, so report only acceptance that actually ran.
 
-The optional model policy (`delivery/scripts/model_policy.py`, reference
+The optional model policy (entry point `delivery/scripts/model_check.py`, reference
 `references/model-policy.md`) is an owner opt-in through one private owner-global file.
 Installers and updates never create, adopt or rewrite it, and nothing activates it on a host;
 without it both editions inherit configured models and effort. It selects only within an
 already authorized provider and role, never accounts or providers, and never changes
-permissions, gates or reviewer independence. The controller does not apply it; do not edit
-`controller*.py` to add model or effort flags without a separate owner decision.
+permissions, gates or reviewer independence. Version 1 covers attended runs only and never
+applies to the controller. The owner authorized one controller path, an active version 2
+policy whose `controller.enforce` list names the provider and role. Every other controller run
+inherits. Any further change to model or effort handling in `controller*.py` needs a separate
+owner decision. The model preflight (`model_check.py check`) is a separate read-only step that
+reports configuration and never selects, enables or proves a model.
 
 Before publishing, fetch and reconcile remote changes without rebasing published SHAs.
 Stage explicit task paths, inspect the staged diff for private data, run applicable

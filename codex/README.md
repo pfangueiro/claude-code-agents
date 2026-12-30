@@ -91,9 +91,15 @@ create-jira, new-feature and ui-guidelines. Skills do not automatically fork, an
 does not guarantee activation. Assign native specialists only when the host exposes
 their agent types. Agent models and effort inherit the active configuration by default;
 Claude model names and cost assumptions are not converted into arbitrary OpenAI defaults.
-An owner can opt in to per-task selection with `$sdlc-delivery`'s `scripts/model_policy.py`
+An owner can opt in to per-task selection with `$sdlc-delivery`'s `scripts/model_check.py`
 (one private owner policy; PLAN_READY only on a host-observed supported surface; see its
-`references/model-policy.md`). Nothing activates it on install.
+`references/model-policy.md`). Nothing activates it on install. Version 1 policies still work
+through the same command, for attended runs only.
+Native Codex review can use another model than the session, because a configured
+`review_model` wins there. The same script's `check --surface codex-review` shows the model and
+its source without a model turn, and a review through `codex exec` is checked with
+`check --surface codex-cli --role review`
+([laptop check](../INSTALL.md#check-the-models-on-this-laptop)).
 If custom agent types are unavailable, load `$sdlc-agent-code-quality` (or the
 appropriate guide) inline or pass it to an authorized generic worker. Role-guide
 text does not enforce the native profile's sandbox. Local CLI prompt inspection
@@ -154,8 +160,10 @@ Optional local persistent delivery: the exported bundle includes
 `~/.agents/skills/sdlc-delivery/scripts/controller.py`, the same operator CLI as the
 Claude edition. It stays off until an owner runs `setup` for one repository. It runs only
 as a foreground process the owner starts. It launches fresh `codex exec --json` sessions
-that inherit the native model, approval and sandbox policy unchanged; it does not apply
-the opt-in model policy. A Codex review
+that inherit the native approval and sandbox policy unchanged. The model is inherited too,
+unless an active version 2 model policy lists the provider and role in `controller.enforce`.
+A Codex stream names no served model, so a Codex opt-in can only claim what was requested.
+A Codex review
 profile uses your existing Codex authentication, and its approving review of the
 integrated candidate is what gates external publication. Codex quota is not captured
 (no parity with Claude's rate-limit observations). Without a configured, eligible Codex
@@ -329,7 +337,8 @@ separately.
 From the source checkout, `scripts/check-provider-interfaces.py --codex /absolute/path/to/codex`
 runs only the version and help commands in an empty disposable home and reports whether
 the flags the controller adapter uses are listed. PASS needs the checked version, and
-another version gives INCOMPLETE. It covers the interface only and never sign-in, quota,
+another version gives INCOMPLETE. Add `--model-flags` to decide the result by a separate check
+that help lists `--model` and `--effort`. It covers the interface only and never sign-in, quota,
 session behavior or permission to run anything
 ([native validation](../docs/NATIVE-VALIDATION.md)). `scripts/compare-trials.py` reads saved
 evaluator results offline and reports six variants side by side, including `codex-baseline`

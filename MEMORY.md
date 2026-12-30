@@ -74,7 +74,16 @@ AGENTS.md and relevant source before relying on these notes.
 - Native custom routing is host-dependent. Guide discovery is verified; guide prose
   does not enforce a native sandbox. Approval policy is inherited; models and effort are
   inherited by default (see the model-policy note below).
-- Opt-in model policy: `delivery/scripts/model_policy.py` (stdlib, read-only JSON, exported by
+- Model preflight and version 2 policy. `delivery/scripts/model_check.py` is the entry point
+  (`./framework models` in the checkout). It loads `model_codex.py` and `model_claude.py` for
+  configuration and `model_routing.py` for version 2, and hands version 1 to `model_policy.py`.
+  `check` needs no policy and reads native configuration without a model turn. `--probe --cli PATH`
+  adds Codex configuration and catalog metadata, or only the version for Claude. READY never
+  means a model was served. Exit codes are 0, 1 FAIL, 2 usage and 3 INCOMPLETE. Version 2 uses
+  the same private policy file, binds activation to one machine and evidence to one profile,
+  client and account label, and accepts proof `served` or `request`. It reaches the controller
+  only for pairs in `controller.enforce`. Everything else inherits.
+- Opt-in model policy, version 1 (attended runs only): `delivery/scripts/model_policy.py` (stdlib, read-only JSON, exported by
   both installers inside the existing skill; skill counts unchanged, managed-file lists grow by
   the new resources) with `references/model-policy.md`
   and an inactive example. Authority is only the owner-global private
@@ -94,7 +103,7 @@ AGENTS.md and relevant source before relying on these notes.
   `controller_providers.parse_stream` only classifies the terminal. Policy, request and
   capability evidence are private-file inputs; selection, stream, observation and evaluation
   artifacts are caller-trusted retained files. `verify` compares metadata with the plan and
-  proves neither emitted flags nor log provenance. The controller is unchanged and does not apply it; editing
+  proves neither emitted flags nor log provenance. The controller never applies a version 1 policy. Editing
   delivery SKILL, task-contract or acceptance-by-task changes its runtime digest (explicit
   reconcile).
 - Security review has one canonical clause: `## Security review` in
@@ -192,7 +201,9 @@ AGENTS.md and relevant source before relying on these notes.
   an assigned role, check, review or authority.
 - `scripts/check-provider-interfaces.py` runs only version and help of a named CLI in a
   disposable home and reports the adapter's flags (exit 0 PASS, 1 FAIL, 2 INCOMPLETE). It
-  is interface evidence and no authorization. `docs/NATIVE-VALIDATION.md` describes the
+  is interface evidence and no authorization. `--model-flags` decides the outcome by a separate
+  check of `--model` and `--effort` in help, with its own checked versions, and proves nothing
+  about a session. `docs/NATIVE-VALIDATION.md` describes the
   disposable two-task controller pilot and records no results.
 - `scripts/edit-pilot.py` (`docs/EDIT-PILOT.md`) is a separate one-task pilot for Edit
   readiness. `prepare` leaves a saved STOP and starts no session. `probe` needs
