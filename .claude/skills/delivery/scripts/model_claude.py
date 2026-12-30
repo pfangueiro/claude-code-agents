@@ -10,6 +10,11 @@ The result is configuration metadata, not proof of the model that ran. Layers th
 seen from files (managed settings, launch flags, `/model`, plugins, account access) are named
 in `warnings`. Raw values are returned only after they pass a strict check, and account-bearing
 identifiers such as ARNs are withheld. Standard library only, Python 3.11+.
+
+When `adjusted_effort` is a level other than `effort`, `adjusted_effort_basis` says why.
+`settings-cap` is a visible maxEffortLevel and does not depend on the catalog. `catalog` is
+inferred from the supplied catalog, so it is only as current as that catalog.
+`settings-cap-and-catalog` means the cap applied first and the catalog lowered the level again.
 """
 from __future__ import annotations
 
@@ -180,9 +185,12 @@ def _is_relevant(key: str) -> bool:
 
 def _environment(layers: list, notes: _Notes) -> dict:
     """Relevant variables as {key: (value, source)}. A settings `env` entry replaces the
-    process value, and a disagreement between any two layers is reported."""
+    process value, and a disagreement between any two layers is reported. A blank entry that
+    hides a lower value gives a None value, because its effect in a live client was not
+    observed. A blank that hides nothing counts as absent."""
     sources = [(f'settings-env-{scope}', data.get('env')) for scope, data in layers]
     merged: dict = {}
+    blank_sources: dict = {}
     for source, values in [*sources, ('environment', dict(os.environ))]:
         if values is None:
             continue
@@ -196,12 +204,22 @@ def _environment(layers: list, notes: _Notes) -> dict:
                 notes.add('settings-env-invalid')
                 continue
             if not value.strip():
-                continue
-            if key not in merged:
-                merged[key] = (value, source)
-            elif merged[key][0] != value:
+                blank_sources.setdefault(key, source)
+            elif key in merged:
+                if merged[key][0] != value:
+                    notes.add('environment-conflict')
+            elif key in blank_sources:
+                merged[key] = (None, blank_sources[key])
                 notes.add('environment-conflict')
+                notes.add('environment-blank-override')
+            else:
+                merged[key] = (value, source)
     return merged
+
+
+def _is_hidden(env: dict, key: str) -> bool:
+    """Whether a blank entry hides a lower value of this variable."""
+    return key in env and env[key][0] is None
 
 
 def _setting(layers: list, key: str) -> tuple:
@@ -457,7 +475,7 @@ def _resolve_agent_alias(value: str | None, parent: tuple, env: dict,
 def _configured_model(env: dict, layers: list, notes: _Notes) -> tuple[str | None, str]:
     if 'ANTHROPIC_MODEL' in env:
         value, source = env['ANTHROPIC_MODEL']
-        return _model(value.strip(), notes), source
+        return None if value is None else _model(value.strip(), notes), source
     value, source = _setting(layers, 'model')
     if value is None:
         return None, 'account-default'
@@ -491,16 +509,19 @@ def _agent_model(options: dict, definition: dict | None, env: dict, main: tuple,
         return (*main, True, 'inherit-only')
     is_builtin_explore = name == 'Explore' and definition is None
     value, source = env.get(SUBAGENT_MODEL, (None, None))
-    if _enabled(env.get(SUBAGENT_FORCE, (None, None))[0]) \
+    is_force_hidden = _is_hidden(env, SUBAGENT_FORCE)
+    if (is_force_hidden or _enabled(env.get(SUBAGENT_FORCE, (None, None))[0])) \
             and _supports(version, FORCE_VERSION, 'subagent-force', notes):
+        if is_force_hidden:
+            return None, 'unknown', False, 'unknown'
         notes.add('subagent-model-forced')
-        if value is not None:
-            return (*_inherit_or_model(value.strip(), source, main, notes), 'role-default')
+        if source is not None:
+            return (*_inherit_or_model(value, source, main, notes), 'role-default')
         notes.add('subagent-force-without-model')
         if is_builtin_explore:
             return (*_unknown_explore(notes), 'role-default')
         return (*main, True, 'role-default')
-    if value is not None and (call is not None or (definition or {}).get('model')):
+    if source is not None and (call is not None or (definition or {}).get('model')):
         notes.add('subagent-precedence-version-dependent')
     if call is not None:
         if isinstance(call, str) and call in FAMILIES:
@@ -519,8 +540,8 @@ def _agent_model(options: dict, definition: dict | None, env: dict, main: tuple,
         return None, 'unknown', False, 'per-invocation'
     else:
         notes.add('builtin-agent-model-assumed')
-    if value is not None and (definition is not None or name not in FIXED_BUILTINS):
-        return (*_inherit_or_model(value.strip(), source, main, notes), 'per-invocation')
+    if source is not None and (definition is not None or name not in FIXED_BUILTINS):
+        return (*_inherit_or_model(value, source, main, notes), 'per-invocation')
     return (*main, True, 'per-invocation')
 
 
@@ -530,11 +551,13 @@ def _unknown_explore(notes: _Notes) -> tuple[None, str, bool]:
     return None, 'unknown', False
 
 
-def _inherit_or_model(value: str, source: str, main: tuple,
+def _inherit_or_model(value: str | None, source: str, main: tuple,
                       notes: _Notes) -> tuple[str | None, str, bool]:
-    if value == 'inherit':
+    if value is None:  # hidden by a blank entry, already reported
+        return None, source, False
+    if value.strip() == 'inherit':
         return main[0], source, True
-    return _model(value, notes), source, False
+    return _model(value.strip(), notes), source, False
 
 
 def _agent_target(options: dict, definition: dict | None, env: dict, main: tuple,
@@ -586,6 +609,8 @@ def _agent_effort(options: dict, definition: dict | None, env: dict, layers: lis
             return (_effort(definition['effort'], notes),
                     f'agent-definition-{definition["scope"]}')
         notes.add('parent-turn-effort-unobserved')
+        if _is_hidden(env, SUBAGENT_EFFORT):
+            return None, 'unknown'
         if SUBAGENT_EFFORT in env:
             value, source = env[SUBAGENT_EFFORT]
             return _effort(value.strip(), notes), source
@@ -603,6 +628,8 @@ def _overriding_effort(options: dict, env: dict, notes: _Notes) -> tuple[str | N
     """CLAUDE_CODE_EFFORT_LEVEL, which wins over flags, definitions, calls and settings."""
     if EFFORT_LEVEL not in env:
         return None
+    if _is_hidden(env, EFFORT_LEVEL):
+        return None, 'unknown'
     value, source = env[EFFORT_LEVEL]
     requested = [options.get(key) for key in ('effort', 'agent_effort')]
     if any(item is not None and item != value.strip() for item in requested):
@@ -648,6 +675,16 @@ def _adjusted_effort(effort: str, model: str | None, catalog: dict | None,
         if supported else []
     notes.add('effort-adjusted' if lower else 'effort-unsupported')
     return {'adjusted_effort': lower[-1] if lower else None}
+
+
+def _adjustment_basis(effort: str, capped: str, adjusted: str | None) -> dict:
+    """What moved the requested level. Empty when no other level was settled."""
+    if adjusted is None or adjusted == effort:
+        return {}
+    if capped == effort:
+        return {'adjusted_effort_basis': 'catalog'}
+    return {'adjusted_effort_basis':
+            'settings-cap' if adjusted == capped else 'settings-cap-and-catalog'}
 
 
 # ---- restrictions and fallback ------------------------------------------------------
@@ -739,11 +776,12 @@ def _provider(env: dict, notes: _Notes) -> dict:
     if ENDPOINT in env:
         notes.add('custom-endpoint-configured')
     enabled = [name for key, name in CLOUD_FLAGS.items() if _enabled(env.get(key, (None,))[0])]
-    if enabled or ENDPOINT in env:
+    is_flag_hidden = any(_is_hidden(env, key) for key in CLOUD_FLAGS)
+    if enabled or is_flag_hidden or ENDPOINT in env:
         notes.add('provider-alias-may-differ')
     if len(enabled) > 1:
         notes.add('provider-conflict')
-    return {'provider_id': enabled[0]} if len(enabled) == 1 else {}
+    return {'provider_id': enabled[0]} if len(enabled) == 1 and not is_flag_hidden else {}
 
 
 # ---- entry point --------------------------------------------------------------------
@@ -829,6 +867,7 @@ def inspect(options: dict) -> dict:
     capped = _capped_effort(effort[0], layers, notes)
     if capped is not None:
         result.update(_adjusted_effort(capped, model, catalog, notes))
+        result.update(_adjustment_basis(effort[0], capped, result.get('adjusted_effort')))
     result.update(_restrictions(model, alias, allowlist, layers, notes))
     if options['surface'] == AGENT_SURFACE and result.get('allowlisted') is False:
         notes.add('subagent-model-replacement-expected')
@@ -841,7 +880,9 @@ def inspect(options: dict) -> dict:
             'agent_effort')},
         'settings': [(scope, {key: data.get(key) for key in SETTING_KEYS})
                      for scope, data in layers],
-        'env': {key: 'present' if key == ENDPOINT else value for key, value in env.items()},
+        # A None value records a blank that hides something, never what it hides.
+        'env': {key: 'present' if key == ENDPOINT and entry[0] is not None else entry
+                for key, entry in env.items()},
         'unreadable': [code for code in notes if code.endswith('-unreadable')]})
     result['warnings'] = list(notes)
     return result

@@ -537,12 +537,144 @@ class EffortTests(ClaudeCase):
             self.assertNotIn('adjusted_effort', result)
             self.warns(result, 'effort-support-unknown')
 
+    def test_adjustment_names_the_settings_cap_the_catalog_or_both(self):
+        catalog = {'source': 'cached', 'data': [
+            {'value': 'main-model', 'supportedEffortLevels': ['low', 'medium', 'high']},
+            {'value': 'low-model', 'supportedEffortLevels': ['low']},
+            {'value': 'none-model', 'supportedEffortLevels': []}]}
+        cases = ((None, 'main-model', 'max', 'high', 'catalog'),
+                 (None, 'main-model', 'high', 'high', None),
+                 (None, 'none-model', 'high', None, None),
+                 ('medium', 'main-model', 'high', 'medium', 'settings-cap'),
+                 ('medium', 'main-model', 'low', 'low', None),
+                 ('high', 'low-model', 'medium', 'low', 'catalog'),
+                 ('medium', 'low-model', 'high', 'low', 'settings-cap-and-catalog'))
+        for cap, model, effort, adjusted, basis in cases:
+            with self.subTest(cap=cap, model=model, effort=effort):
+                self.user({'maxEffortLevel': cap})
+                result = self.inspect(model=model, effort=effort, catalog=catalog)
+                self.assertEqual((result['adjusted_effort'], result.get('adjusted_effort_basis')),
+                                 (adjusted, basis))
+
     def test_invalid_effort_is_not_echoed_or_replaced(self):
         self.user({'effortLevel': 'low'})
         result = self.inspect({'CLAUDE_CODE_EFFORT_LEVEL': 'high\x1b[31m'})
         self.assertIsNone(result['effort'])
         self.warns(result, 'effort-invalid')
         self.warns(self.inspect(effort='turbo'), 'effort-unrecognized')
+
+
+class BlankEnvironmentTests(ClaudeCase):
+    """A blank settings `env` entry over a value leaves that variable unknown."""
+    CODES = ('environment-conflict', 'environment-blank-override')
+
+    def blank(self, *keys, **settings):
+        self.user({'env': dict.fromkeys(keys, ''), **settings})
+
+    def test_hidden_model_is_unknown_not_the_lower_layer(self):
+        self.blank('ANTHROPIC_MODEL', model='model-b')
+        env = {'ANTHROPIC_MODEL': 'model-a'}
+        for surface in ('claude-cli', 'delivery-controller'):
+            with self.subTest(surface=surface):
+                result = self.inspect(env, surface=surface)
+                self.assertEqual((result['model'], result['model_source']),
+                                 (None, 'settings-env-user'))
+                self.assertIsNone(result['configured_model'])
+                self.warns(result, *self.CODES)
+                self.assertNotIn('model-a', json.dumps(result))
+        self.assertEqual(self.inspect(env, model='asked-model')['model'], 'asked-model')
+
+    def test_blank_between_settings_layers(self):
+        self.user({'env': {'ANTHROPIC_MODEL': 'model-a'}})
+        self.local({'env': {'ANTHROPIC_MODEL': '  '}})
+        result = self.inspect()
+        self.assertEqual((result['model'], result['model_source']), (None, 'settings-env-local'))
+        self.warns(result, *self.CODES)
+
+    def test_blank_that_hides_nothing_equals_an_absent_variable(self):
+        self.user({'model': 'model-b'})
+        expected = self.inspect()
+        self.assertEqual(expected['model'], 'model-b')
+        self.assertEqual(self.inspect({'ANTHROPIC_MODEL': ''}), expected)
+        self.blank('ANTHROPIC_MODEL', model='model-b')
+        for env in ({}, {'ANTHROPIC_MODEL': ' '}):
+            with self.subTest(env=env):
+                self.assertEqual(self.inspect(env), expected)
+        self.user({'env': {'ANTHROPIC_MODEL': 'model-c'}})
+        result = self.inspect({'ANTHROPIC_MODEL': ''})
+        self.assertEqual(result['model'], 'model-c')
+        self.quiet(result, *self.CODES)
+
+    def test_hidden_effort_is_unknown_for_inherited_and_requested_effort(self):
+        self.blank('CLAUDE_CODE_EFFORT_LEVEL', effortLevel='low')
+        env = {'CLAUDE_CODE_EFFORT_LEVEL': 'max'}
+        for inspect in (self.inspect, self.spawn):
+            for options in ({}, {'effort': 'high'}):
+                with self.subTest(inspect=inspect.__name__, options=options):
+                    result = inspect(env, **options)
+                    self.assertEqual((result['effort'], result['effort_source']),
+                                     (None, 'unknown'))
+                    self.warns(result, *self.CODES)
+
+    def test_hidden_subagent_effort_is_unknown_unless_a_definition_wins(self):
+        self.agent('plain')
+        self.agent('deep', 'effort: high\n')
+        self.blank('CLAUDE_CODE_SUBAGENT_EFFORT')
+        env = {'CLAUDE_CODE_SUBAGENT_EFFORT': 'low'}
+        result = self.spawn(env, agent='plain', effort='medium')
+        self.assertEqual((result['effort'], result['effort_source']), (None, 'unknown'))
+        self.warns(result, *self.CODES)
+        self.assertEqual(self.spawn(env, agent='deep')['effort'], 'high')
+
+    def test_hidden_alias_pin_leaves_the_alias_unresolved(self):
+        self.blank('ANTHROPIC_DEFAULT_OPUS_MODEL')
+        result = self.inspect({'ANTHROPIC_DEFAULT_OPUS_MODEL': 'pinned-o'}, model='opus')
+        self.assertEqual(result['model'], 'opus')
+        self.warns(result, 'alias-resolution-unknown', *self.CODES)
+
+    def test_hidden_subagent_model_is_unknown_where_it_would_apply(self):
+        self.agent('plain')
+        self.agent('pinned', 'model: definition-model\n')
+        self.blank('CLAUDE_CODE_SUBAGENT_MODEL')
+        env = {'CLAUDE_CODE_SUBAGENT_MODEL': 'sub-model'}
+        result = self.spawn(env, agent='plain', effort='high')
+        self.assertEqual((result['model'], result['model_source'], result['effort_source']),
+                         (None, 'settings-env-user', 'unknown'))
+        self.warns(result, *self.CODES)
+        self.assertEqual(self.spawn(env, agent='pinned')['model'], 'definition-model')
+        self.assertEqual(self.spawn(env, agent='Plan')['model'], 'main-model')
+        forced = self.spawn({**env, FORCE: '1'}, agent='pinned')
+        self.assertEqual((forced['model'], forced['control']), (None, 'role-default'))
+
+    def test_hidden_force_flag_leaves_model_and_control_unknown(self):
+        self.agent('pinned', 'model: definition-model\n')
+        self.blank(FORCE)
+        env = {'CLAUDE_CODE_SUBAGENT_MODEL': 'sub-model', FORCE: '1'}
+        result = self.spawn(env, agent='pinned', agent_model='haiku')
+        self.assertEqual((result['model'], result['control']), (None, 'unknown'))
+        self.warns(result, *self.CODES)
+        self.quiet(result, 'subagent-model-forced')
+        self.assertEqual(self.spawn(env, agent='fork')['model'], 'main-model')
+
+    def test_hidden_provider_flag_names_no_provider(self):
+        self.blank('CLAUDE_CODE_USE_VERTEX')
+        for other in ({}, {'CLAUDE_CODE_USE_BEDROCK': '1'}):
+            with self.subTest(other=other):
+                result = self.inspect({'CLAUDE_CODE_USE_VERTEX': '1', **other})
+                self.assertNotIn('provider_id', result)
+                self.warns(result, 'provider-alias-may-differ', *self.CODES)
+
+    def test_digest_records_the_blank_but_no_hidden_value(self):
+        for key, first, second in (('ANTHROPIC_MODEL', 'model-a', SECRET),
+                                   ('ANTHROPIC_BASE_URL', 'https://a.example', 'https://b.example')):
+            with self.subTest(key=key):
+                self.user({})
+                absent = self.inspect()['config_digest']
+                visible = self.inspect({key: first})['config_digest']
+                self.blank(key)
+                hidden = self.inspect({key: first})
+                self.assertNotIn(hidden['config_digest'], (absent, visible))
+                self.assertEqual(hidden, self.inspect({key: second}))
 
 
 class RestrictionTests(ClaudeCase):

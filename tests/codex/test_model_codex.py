@@ -251,6 +251,13 @@ class DiskTests(CodexCase):
         with patch.object(self.codex, 'SYSTEM_FILES', (str(system),)):
             self.expect(self.inspect(), model=None, warnings=['system-config-not-read'])
 
+    def test_file_only_result_names_unseen_managed_settings_without_a_warning(self):
+        self.user('model = "main-a"\n')
+        for surface in self.codex.SURFACES:
+            with self.subTest(surface):
+                self.expect(self.inspect(surface, session_model='main-a'), model='main-a', warnings=[],
+                            visibility_limits=['managed-settings-unobserved'])
+
 
 class AdjustmentTests(CodexCase):
     def review(self, efforts, **options):
@@ -347,7 +354,7 @@ class ProbeTests(CodexCase):
 
     def assert_failed(self, result, code):
         self.expect(result, catalog=None, client_version=None, model='disk-a', model_source='user-config',
-                    warnings=[code])
+                    warnings=[code], visibility_limits=['managed-settings-unobserved'])
 
     def test_complete_probe(self):
         self.user('model = "disk-a"\n')
@@ -355,6 +362,7 @@ class ProbeTests(CodexCase):
         result = self.probe()
         self.expect(result, model='live-b', model_source='app-server-config', configured_model='live-a',
                     client_version='0.180.0', effort='xhigh', adjusted_effort='medium',
+                    adjusted_effort_basis='codex-0.180.0-rule', visibility_limits=[],
                     warnings=['effort-adjustment-inferred'])
         self.expect(result['catalog'], source='codex-app-server', default='live-a')
         self.assertEqual(result['catalog']['models']['live-b'], {

@@ -11,6 +11,11 @@ Results are configuration evidence. They never prove that a model ran. A setting
 be resolved safely is returned as null with a warning code, never as a guess. File paths,
 raw configuration, provider names chosen by the owner and process errors are never returned.
 Standard library only, Python 3.11+, POSIX.
+
+``visibility_limits`` lists informational codes for layers this result could not see. Files
+alone do not show managed device settings, so a result without a completed probe names them.
+An empty list means the client reported its own merged configuration. These codes stay out of
+``warnings`` because they describe the method and not a problem that was found.
 """
 from __future__ import annotations
 
@@ -45,6 +50,7 @@ ORIGINS = {'user': 'user-config', 'project': 'project-config', 'system': 'system
 SYSTEM_FILES = ('/etc/codex/config.toml', '/etc/codex/managed_config.toml')
 SYSTEM_PATH = '/usr/bin:/bin:/usr/sbin:/sbin'
 ADJUSTMENT_BASIS = 'codex-0.180.0-rule'
+FILE_ONLY_LIMITS = ('managed-settings-unobserved',)
 MAX_TOML_BYTES = 1 << 20
 MAX_OUTPUT_BYTES = 8 << 20
 MAX_PAGES = 20
@@ -648,6 +654,7 @@ def inspect(options: dict) -> dict:
         'config_origin': config_origin, 'configured_model': values['model'],
         'review_model': (_first(flags['review_model'], configured['review_model']) or Setting(None, '')).value,
         'provider_id': configured['provider'],
+        'visibility_limits': list(FILE_ONLY_LIMITS) if probed is None else [],
         'config_digest': _digest({
             'surface': surface, 'role': str(options.get('role')), 'config_dir': str(config_dir), 'cwd': str(cwd),
             'flags': flags, 'configured': values, 'provider': configured['provider'],
