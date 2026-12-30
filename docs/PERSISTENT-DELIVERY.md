@@ -720,7 +720,15 @@ refusal starts no session and uses no attempt.
 4. Check the client version, model, sign-in and billing yourself. Then write the evidence file
    `~/.config/sdlc/model-evidence/PROVIDER.PROFILE_ID.json` with mode 0600, in a folder that only
    you can write. Its format is in `references/model-policy.md`, with `surface` set to
-   `delivery-controller`.
+   `delivery-controller`. For a fixed effort, first check that the client would send that level.
+   Use the environment of the run.
+
+   ```bash
+   python3 "$CHECK" check --provider claude --surface delivery-controller --role <implement|review> \
+     --model <exact model> --effort <level> --config-dir <config_dir> --cwd <repository checkout>
+   ```
+
+   Repeat this check before you launch. See *Fixed or inherited effort* below.
 5. Submit the plan as in section 3 and run one pass. The output names the selected model, effort
    and proof.
 
@@ -766,6 +774,31 @@ before it commits or records a review verdict. Another configured or served mode
 reroute, an unreadable log or an unsuccessful run is never accepted. The attempt directory keeps
 `model-selection.json` and, once the model was judged, `model-verification.json`. `status --json`
 shows the binding in the attempt's `launch` record.
+
+### Fixed or inherited effort
+
+A fixed effort adds `--effort`, but the client can still send another level. In Claude Code,
+`CLAUDE_CODE_EFFORT_LEVEL` wins over the flag and `maxEffortLevel` lowers a higher request. With
+Claude Code 2.1.355 and a local endpoint that rejected every request, `--effort high` was sent as
+`xhigh` when that variable was `xhigh`, set in the process or in settings `env`. It was sent as
+`low` when `maxEffortLevel` was `low`. No model answered. The framework's settings template seeds
+the variable as `xhigh` on a fresh install.
+
+Record `effort_control` as `per-invocation` only when your explicit level decides, and list in
+`efforts` only levels that are sent unchanged. Otherwise record `unsupported`. The controller then
+refuses a fixed effort even if you approved it, because another level was neither evaluated nor
+covered by your cost review.
+
+An `effort` of `null` adds no flag. The session inherits its level from the environment, settings
+or model default, and the binding does not name that level. Review cost for the level the profile
+really inherits.
+
+Codex can adjust levels too. The controller does not accept `ultra` for Codex, because a local
+check showed the client sending it as `xhigh`. An accepted level is still not proof of what is sent.
+
+Do not change managed settings or loop on `run` to get past a refusal. Approve a candidate that
+matches the profile, or let the owner of the setting decide. The full decision table is under
+*Decide `effort_control`* in `references/model-policy.md`.
 
 ### When something changes
 

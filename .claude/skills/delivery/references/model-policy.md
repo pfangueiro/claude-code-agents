@@ -193,6 +193,45 @@ machine. You or a trusted host probe write it. A model's own statement is never 
 - A Claude agent call takes a family alias rather than an exact identifier. When an exact model
   matters, use a surface that accepts one, such as `claude-cli`.
 
+### Decide `effort_control`
+
+A client that accepts `--effort` may still send another level. In Claude Code,
+`CLAUDE_CODE_EFFORT_LEVEL` wins over the flag, whether it comes from the process or from `env` in
+a settings file. `maxEffortLevel` lowers a higher request. The framework's settings template
+seeds `CLAUDE_CODE_EFFORT_LEVEL` as `xhigh` on a fresh install, so check for it first.
+
+Before you record evidence, and again before launch, check the exact profile, project, model and
+effort in the same environment as the run.
+
+```bash
+python3 "$CHECK" check --provider claude --surface claude-cli --model "<exact model identifier>" \
+    --effort high --cwd /path/to/project --config-dir /path/to/profile
+```
+
+| What you find | What to record |
+|---|---|
+| Your explicit level is sent unchanged | `per-invocation`, with only the levels you confirmed for that model in `efforts` |
+| A cap lowers some levels | `per-invocation`, and leave the lowered levels out of `efforts` |
+| `CLAUDE_CODE_EFFORT_LEVEL` is set | `unsupported`, even when it equals the approved level, because the flag does not decide |
+| You cannot tell | `unsupported` for the control, or `null` for `efforts` |
+
+`requested-effort-not-effective` or a different *Effort after client adjustment* means the level
+would not be sent as approved. The check cannot see managed device settings or prove what is
+sent. READY alone does not justify `per-invocation`.
+
+- **A fixed effort** approves that one level. Another level was neither evaluated nor covered by
+  your cost review. With `unsupported` control or an unlisted level the candidate is refused, even
+  though you approved it.
+- **`effort` set to `null`** sends no effort flag. The run inherits a level from its environment,
+  settings or model default. It does not mean low, automatic or free of cost. Evaluate and review
+  cost under the level the profile really inherits. The plan does not name or prove that level.
+- **Codex** can adjust a level too. `ultra` was sent as `xhigh` in a local check, so the
+  controller refuses it. A level the controller accepts still needs your evidence.
+
+A refusal is a correct result. Do not change managed settings, relabel the evidence or retry
+automatically to get past it. Approve a candidate that matches how the profile really runs, or
+let the owner of the setting decide whether to change it. Then check again and renew the evidence.
+
 ## Plan the run
 
 The coordinator writes one private request (mode `0600`) per slice of work. Workers do not lower
